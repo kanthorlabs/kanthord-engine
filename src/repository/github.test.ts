@@ -654,6 +654,20 @@ test("createPullRequest posts head, base and title and answers the number", asyn
   });
 });
 
+test("updatePullRequestBody patches the body of the pull request number", async (t) => {
+  const server = await platform(t, answer(200, { number: 12 }));
+  const github = new GitHubPlatform({ baseUrl: server.baseUrl });
+  const result = await github.updatePullRequestBody(call(), TARGET, {
+    number: 12,
+    body: "report",
+  });
+  assert.deepEqual(result, { ok: true, value: null });
+  assert.equal(server.requests.length, SINGLE_REQUEST);
+  assert.equal(server.requests[0]?.method, HttpMethod.Patch);
+  assert.equal(server.requests[0]?.url, `${PULL_REQUESTS_PATH}/12`);
+  assert.deepEqual(JSON.parse(String(server.bodies[0])), { body: "report" });
+});
+
 test("openPullRequests lists the open pull requests of the head into the base", async (t) => {
   const server = await platform(
     t,

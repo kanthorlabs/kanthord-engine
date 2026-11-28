@@ -66,7 +66,6 @@ const SINGLE_INSTANCE = 1;
 const NO_ROWS = 0;
 const NO_PUSHES = 0;
 const ONE_CREATE = 1;
-const ONE_SSH_RELEASE = 1;
 const TWO_SSH_RELEASES = 2;
 const CREATE_RELEASES = 2;
 const CREATE_PINS = 2;
@@ -1023,10 +1022,10 @@ suite(
               OutboundOperation.GitHubPullRequest,
             );
             assert.equal(stored?.state, OutboundRequestState.Succeeded);
-            assert.equal(stored?.credential, null);
+            assert.equal(stored?.credential, GITHUB_CREDENTIAL);
             assert.deepEqual(JSON.parse(stored!.result!), answer);
             assert.equal(h.gitHub.calls.length, calls);
-            assert.equal(h.materials.length, released + ONE_SSH_RELEASE);
+            assert.equal(h.materials.length, released + CREATE_RELEASES);
             dropped(h.materials);
           },
         );
@@ -1090,7 +1089,7 @@ suite(
         );
 
         await t.test(
-          "a push-stage failure answers unknown_outcome with git_failed and records no credential",
+          "a push-stage failure answers unknown_outcome with git_failed and records the binding credential",
           async () => {
             await bare.raw(["update-ref", "-d", nodeRef]);
             const hook = join(h.gated.bare, "hooks", "pre-receive");
@@ -1107,7 +1106,7 @@ suite(
             assert.equal(await remoteHead(h.gated.bare, nodeRef), null);
             const stored = h.row("rejected");
             assert.equal(stored?.state, OutboundRequestState.Failed);
-            assert.equal(stored?.credential, null);
+            assert.equal(stored?.credential, GITHUB_CREDENTIAL);
             dropped(h.materials);
           },
         );
@@ -1304,7 +1303,7 @@ suite(
         });
 
         await t.test(
-          "a reuse pushes the snapshot with no credential and sends no PUT",
+          "a reuse pushes the snapshot with the binding credential and sends no PUT",
           async () => {
             assert.ok(created?.kind === PlatformAddressKind.PullRequest);
             const evidence = await h.request(
@@ -1318,7 +1317,7 @@ suite(
               await h.perform(execution, body("reuse"), evidence),
             );
             assert.deepEqual(answer, created);
-            assert.equal(h.row("reuse")?.credential, null);
+            assert.equal(h.row("reuse")?.credential, GITHUB_CREDENTIAL);
             assert.equal(merges().length, mergesBefore);
             assert.equal(h.gitHub.pulls.at(-1)?.merged, false);
             dropped(h.materials);
