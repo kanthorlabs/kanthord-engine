@@ -254,7 +254,7 @@ test("a frozen action reuses only a pull request of the same node and resource",
   const reused = h.request();
   const reuse = h.frozen({ reusedEvidenceId: reused });
   assert.deepEqual(reuse.facts.reused_address, h.pullRequest);
-  assert.equal(reuse.credential, null);
+  assert.equal(reuse.credential, HARNESS_CREDENTIAL);
   const branch = h.request(
     {
       kind: PlatformAddressKind.BranchPush,

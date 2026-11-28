@@ -108,6 +108,11 @@ interface Held {
   ssh: SshAccess | null;
 }
 
+interface SnapshotPushHold {
+  material: Material | null;
+  scope: OutboundScope;
+}
+
 interface Bound {
   operation: OutboundOperationValue;
   facts: Readonly<ActionFacts>;
@@ -341,7 +346,10 @@ async function callAction(
       },
     );
   if (reusesPullRequest(action))
-    return pushSnapshot(dependencies, performer, action, scope);
+    return pushSnapshot(dependencies, performer, action, {
+      material,
+      scope,
+    });
   if (action.operation === OutboundOperation.GitHubPullRequest)
     return createPullRequest(dependencies, performer, action, {
       material,
@@ -424,10 +432,12 @@ async function pushSnapshot(
   dependencies: ActionCheckDependencies,
   performer: Performer,
   action: Bound,
-  scope: OutboundScope,
+  held: SnapshotPushHold,
 ): Promise<CallAnswer> {
   const facts = action.facts;
+  const scope = held.scope;
   const reused = reusedAddressOf(facts);
+  assert.ok(reused.kind === AddressKind.PullRequest);
   try {
     await dependencies.gitWriter.pushSnapshotFresh(
       {
@@ -439,10 +449,24 @@ async function pushSnapshot(
       deadlineOf(scope, GIT_WRITE_DEADLINE_MS),
       sshOf(action),
     );
-    return { ok: true, result: reused };
   } catch (error) {
     return gitFailure(error);
   }
+  const { body } = pullRequestBodyOf(facts);
+  if (body === undefined) return { ok: true, result: reused };
+  const answer = await dependencies.github.updatePullRequestBody(
+    gitHubCall(performer.identity, held.material, scope),
+    targetOf(facts),
+    { number: reused.number, body },
+  );
+  if (!answer.ok)
+    return {
+      ok: false,
+      class: answer.class,
+      code: answer.code,
+      message: answer.message,
+    };
+  return { ok: true, result: reused };
 }
 
 function readBackAction(
@@ -574,9 +598,11 @@ function finalizePerform(
     kind: FinalizationKind.Answer,
     body: {
       class: answer.class,
-      code: GIT_TRANSPORT_CODES.includes(answer.code)
-        ? answer.code
-        : resultCodeOf(action, answer.class),
+      code:
+        GIT_TRANSPORT_CODES.includes(answer.code) ||
+        answer.code.startsWith(GITHUB_RESULT_CODE_PREFIX)
+          ? answer.code
+          : resultCodeOf(action, answer.class),
       message: answer.message,
     },
   };
