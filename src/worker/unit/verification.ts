@@ -9,8 +9,9 @@ import {
   type ProcessSystem,
   SYSTEM_PROCESSES,
 } from "../../kernel/process-group.ts";
-import { redactReason } from "../../kernel/probe.ts";
+import { redactReason, redactText } from "../../kernel/probe.ts";
 import { EndReason, ExecutionStop } from "./execution-run.ts";
+import { fittedDetail } from "./stop-detail.ts";
 import { EnvironmentFailure } from "../../scheduler/contract.ts";
 import { childEnvironment } from "./tool-table.ts";
 import { bashSandbox, type SandboxScope } from "../../agent/bash-sandbox.ts";
@@ -589,14 +590,15 @@ function timeoutStop(run: VerificationRun): ExecutionStop {
   return new ExecutionStop(
     EndReason.EnvironmentFailed,
     EnvironmentFailure.VerificationTimeout,
-    redactReason(
-      JSON.stringify({
+    fittedDetail({
+      fields: {
         index: run.verification.results.length - 1,
         limit_ms: COMMAND_LIMIT_MS,
         exit_code: result.exit_code,
-        command: result.command,
-      }),
-    ),
+        command: redactReason(result.command, [], run.directory),
+      },
+      tail: redactText(run.outputs.at(-1) ?? "", [], run.directory),
+    }),
   );
 }
 
@@ -606,15 +608,20 @@ function baseFailedStop(run: VerificationRun): ExecutionStop {
   return new ExecutionStop(
     EndReason.EnvironmentFailed,
     EnvironmentFailure.BaseFailed,
-    redactReason(
-      JSON.stringify({
+    fittedDetail({
+      fields: {
         index: run.verification.results.length - 1,
-        command: result.command,
+        command: redactReason(result.command, [], run.directory),
         exit_code: result.exit_code,
         timed_out: result.timed_out,
-        last_line: lastLineOf(run.outputs.at(-1) ?? ""),
-      }),
-    ),
+        last_line: redactReason(
+          lastLineOf(run.outputs.at(-1) ?? ""),
+          [],
+          run.directory,
+        ),
+      },
+      tail: redactText(run.outputs.at(-1) ?? "", [], run.directory),
+    }),
   );
 }
 
