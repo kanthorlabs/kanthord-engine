@@ -921,13 +921,14 @@ function walkJwtSegments(text: string, start: number): JwtWalk {
     }
     position = segmentEnd(text, position);
     if (segment === HEADER_SEGMENT) firstEnd = position;
-    if (position - segmentStart < JWT_SEGMENT_MIN_CHARACTERS[segment]!)
+    if (position - segmentStart < JWT_SEGMENT_MIN_CHARACTERS[segment]!) {
       valid = false;
-    else if (segment < JWT_SEGMENTS - 1) {
-      const next = afterDot(text, position);
-      valid = next !== NO_MATCH;
-      position = valid ? next : position;
+      continue;
     }
+    if (segment === JWT_SEGMENTS - 1) continue;
+    const next = afterDot(text, position);
+    valid = next !== NO_MATCH;
+    if (valid) position = next;
   }
   return { valid, position, firstEnd };
 }
@@ -1325,9 +1326,10 @@ function linePartSpans({ text, windows }: PartScan, out: Span[]) {
     const hits = windows.get(
       text.slice(position, position + KNOWN_PART_MIN_CHARACTERS),
     );
-    for (const [secret, offset] of (hits ?? []).filter(([secret, offset]) =>
-      text.startsWith(secret.slice(offset), position),
-    ))
+    const matches = (hits ?? []).filter(([part, start]) =>
+      text.startsWith(part.slice(start), position),
+    );
+    for (const [secret, offset] of matches)
       out.push(secretSpan(text, position, position + secret.length - offset));
     const lineEnd = text.indexOf(LINE_END, position);
     if (lineEnd === NO_MATCH) break;
