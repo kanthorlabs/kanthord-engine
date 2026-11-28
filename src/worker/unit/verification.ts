@@ -60,6 +60,7 @@ export type VerificationClass =
 export { VERIFICATION_INFRASTRUCTURE_FAILED } from "./stop-codes.ts";
 export interface VerificationRun {
   verification: Verification;
+  directory: string;
   outputs: string[];
   flaky: boolean[];
   flaky_failures: FlakyFailure[];
@@ -516,6 +517,7 @@ async function runCommands(input: RunInput): Promise<VerificationRun> {
   }
   return {
     verification: { tested_input: input.tested_input, results },
+    directory: input.directory,
     outputs,
     flaky,
     flaky_failures: flakyFailures,
@@ -534,6 +536,7 @@ function replayedRun(
       tested_input: input.tested_input,
       results: entries.map((entry) => entry.result),
     },
+    directory: input.directory,
     outputs: entries.map((entry) => entry.output),
     flaky: entries.map(() => false),
     flaky_failures: [],

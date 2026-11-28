@@ -37,6 +37,8 @@ const SETTLE_CALL_COUNT = 1;
 const CALLS = 2;
 const NO_CALLS = 0;
 const NO_FILES = 0;
+const ANSI_TAIL_LENGTH = 1500;
+const ANSI_PERIOD = 5;
 const VALUE = "value";
 const ERROR = "test.operation.failed";
 const CLAIM = {
@@ -594,6 +596,31 @@ test("an environment failure stop detail with an output tail stays within the de
   assert.ok(stop.detail!.length <= STOP_DETAIL_MAX_LENGTH);
   assert.deepEqual(detail.digests, DIGESTS);
   assert.ok(tail.endsWith(detail.output_tail));
+});
+
+test("an environment failure stop detail with digests and an ANSI tail keeps the longest raw tail that fits", async (t) => {
+  const run = fixture(async () => {}, undefined, DIGESTS);
+  stopAfter(t, () => run.dispose());
+  const tail = Array.from({ length: ANSI_TAIL_LENGTH }, (_, index) =>
+    index % ANSI_PERIOD === NO_FILES ? "\u001b" : "a",
+  ).join("");
+  const stop = await releasedStop(
+    run,
+    new ExecutionStop(
+      EndReason.EnvironmentFailed,
+      "setup_failed",
+      JSON.stringify({ exit_code: 3, output_tail: tail }),
+    ),
+  );
+  const detail = JSON.parse(stop.detail!);
+  assert.ok(stop.detail!.length <= STOP_DETAIL_MAX_LENGTH);
+  assert.deepEqual(detail.digests, DIGESTS);
+  assert.ok(tail.endsWith(detail.output_tail));
+  const longer = tail.slice(tail.length - detail.output_tail.length - 1);
+  assert.ok(
+    JSON.stringify({ ...detail, output_tail: longer }).length >
+      STOP_DETAIL_MAX_LENGTH,
+  );
 });
 
 test("an environment failure stop detail with many changed files stays within the detail limit after the digests join", async (t) => {

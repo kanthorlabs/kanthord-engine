@@ -253,6 +253,7 @@ interface AffectedCheck {
 function budgetEndRun(state: StepsState): VerificationRun {
   return {
     verification: { tested_input: testedInputOf(state.checkouts), results: [] },
+    directory: "",
     outputs: [],
     flaky: [],
     flaky_failures: [],

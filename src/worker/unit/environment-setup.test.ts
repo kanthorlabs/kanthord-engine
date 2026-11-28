@@ -678,8 +678,21 @@ test("a failed setup command stop detail holds the output tail with the printed 
     `echo "download failed: 504"; exit ${FAILED_EXIT}`,
   );
   const parsed = JSON.parse(detail);
+  assert.ok(detail.length <= STOP_DETAIL_MAX_LENGTH);
   assert.equal(parsed.exit_code, FAILED_EXIT);
   assert.ok(parsed.output_tail.includes("download failed: 504"));
+});
+
+test("a failed setup command keeps an ERR_ code in the output tail", async (t) => {
+  const detail = await failedSetupDetail(
+    t,
+    `echo "[ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY]"; exit ${FAILED_EXIT}`,
+  );
+  assert.ok(
+    JSON.parse(detail).output_tail.includes(
+      "[ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY]",
+    ),
+  );
 });
 
 test("a failed setup command with a long output keeps a detail within the limit that ends with the last output characters", async (t) => {
@@ -699,6 +712,7 @@ test("(security) a failed setup command stop detail holds no token text of the o
     t,
     `echo "Bearer ${token}"; echo "key ${token}"; exit ${FAILED_EXIT}`,
   );
+  assert.ok(detail.length <= STOP_DETAIL_MAX_LENGTH);
   assert.ok(!detail.includes(token));
   assert.ok(JSON.parse(detail).output_tail.includes("[redacted]"));
 });

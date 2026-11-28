@@ -21,7 +21,6 @@ import {
   ClaimState,
   ExecutionStopReason,
   type ReleaseStop,
-  STOP_DETAIL_MAX_LENGTH,
 } from "../../scheduler/contract.ts";
 import { createIdempotencyKey } from "../../kernel/identity.ts";
 import { SpanStatus } from "../../tracking/contract.ts";
@@ -32,6 +31,7 @@ import { RepositoryErrorCode } from "../../repository/contract.ts";
 import { RepositoryComponent } from "../../repository/index.ts";
 import type { ResourceFailureReason } from "../../kernel/health.ts";
 import { codedStopDetail, stopCauseOf } from "./stop-cause.ts";
+import { fittedDetail } from "./stop-detail.ts";
 
 type EvidenceBody = Omit<
   Parameters<MethodClients["mission"]["evidence.submit"]>[0]["body"],
@@ -89,7 +89,6 @@ export const EXECUTION_NOT_RUNNING = "scheduler.execution.not_running";
 const NO_TELEMETRY_FAULTS = 0;
 const TELEMETRY_FLUSH_MS = 5000;
 const UNNAMED_WORKER = "unnamed";
-const NO_OVERFLOW = 0;
 const OUTPUT_TAIL_FIELD = "output_tail";
 const CHANGED_FILES_FIELD = "changed_tracked_files";
 const CHANGED_FILES_OMITTED_FIELD = "changed_tracked_files_omitted";
@@ -161,32 +160,29 @@ function detailWithDigests(
   detail: string | null,
   digests: Readonly<Record<string, string>>,
 ): string {
-  const facts: Record<string, unknown> = {
-    ...detailFactsOf(detail),
-    digests,
-  };
-  const overflow = JSON.stringify(facts).length - STOP_DETAIL_MAX_LENGTH;
-  const tail = facts[OUTPUT_TAIL_FIELD];
-  if (overflow > NO_OVERFLOW && z.string().safeParse(tail).success)
-    facts[OUTPUT_TAIL_FIELD] = String(tail).slice(overflow);
-  dropChangedFiles(facts);
-  return JSON.stringify(facts);
-}
-
-function dropChangedFiles(facts: Record<string, unknown>): void {
+  const facts = detailFactsOf(detail);
+  const tail = z.string().safeParse(facts[OUTPUT_TAIL_FIELD]);
   const files = z.array(z.string()).safeParse(facts[CHANGED_FILES_FIELD]);
-  if (!files.success) return;
+  if (!tail.success && !files.success)
+    return JSON.stringify({ ...facts, digests });
   const omitted = z.number().safeParse(facts[CHANGED_FILES_OMITTED_FIELD]);
-  const already = omitted.success ? omitted.data : NO_OVERFLOW;
-  let kept = files.data.length;
-  while (
-    kept > NO_OVERFLOW &&
-    JSON.stringify(facts).length > STOP_DETAIL_MAX_LENGTH
-  ) {
-    kept -= 1;
-    facts[CHANGED_FILES_FIELD] = files.data.slice(NO_OVERFLOW, kept);
-    facts[CHANGED_FILES_OMITTED_FIELD] = already + files.data.length - kept;
-  }
+  const detailParts = new Set([
+    ...(tail.success ? [OUTPUT_TAIL_FIELD] : []),
+    ...(files.success
+      ? [CHANGED_FILES_FIELD, CHANGED_FILES_OMITTED_FIELD]
+      : []),
+  ]);
+  return fittedDetail({
+    fields: {
+      ...Object.fromEntries(
+        Object.entries(facts).filter(([key]) => !detailParts.has(key)),
+      ),
+      digests,
+    },
+    tail: tail.success ? tail.data : "",
+    files: files.success ? files.data : undefined,
+    omitted: omitted.success ? omitted.data : undefined,
+  });
 }
 
 export class ExecutionRun {
