@@ -937,6 +937,7 @@ async function pendingSetup(state: StepsState): Promise<CheckedRun | null> {
         tested_input: testedInputOf(state.checkouts),
         results: [],
       },
+      directory: "",
       outputs: [],
       flaky: [],
       flaky_failures: [],

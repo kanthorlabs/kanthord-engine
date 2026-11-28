@@ -601,6 +601,7 @@ test("a task verification at the command limit stops with verification_timeout a
     limit_ms: COMMAND_LIMIT_MS,
     exit_code: null,
     command,
+    output_tail: "",
   });
   assert.equal(h.provider.calls.length, ONE_TURN);
 });

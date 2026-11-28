@@ -17,6 +17,7 @@ import {
 } from "../../kernel/git-environment.ts";
 import { CodedError } from "../../kernel/errors.ts";
 import { ensureDirectory } from "../../kernel/files.ts";
+import { GitExitError } from "../../repository/contract.ts";
 import { GIT_COMMIT_FAILED } from "./stop-codes.ts";
 import { childEnvironment } from "./tool-table.ts";
 const EXPIRED = 0;
@@ -118,6 +119,11 @@ const GIT_OPERATIONS = [
   { state: "REVERT_HEAD", quit: ["revert", "--quit"] },
   { state: MERGE_HEAD, quit: ["merge", "--abort"] },
 ] as const;
+
+interface GitExitResult {
+  exitCode: number;
+  stdErr: Buffer[];
+}
 
 const failNonzeroExit: NonNullable<SimpleGitOptions["errors"]> = (
   error,
@@ -385,15 +391,30 @@ async function run(
   assert.ok(directory);
   assert.ok(deadlineMs > EXPIRED);
   context.signal.throwIfAborted();
-  return await simpleGit({
-    baseDir: directory,
-    abort: context.signal,
-    timeout: { block: deadlineMs },
-    unsafe: GIT_UNSAFE_OPTIONS,
-    errors,
-  })
-    .env(gitEnvironment(env))
-    .raw(args);
+  const failed: { exit: GitExitResult | null } = { exit: null };
+  try {
+    return await simpleGit({
+      baseDir: directory,
+      abort: context.signal,
+      timeout: { block: deadlineMs },
+      unsafe: GIT_UNSAFE_OPTIONS,
+      errors: (error, result) => {
+        const answer = errors(error, result);
+        if (answer !== undefined && result.exitCode !== EXIT_SUCCESS)
+          failed.exit = result;
+        return answer;
+      },
+    })
+      .env(gitEnvironment(env))
+      .raw(args);
+  } catch (error) {
+    if (failed.exit === null) throw error;
+    throw new GitExitError(
+      failed.exit.exitCode,
+      Buffer.concat(failed.exit.stdErr).toString("utf8").trim(),
+      { message: error instanceof Error ? error.message : String(error) },
+    );
+  }
 }
 
 async function runMatch(

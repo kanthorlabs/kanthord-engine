@@ -485,3 +485,25 @@ export const repositoryOperations = {
       "Pin the host key of an SSH host when a second read confirms the fingerprint.",
   },
 } as const satisfies Record<string, Operation>;
+
+export interface GitExitErrorOptions {
+  message?: string;
+  cause?: unknown;
+}
+
+export class GitExitError extends Error {
+  readonly exitCode: number;
+  readonly stderr: string;
+  constructor(
+    exitCode: number,
+    stderr: string,
+    options: GitExitErrorOptions = {},
+  ) {
+    const exited = `git exited with ${exitCode}`;
+    super(options.message ?? (stderr ? `${exited}: ${stderr}` : exited), {
+      cause: options.cause,
+    });
+    this.exitCode = exitCode;
+    this.stderr = stderr;
+  }
+}
