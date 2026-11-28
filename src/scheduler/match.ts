@@ -59,14 +59,16 @@ export function unmatchedClaims(
   assert.ok(tx.database.isTransaction);
   const claimants = claimantsOf(tx, dependencies, projectId);
   const unmatched: UnmatchedClaim[] = [];
-  for (const row of dependencies.facts.claimFactsOf(tx, projectId))
-    for (const claim of row.claims.filter(
-      (claim) => !covered(claimants, row, claim),
-    ))
+  for (const row of dependencies.facts.claimFactsOf(tx, projectId)) {
+    const uncovered = row.claims.filter(
+      (entry) => !covered(claimants, row, entry),
+    );
+    for (const claim of uncovered)
       unmatched.push({
         node_id: row.node_id,
         revision: row.revision,
         claim,
       });
+  }
   return unmatched;
 }
