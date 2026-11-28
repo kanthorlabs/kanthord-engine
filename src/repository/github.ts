@@ -1027,6 +1027,20 @@ export class GitHubPlatform {
       : unreadableBody(CallKind.Write);
   }
 
+  async updatePullRequestBody(
+    call: GitHubCall,
+    target: GitHubTarget,
+    update: PullRequestBodyUpdate,
+  ): Promise<GitHubAnswer<null>> {
+    assert.ok(update.number >= MIN_PULL_REQUEST_NUMBER);
+    const answer = await this.send(call, target, {
+      kind: CallKind.Write,
+      route: "PATCH /repos/{owner}/{repo}/pulls/{pull_number}",
+      parameters: { pull_number: update.number, body: update.body },
+    });
+    return answer.ok ? { ok: true, value: null } : answer;
+  }
+
   async openPullRequests(
     call: GitHubCall,
     target: GitHubTarget,
@@ -1647,6 +1661,11 @@ export type DecodedAddress =
       branch: string;
       commit: string;
     };
+
+export interface PullRequestBodyUpdate {
+  number: number;
+  body: string;
+}
 
 export interface GitHubEventInput {
   resource: string;
