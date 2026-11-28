@@ -20,7 +20,6 @@ import {
 const execFileAsync = promisify(execFile);
 
 const SANDBOX_PLATFORMS: readonly NodeJS.Platform[] = ["darwin", "linux"];
-const DARWIN: NodeJS.Platform = "darwin";
 const SUCCESS = 0;
 const SIGNALLED = 1;
 const COMMAND_TIMEOUT_MS = 100_000;
@@ -344,8 +343,7 @@ test(
     assertNoModuleError(t, outcome);
     const tests = Number(TEST_COUNT.exec(outcome.output)?.[1] ?? NO_TESTS);
     assert.ok(tests > NO_TESTS, `the inner reporter states no test: ${line}`);
-    if (platform() === DARWIN)
-      assert.equal(outcome.status, SUCCESS, `${line}\n${detail(outcome)}`);
+    assert.equal(outcome.status, SUCCESS, `${line}\n${detail(outcome)}`);
   },
 );
 
@@ -362,7 +360,6 @@ test(
     gate(t.name, outcome.status, unavailable, lastLine(outcome));
     assertNoModuleError(t, outcome);
     const line = record(t, command, outcome);
-    if (platform() !== DARWIN) return;
     assert.notEqual(outcome.status, SUCCESS, line);
     assert.ok(!outcome.output.includes(NESTED_RAN), line);
     assert.ok(

@@ -7,7 +7,7 @@ import {
 } from "./test-support.ts";
 
 const DARWIN_OUTPUT = "sandbox-exec: sandbox_apply: Operation not permitted\n";
-const DARWIN_START_MESSAGE =
+const MUX_START_MESSAGE =
   "the bash sandbox is not available: listen EPERM: operation not permitted /tmp/srt-mux-98753-0.sock";
 const LINUX_OUTPUT = "bwrap: No permissions to create new namespace\n";
 
@@ -30,14 +30,14 @@ test("(happy path) a refusal of the nested sandbox answers the skip reason", asy
   );
 });
 
-test("(edge) a sandbox that fails to start on its mux socket answers the skip reason on darwin only", async () => {
+test("(edge) a sandbox that fails to start on its mux socket answers the skip reason on darwin and linux", async () => {
   assert.equal(
-    await nestedSandboxSkip(failure(DARWIN_START_MESSAGE), "darwin"),
+    await nestedSandboxSkip(failure(MUX_START_MESSAGE), "darwin"),
     NESTED_SANDBOX_SKIP,
   );
-  await assert.rejects(
-    nestedSandboxSkip(failure(DARWIN_START_MESSAGE), "linux"),
-    /srt-mux/,
+  assert.equal(
+    await nestedSandboxSkip(failure(MUX_START_MESSAGE), "linux"),
+    NESTED_SANDBOX_SKIP,
   );
 });
 
@@ -60,4 +60,5 @@ test("(edge) a refusal text of another platform or line is no refusal", () => {
   assert.equal(isNestedRefusal(LINUX_OUTPUT, "darwin"), false);
   assert.equal(isNestedRefusal(`note\n${LINUX_OUTPUT}`, "linux"), false);
   assert.equal(isNestedRefusal(DARWIN_OUTPUT, "win32"), false);
+  assert.equal(isNestedRefusal(MUX_START_MESSAGE, "win32"), false);
 });
