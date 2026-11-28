@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { background, CancellationContext, type Context } from "./context.ts";
 import { ResourceFailureReason, ResourceStatus } from "./health.ts";
@@ -233,4 +236,69 @@ test("thrownReason removes a short bare secret of a header value", () => {
     headerSecrets(headers),
   );
   assert.ok(!reason.includes(short));
+});
+
+const POOL_ROOT = "/w/pool/0123456789abcdef0123456789abcdef";
+const BARE_TOKEN = "Qx".repeat(20);
+const PATH_SECRET = "pathsecretvalue";
+const REDACTED_VALUE = "[redacted]";
+const DOC_PATH = "docs/brainstorm/worker-service.impl.md";
+
+test("redactText keeps an ERR_ code", () => {
+  const text = "[ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY] Aborted";
+  assert.equal(redactText(text), text);
+});
+
+test("redactText keeps a relative path that names an entry under root", () => {
+  const root = mkdtempSync(join(tmpdir(), "probe-root-"));
+  try {
+    mkdirSync(join(root, "docs/brainstorm"), { recursive: true });
+    writeFileSync(join(root, DOC_PATH), "x");
+    const text = `grep -q x ${DOC_PATH}`;
+    assert.equal(redactText(text, [], root), text);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("redactText keeps the old rule for a relative match that names no entry", () => {
+  const root = mkdtempSync(join(tmpdir(), "probe-root-"));
+  try {
+    assert.equal(
+      redactText(`grep -q x ${DOC_PATH}`, [], root),
+      `grep -q x ${REDACTED_VALUE}`,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("redactText keeps a path that starts with root", () => {
+  const text = `error in ${POOL_ROOT}/src/a.ts here`;
+  assert.equal(redactText(text, [], POOL_ROOT), text);
+});
+
+test("redactText still redacts a bare token with and without root", () => {
+  assert.equal(redactText(`t ${BARE_TOKEN}`), `t ${REDACTED_VALUE}`);
+  assert.equal(
+    redactText(`t ${BARE_TOKEN}`, [], POOL_ROOT),
+    `t ${REDACTED_VALUE}`,
+  );
+});
+
+test("redactText redacts a secret inside a kept path", () => {
+  const text = redactText(
+    `${POOL_ROOT}/src/${PATH_SECRET}/a.ts`,
+    [PATH_SECRET],
+    POOL_ROOT,
+  );
+  assert.ok(!text.includes(PATH_SECRET));
+  assert.ok(text.includes(REDACTED_VALUE));
+});
+
+test("redactText keeps the old rule for a match with = under root", () => {
+  assert.equal(
+    redactText(`x ${POOL_ROOT}/src/a=b.ts`, [], POOL_ROOT),
+    `x ${REDACTED_VALUE}`,
+  );
 });
