@@ -58,6 +58,7 @@ export const SETUP_COMMAND_LIMIT_MS = COMMAND_LIMIT_MS;
 const SINGLE_CHECKOUT = 1;
 const MISSING_INDEX = -1;
 const NO_DOCUMENT = "none";
+const COMMAND_SEPARATOR = "; ";
 const TRACKED_CHECK = "git status --porcelain --untracked-files=no";
 const TRACKED_CHANGE_EXIT = 1;
 const SETUP_ENTRY_COUNT = "kanthord.setup.entry_count";
@@ -142,7 +143,14 @@ export function setupStop(result: SetupFailure): ExecutionStop {
     EndReason.EnvironmentFailed,
     EnvironmentFailure.SetupFailed,
     last === undefined
-      ? redactReason(JSON.stringify({ commands: result.commands }))
+      ? fittedDetail({
+          fields: {
+            commands: result.commands
+              .map((command) => redactText(command, [], root))
+              .join(COMMAND_SEPARATOR),
+          },
+          tail: "",
+        })
       : fittedDetail({
           fields: {
             exit_code: last.exit_code,

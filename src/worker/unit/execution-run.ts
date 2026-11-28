@@ -25,7 +25,7 @@ import {
 import { createIdempotencyKey } from "../../kernel/identity.ts";
 import { SpanStatus } from "../../tracking/contract.ts";
 import { type FailureCause, unattributed } from "../../kernel/cause.ts";
-import { type GitStep, gitStepOf } from "./git-step.ts";
+import { GitStep, gitStepOf } from "./git-step.ts";
 import { GIT_COMMIT_FAILED } from "./stop-codes.ts";
 import {
   GitExitError,
@@ -68,6 +68,16 @@ function gitExitCodeOf(error: unknown): number | null {
     cause = cause.cause;
   }
   return null;
+}
+
+function gitStageOf(
+  error: CodedError,
+  gitStep: GitStep | null,
+  operation: string | null,
+): string | null {
+  if (gitStep !== null) return gitStep;
+  if (error.code === GIT_COMMIT_FAILED) return GitStep.Commit;
+  return operation;
 }
 
 function gitFailureReasonOf(error: CodedError): ResourceFailureReason {
@@ -313,7 +323,11 @@ export class ExecutionRun {
     error: CodedError,
     gitStep: GitStep | null,
   ): Promise<string> {
-    const fields = { git_step: gitStep, exit_code: gitExitCodeOf(error) };
+    const origin = RepositoryComponent.gitOriginOf(error);
+    const fields = {
+      git_step: gitStageOf(error, gitStep, origin.operation),
+      exit_code: gitExitCodeOf(error),
+    };
     let secrets: readonly string[];
     try {
       secrets = await this.secrets();
@@ -326,6 +340,7 @@ export class ExecutionRun {
       tail: redactText(
         cause instanceof Error ? cause.message : String(cause),
         secrets,
+        origin.directory ?? undefined,
       ),
     });
   }

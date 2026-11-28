@@ -21,7 +21,11 @@ import {
   CancellationContext,
   type Context,
 } from "../kernel/context.ts";
-import { type PushRecord, RepositoryFileState } from "./contract.ts";
+import {
+  GitExitError,
+  type PushRecord,
+  RepositoryFileState,
+} from "./contract.ts";
 import {
   BaseMovedError,
   changedGateFiles,
@@ -29,8 +33,8 @@ import {
   cloneSnapshot,
   fetchAndCheckout,
   GATE_DECLARATION_INVALID,
-  GitExitError,
   gitLsRemote,
+  gitOriginOf,
   GitStage,
   GitWriteError,
   landedOn,
@@ -497,16 +501,18 @@ test("a git command that exits with 2 answers a GitExitError with the exit code 
   stopAfter(t, () => {
     process.env.PATH = path;
   });
+  const directory = temporary(t);
   await assert.rejects(
     clone(
       "file:///remote",
-      temporary(t),
+      directory,
       background,
       DEADLINE_MS,
       LOCAL_GIT_SSH_ACCESS,
     ),
     (error: unknown) => {
       assert.ok(error instanceof Error);
+      assert.deepEqual(gitOriginOf(error), { operation: "clone", directory });
       assert.ok(error.cause instanceof GitExitError);
       assert.equal(error.cause.exitCode, EXIT_TWO);
       assert.equal(error.cause.stderr, EXIT_TWO_STDERR);

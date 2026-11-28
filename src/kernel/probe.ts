@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { resolve } from "node:path";
 import { type Context, DeadlineExceeded } from "./context.ts";
 import {
   ResourceFailureReason,
@@ -34,8 +34,10 @@ function tokenOrPath(match: string): string {
 
 function keptInRoot(match: string, root: string): boolean {
   if (TOKEN_ONLY_TEXT.test(match)) return false;
-  if (match.startsWith(`${root}${PATH_SEPARATOR}`)) return true;
-  return match.includes(PATH_SEPARATOR) && existsSync(join(root, match));
+  if (!match.includes(PATH_SEPARATOR)) return false;
+  const resolved = resolve(root, match);
+  if (!resolved.startsWith(`${resolve(root)}${PATH_SEPARATOR}`)) return false;
+  return match.startsWith(`${root}${PATH_SEPARATOR}`) || existsSync(resolved);
 }
 
 export function redactText(

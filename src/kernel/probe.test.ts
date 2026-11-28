@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { background, CancellationContext, type Context } from "./context.ts";
 import { ResourceFailureReason, ResourceStatus } from "./health.ts";
@@ -270,6 +270,21 @@ test("redactText keeps the old rule for a relative match that names no entry", (
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("redactText redacts a relative match with .. segments that names an entry outside root", () => {
+  const root = mkdtempSync(join(tmpdir(), "probe-root-"));
+  const outside = mkdtempSync(join(tmpdir(), "probe-outside-entry-"));
+  try {
+    writeFileSync(join(outside, "entry.txt"), "x");
+    assert.equal(
+      redactText(`cat ../${basename(outside)}/entry.txt`, [], root),
+      `cat ${REDACTED_VALUE}`,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   }
 });
 

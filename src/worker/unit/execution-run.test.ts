@@ -29,12 +29,11 @@ import {
 } from "../../scheduler/contract.ts";
 import { GIT_COMMIT_FAILED } from "./stop-codes.ts";
 import { SetupEnd, type SetupFailure, setupStop } from "./environment-setup.ts";
-import { RepositoryErrorCode } from "../../repository/contract.ts";
 import {
   GitExitError,
-  GitStage,
-  GitWriteError,
-} from "../../repository/connector.ts";
+  RepositoryErrorCode,
+} from "../../repository/contract.ts";
+import { GitStage, GitWriteError } from "../../repository/connector.ts";
 import { GitStep, markGitStep } from "./git-step.ts";
 import { stopAfter } from "../../kernel/stop-test-support.ts";
 
@@ -709,7 +708,7 @@ test("a git commit failure sends the redacted git stderr and its suspects", asyn
     reason: EndReason.OperationFailed,
     code: GIT_COMMIT_FAILED,
     detail: JSON.stringify({
-      git_step: null,
+      git_step: GitStep.Commit,
       exit_code: COMMIT_EXIT_CODE,
       output_tail: "git exited with 1: hook rejected [redacted]",
     }),
@@ -794,6 +793,36 @@ test("a git_failed stop detail holds no known secret of the git output", async (
   assert.ok(stop.detail);
   assert.ok(!stop.detail.includes(RUN_SECRET));
   assert.ok(String(JSON.parse(stop.detail).output_tail).includes("[redacted]"));
+});
+
+const FETCH_BASE_OPERATION = "fetch base";
+
+test("a connector git_failed stop detail holds the operation and keeps a path inside its directory", async (t) => {
+  const run = fixture();
+  stopAfter(t, () => run.dispose());
+  const directory = "/w/pool/0123456789abcdef0123456789abcdef";
+  const stop = await releasedStop(
+    run,
+    new Diagnostic(
+      RepositoryErrorCode.GitFailed,
+      `${FETCH_BASE_OPERATION}: git failed.`,
+      {
+        cause: new GitExitError(
+          GIT_EXIT_CODE,
+          `fatal: bad ${directory}/a/b.ts`,
+        ),
+        fields: [
+          ["operation", FETCH_BASE_OPERATION],
+          ["directory", directory],
+        ],
+      },
+    ),
+  );
+  assert.ok(stop.detail);
+  const detail = JSON.parse(stop.detail);
+  assert.equal(detail.git_step, FETCH_BASE_OPERATION);
+  assert.equal(detail.exit_code, GIT_EXIT_CODE);
+  assert.ok(String(detail.output_tail).includes(`${directory}/a/b.ts`));
 });
 
 test("a git failure whose stderr names an unreachable host sends a network cause", async (t) => {

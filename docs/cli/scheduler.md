@@ -523,13 +523,16 @@ No query fields are accepted. The required file supplies the following fields.
   the command.
 - A gate G commit that fails stops with `operation_failed` and the code
   `worker.git.commit_failed`. The stop detail is a JSON object: `git_step`,
-  `exit_code` and `output_tail`. `output_tail` is the redacted end of the git
-  output. The detail holds no `output_tail` when the worker cannot read the
+  `exit_code` and `output_tail`. `git_step` is `commit` for this code.
+  `output_tail` is the redacted end of the git output. The detail holds no `output_tail` when the worker cannot read the
   secret list.
 - A git operation of the repository connector that fails in an execution
   stops with `operation_failed` and the code `repository.connector.git_failed`.
   The stop detail is a JSON object: `git_step`, `exit_code` and `output_tail`.
-  `output_tail` is the redacted end of the git output. The detail holds no
+  `git_step` is the worker git step (`push`, `merge_base` or `fetch_base`),
+  else the name of the connector operation, for example `fetch base` or
+  `clone`. `output_tail` is the redacted end of the git
+  output, and a path inside the checkout of the failed operation stays readable. The detail holds no
   `output_tail` when the worker cannot read the secret list.
 - A worker runs the setup of the environment of each repository binding in
   each checkout and each clone: `updateContentCommand`, then
@@ -538,11 +541,22 @@ No query fields are accepted. The required file supplies the following fields.
   below, and its output and the stop detail name the paths. A setup failure on
   the node head reruns the setup on the base head. A failure on the base head
   stops with `environment_failed` and the code `setup_failed`. The stop detail
-  of `setup_failed` holds `output_tail`, the redacted end of the output of the
-  failed command, at most 1500 characters. The detail stays at most 2048
-  characters. To fit, the worker drops the last `changed_tracked_files` entries
-  and adds `changed_tracked_files_omitted` with their count, then cuts
-  `output_tail` from its start. A pass on the base head is a code failure of
+  of `setup_failed` is a JSON object: `exit_code`, `signal`, `timed_out`,
+  `command`, `output_tail` and, when the setup changed a tracked file,
+  `changed_tracked_files` and `changed_tracked_files_omitted`. `output_tail` is
+  the redacted end of the output of the failed command, at most 1500
+  characters. When the setup has no command result, the detail is a JSON
+  object with `commands`, the redacted setup commands joined with `; `, and an
+  empty `output_tail`. The detail stays at most 2048 characters. To fit, the
+  worker cuts each text field to 300 characters. It keeps the longest prefix of
+  `changed_tracked_files` that fits and adds `changed_tracked_files_omitted`
+  with the count of the other files. Then it keeps the longest end of
+  `output_tail` that fits, counted in JSON characters. When the fields alone
+  with the omitted count fit but the fields with an empty `output_tail` and an
+  empty file list do not fit, the detail holds no `output_tail` and no
+  `changed_tracked_files`, and `changed_tracked_files_omitted` holds the count
+  of all files. When even those fields do not fit, the worker cuts the longest
+  text field first until the detail fits. A pass on the base head is a code failure of
   the node unit.
   The node unit then gets the setup output as its first revision instruction,
   and the setup runs again before the next verification. The reviewer then

@@ -764,6 +764,27 @@ test("a failed setup with many changed tracked files keeps a detail within the l
   assert.ok(parsed.changed_tracked_files_omitted > NO_LENGTH);
 });
 
+test("a failed setup with no command result keeps a parseable detail within the limit", async (t) => {
+  const { checkout } = await repository(t, { file: "base" });
+  const result = await setUp(checkout, { postCreateCommand: "exit 1" });
+  assert.ok(result.end === SetupEnd.Failed);
+  const commands = Array.from(
+    { length: CHANGED_FILE_COUNT },
+    (_, index) => `npm run long-setup-command-number-${index} --verbose`,
+  );
+  const detail = setupStop({
+    ...result,
+    commands,
+    run: {
+      ...result.run,
+      verification: { ...result.run.verification, results: [] },
+    },
+  }).detail;
+  assert.ok(detail);
+  assert.ok(detail.length <= STOP_DETAIL_MAX_LENGTH);
+  assert.ok(JSON.parse(detail).commands.startsWith("npm run long-setup"));
+});
+
 async function stagedAfterSetup(checkout: string): Promise<string[]> {
   await simpleGit(checkout).raw(["add", "--all"]);
   return (await simpleGit(checkout).raw(["diff", "--cached", "--name-only"]))

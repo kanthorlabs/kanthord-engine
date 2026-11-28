@@ -35,7 +35,6 @@ import {
   RepositoryFileState,
   type SnapshotRefresh,
 } from "./contract.ts";
-export { GitExitError } from "./contract.ts";
 import { GIT_DEADLINE_EXCEEDED } from "./git-failure.ts";
 import { CheckEndState, type CheckFold, ExpectedEndState } from "./github.ts";
 import { NODE_BRANCH_PATTERN } from "./node-branch.ts";
@@ -294,6 +293,35 @@ interface GitExitResult {
   stdErr: Buffer[];
 }
 
+const GIT_OPERATION_FIELD = "operation";
+const GIT_DIRECTORY_FIELD = "directory";
+const GIT_ORIGIN_MAX_DEPTH = 8;
+
+export interface GitOrigin {
+  operation: string | null;
+  directory: string | null;
+}
+
+function gitFieldOf(error: unknown, name: string): string | null {
+  if (!(error instanceof Diagnostic) || error.code !== GIT_FAILED) return null;
+  return error.fields.find(([key]) => key === name)?.[1]?.toString() ?? null;
+}
+
+export function gitOriginOf(error: unknown): GitOrigin {
+  let cause = error;
+  for (
+    let depth = 0;
+    depth < GIT_ORIGIN_MAX_DEPTH && cause instanceof Error;
+    depth++
+  ) {
+    const operation = gitFieldOf(cause, GIT_OPERATION_FIELD);
+    if (operation !== null)
+      return { operation, directory: gitFieldOf(cause, GIT_DIRECTORY_FIELD) };
+    cause = cause.cause;
+  }
+  return { operation: null, directory: null };
+}
+
 function stderrText(result: GitExitResult): string {
   return Buffer.concat(result.stdErr).toString("utf8").trim();
 }
@@ -398,6 +426,10 @@ async function runGitTask<T>(
     const failure = expired ? new Error(GIT_DEADLINE_EXCEEDED) : error;
     throw new Diagnostic(GIT_FAILED, `${operation}: git failed.`, {
       cause: failureCause(operation, failure, expired ? null : failed.exit),
+      fields: [
+        [GIT_OPERATION_FIELD, operation],
+        [GIT_DIRECTORY_FIELD, directory],
+      ],
     });
   } finally {
     deadline.cancel();
@@ -1030,6 +1062,7 @@ async function authorOf(
     context.signal.throwIfAborted();
     throw new Diagnostic(GIT_FAILED, "ssh login: git failed.", {
       cause: new Error(gitFailureText("ssh login", error)),
+      fields: [[GIT_OPERATION_FIELD, "ssh login"]],
     });
   });
   if (login !== null)
