@@ -486,12 +486,23 @@ export const repositoryOperations = {
   },
 } as const satisfies Record<string, Operation>;
 
+export interface GitExitErrorOptions {
+  message?: string;
+  cause?: unknown;
+}
+
 export class GitExitError extends Error {
   readonly exitCode: number;
   readonly stderr: string;
-  constructor(exitCode: number, stderr: string, message?: string) {
+  constructor(
+    exitCode: number,
+    stderr: string,
+    options: GitExitErrorOptions = {},
+  ) {
     const exited = `git exited with ${exitCode}`;
-    super(message ?? (stderr ? `${exited}: ${stderr}` : exited));
+    super(options.message ?? (stderr ? `${exited}: ${stderr}` : exited), {
+      cause: options.cause,
+    });
     this.exitCode = exitCode;
     this.stderr = stderr;
   }

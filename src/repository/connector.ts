@@ -260,10 +260,15 @@ function withRelayCause(error: unknown, relay: Error | null): unknown {
   }
   if (error.code !== GIT_FAILED || !(error.cause instanceof Error))
     return error;
+  const message = `${error.cause.message}\nssh relay: ${relayText(relay)}`;
   return new Diagnostic(GIT_FAILED, error.message, {
-    cause: new Error(`${error.cause.message}\nssh relay: ${relayText(relay)}`, {
-      cause: relay,
-    }),
+    cause:
+      error.cause instanceof GitExitError
+        ? new GitExitError(error.cause.exitCode, error.cause.stderr, {
+            message,
+            cause: relay,
+          })
+        : new Error(message, { cause: relay }),
     fields: error.fields,
     details: error.details,
   });
@@ -284,14 +289,17 @@ async function beforePush<T>(work: () => Promise<T>): Promise<T> {
 const URL_USERINFO = /([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi;
 const REDACTED_USERINFO = "$1<redacted>@";
 
-function exitError(result: {
+interface GitExitResult {
   exitCode: number;
   stdErr: Buffer[];
-}): GitExitError {
-  return new GitExitError(
-    result.exitCode,
-    Buffer.concat(result.stdErr).toString("utf8").trim(),
-  );
+}
+
+function stderrText(result: GitExitResult): string {
+  return Buffer.concat(result.stdErr).toString("utf8").trim();
+}
+
+function exitError(result: GitExitResult): GitExitError {
+  return new GitExitError(result.exitCode, stderrText(result));
 }
 
 export function gitFailureText(operation: string, error: unknown): string {
@@ -303,19 +311,25 @@ export function gitFailureText(operation: string, error: unknown): string {
   );
 }
 
-function failureCause(operation: string, failure: unknown): Error {
-  const text = gitFailureText(operation, failure);
-  return failure instanceof GitExitError
-    ? new GitExitError(
-        failure.exitCode,
-        failure.stderr.replace(URL_USERINFO, REDACTED_USERINFO),
-        text,
-      )
-    : new Error(text);
+function failureCause(
+  operation: string,
+  failure: unknown,
+  exit: GitExitResult | null,
+): Error {
+  const message = gitFailureText(operation, failure);
+  return exit === null
+    ? new Error(message)
+    : new GitExitError(
+        exit.exitCode,
+        stderrText(exit).replace(URL_USERINFO, REDACTED_USERINFO),
+        { message },
+      );
 }
 
-const failNonzeroExit: SimpleGitOptions["errors"] = (error, result) =>
-  result.exitCode === EXIT_SUCCESS ? error : (error ?? exitError(result));
+const failNonzeroExit: NonNullable<SimpleGitOptions["errors"]> = (
+  error,
+  result,
+) => (result.exitCode === EXIT_SUCCESS ? error : (error ?? exitError(result)));
 
 function gitEnvironment(
   environment: NodeJS.ProcessEnv | undefined,
@@ -356,12 +370,19 @@ async function runGitTask<T>(
     context,
     Date.now() + Math.ceil(Math.max(EXPIRED, deadlineMs)),
   );
+  const failed: { exit: GitExitResult | null } = { exit: null };
+  const handler = options.errors ?? failNonzeroExit;
   try {
     context.signal.throwIfAborted();
     if (deadlineMs <= EXPIRED) throw new Error(GIT_DEADLINE_EXCEEDED);
     const git = simpleGit({
       ...(directory === undefined ? {} : { baseDir: directory }),
-      errors: options.errors ?? failNonzeroExit,
+      errors: (error, result) => {
+        const answer = handler(error, result);
+        if (answer !== undefined && result.exitCode !== EXIT_SUCCESS)
+          failed.exit = result;
+        return answer;
+      },
       abort: deadline.signal,
       timeout: { block: deadlineMs },
       unsafe: GIT_UNSAFE_OPTIONS,
@@ -373,11 +394,10 @@ async function runGitTask<T>(
     if (deadline.signal.aborted) throw new Error("Git aborted");
     return output;
   } catch (error) {
-    const failure = deadlineExpired(error, deadline.signal)
-      ? new Error(GIT_DEADLINE_EXCEEDED)
-      : error;
+    const expired = deadlineExpired(error, deadline.signal);
+    const failure = expired ? new Error(GIT_DEADLINE_EXCEEDED) : error;
     throw new Diagnostic(GIT_FAILED, `${operation}: git failed.`, {
-      cause: failureCause(operation, failure),
+      cause: failureCause(operation, failure, expired ? null : failed.exit),
     });
   } finally {
     deadline.cancel();

@@ -510,10 +510,8 @@ test("a git command that exits with 2 answers a GitExitError with the exit code 
       assert.ok(error.cause instanceof GitExitError);
       assert.equal(error.cause.exitCode, EXIT_TWO);
       assert.equal(error.cause.stderr, EXIT_TWO_STDERR);
-      assert.equal(
-        error.cause.message,
-        `clone: git exited with ${EXIT_TWO}: ${EXIT_TWO_STDERR}`,
-      );
+      assert.ok(error.cause.message.startsWith("clone: "));
+      assert.ok(error.cause.message.endsWith(EXIT_TWO_STDERR));
       return true;
     },
   );
