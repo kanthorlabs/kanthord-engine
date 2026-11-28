@@ -146,6 +146,18 @@ function suitePassOf(files: RepositoryFile[]): SuitePassState {
     : SuitePassState.Present;
 }
 
+function ignoredDevcontainerReason(
+  target: EnvironmentTarget,
+  reason: string | undefined,
+  probed: RepositoryFile[],
+): string | null {
+  const file = probed.find(({ path }) => path === DEVCONTAINER_FILE);
+  if (file === undefined || file.state === RepositoryFileState.Absent)
+    return reason ?? null;
+  const ignored = `The ${target} target reads no ${DEVCONTAINER_FILE}. Store its setup with project environment set, or list a container instance.`;
+  return reason === undefined ? ignored : `${reason} ${ignored}`;
+}
+
 function dockerfilePath(document: Environment): string | null {
   const dockerfile = document.build?.dockerfile;
   return dockerfile === undefined
@@ -255,18 +267,20 @@ export class ProjectEnvironments {
         suite_pass: suitePass,
       }));
     }
+    const target = this.dependencies.targetOf(params.project_id, id);
+    const atImage = target === EnvironmentTarget.Image;
     const { resolution, probed } = await this.resolveUnstored(
       id,
       config,
-      this.dependencies.targetOf(params.project_id, id),
+      target,
       caller.context,
-      [SUITE_PASS_FILE],
+      atImage ? [SUITE_PASS_FILE] : [SUITE_PASS_FILE, DEVCONTAINER_FILE],
     );
     return caller.commit(() => ({
       source: resolution.source,
       commit: resolution.commit,
       environment: resolution.document,
-      reason: resolution.reason ?? null,
+      reason: ignoredDevcontainerReason(target, resolution.reason, probed),
       suite_pass: suitePassOf(probed),
     }));
   }

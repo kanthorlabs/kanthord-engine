@@ -76,6 +76,7 @@ import {
   ConversationPlatform,
   ENVIRONMENT_SECRETS_MAX,
   EnvironmentSource,
+  EnvironmentTarget,
   FollowsType,
   GitHubAction,
   IGNORED_CHECKS_MAX,
@@ -7321,7 +7322,16 @@ test("binding.environment.get answers the universal source at the image target w
   });
 });
 
-test("binding.environment.get at the host target ignores the repository devcontainer", async (t) => {
+const IGNORED_DEVCONTAINER_REASON = (target: string) =>
+  `The ${target} target reads no ${DEVCONTAINER_FILE}. Store its setup with project environment set, or list a container instance.`;
+const SETUP_DEVCONTAINER_TEXT = '{ "updateContentCommand": "bash setup.sh" }';
+const PNPM_INSTALL_COMMAND = "pnpm install --frozen-lockfile";
+const PNPM_FILES = {
+  "package.json": PACKAGE_JSON_TEXT,
+  "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+};
+
+test("binding.environment.get at the host target names the ignored repository devcontainer and keeps the source none", async (t) => {
   const none = environmentReadFixture(t, {
     files: { [DEVCONTAINER_FILE]: DEVCONTAINER_TEXT },
   });
@@ -7331,40 +7341,64 @@ test("binding.environment.get at the host target ignores the repository devconta
       source: EnvironmentSource.None,
       commit: INSTRUCTION_COMMIT,
       environment: null,
-      reason: null,
+      reason: IGNORED_DEVCONTAINER_REASON(EnvironmentTarget.Host),
       suite_pass: SuitePassState.Absent,
     },
   );
-  assert.ok(
-    none.readCalls.every((call) => !call.paths.includes(DEVCONTAINER_FILE)),
-  );
-  const detected = environmentReadFixture(t, {
-    files: {
-      [DEVCONTAINER_FILE]: DEVCONTAINER_TEXT,
-      "package.json": PACKAGE_JSON_TEXT,
-    },
-  });
-  const answer = await detected.f.invokeAsync(
-    "binding.environment.get",
-    detected.saved,
-  );
-  assert.equal(answer.source, EnvironmentSource.Detected);
 });
 
-test("reproduction: K222 a host target binding with a repository devcontainer answers detected and a null reason", async (t) => {
-  const { f, saved, readCalls } = environmentReadFixture(t, {
-    files: {
-      [DEVCONTAINER_FILE]: '{ "updateContentCommand": "bash setup.sh" }',
-      "package.json": PACKAGE_JSON_TEXT,
-      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
-    },
+test("regression: K222 a host target binding with a repository devcontainer answers detected, the detected document and the ignored file reason", async (t) => {
+  const { f, saved } = environmentReadFixture(t, {
+    files: { [DEVCONTAINER_FILE]: SETUP_DEVCONTAINER_TEXT, ...PNPM_FILES },
   });
   const answer = await f.invokeAsync("binding.environment.get", saved);
   assert.equal(answer.source, EnvironmentSource.Detected);
+  assert.equal(answer.environment?.updateContentCommand, PNPM_INSTALL_COMMAND);
+  assert.equal(
+    answer.reason,
+    IGNORED_DEVCONTAINER_REASON(EnvironmentTarget.Host),
+  );
+});
+
+test("binding.environment.get at the host target with no repository devcontainer answers a null reason", async (t) => {
+  const { f, saved } = environmentReadFixture(t, { files: PNPM_FILES });
+  const answer = await f.invokeAsync("binding.environment.get", saved);
+  assert.equal(answer.source, EnvironmentSource.Detected);
   assert.equal(answer.reason, null);
-  assert.ok(answer.environment);
-  assert.notEqual(answer.environment.updateContentCommand, "bash setup.sh");
-  assert.ok(readCalls.every((call) => !call.paths.includes(DEVCONTAINER_FILE)));
+});
+
+test("binding.environment.get at the image target with a repository devcontainer answers repository and no ignored file reason", async (t) => {
+  const { f, saved } = environmentReadFixture(t, {
+    texts: [SETUP_DEVCONTAINER_TEXT],
+    placement: WorkerPlacement.Container,
+  });
+  const answer = await f.invokeAsync("binding.environment.get", saved);
+  assert.equal(answer.source, EnvironmentSource.Repository);
+  assert.equal(answer.reason, null);
+});
+
+async function environmentDigestAfterOnboarding(
+  t: TestContext,
+  files: Record<string, string>,
+): Promise<string> {
+  const { f, saved } = environmentReadFixture(t, { files }, WRITABLE);
+  const identity = identityOf(f, saved);
+  await untilTrue(() =>
+    f.project.environmentsClaimable(saved.project_id, [identity]),
+  );
+  const digest = f.project.environmentDigestOf(saved.project_id, identity);
+  assert.ok(digest);
+  return digest;
+}
+
+test("the environment digest of a host target binding does not change with a repository devcontainer", async (t) => {
+  assert.equal(
+    await environmentDigestAfterOnboarding(t, {
+      [DEVCONTAINER_FILE]: SETUP_DEVCONTAINER_TEXT,
+      ...PNPM_FILES,
+    }),
+    await environmentDigestAfterOnboarding(t, PNPM_FILES),
+  );
 });
 
 test("binding.environment.get and set refuse a binding that is not a repository binding", async (t) => {

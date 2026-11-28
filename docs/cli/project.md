@@ -750,7 +750,7 @@ A binding that is absent, belongs to another project, is removed or is no reposi
 The environment of a repository binding comes from the first source that exists. The order depends on the placements of the instances that the worker binding lists. The worker binding names the repository binding:
 
 - When the binding lists a `container` instance, the order is `stored`, `repository`, `detected`, `universal`.
-- When the binding lists only `server` or `worker` instances, the order is `stored`, `detected`, `none`. KanthorD never reads the repository devcontainer there.
+- When the binding lists only `server` or `worker` instances, the order is `stored`, `detected`, `none`. `environment show` names a repository devcontainer in `reason`, and KanthorD runs none of its commands.
 
 The sources are:
 
@@ -786,7 +786,7 @@ The refusal names the key and the reason.
 - For `stored`, `commit` is null, and the command reads no repository.
 - For the other sources, the service reads the files at the base branch. It checks that the address host is in the SSH host set of the platform and holds a pin, and custody releases the key of the `ssh_credential` under the service identity of the Project Service. The repository connector resolves the commit of the base branch with `ls-remote` and fetches that commit at depth 1 with no blobs. It then fetches the blobs of the read files. One deadline of 30 s bounds all reads of one request, and the route timeout is 36 s, the read deadline plus the 5 s SSH agent cleanup and 1 s. `commit` is the commit of the base branch. The devcontainer file accepts comments and trailing commas.
 - `environment` is the document, or null.
-- `reason` names the defect of a repository file that is no valid environment, or the refused key, else null.
+- `reason` names the defect of a repository file that is no valid environment, or the refused key, else null. At a target with no `container` instance, `reason` also names the ignored repository devcontainer when the base commit holds it.
 - `suite_pass` is the suite pass state of the repository: `present`, `absent` or null. The service reads `.kanthord/suite-pass.json` at the commit of the base branch, in the same SSH read as the environment files. The file is not part of the digest of the environment. `absent` means that the file does not exist. `present` means that the file exists, also when it is too large or is no UTF-8 text.
 - For `stored`, the service reads only `.kanthord/suite-pass.json` at the base branch. When that read fails with a coded error, `suite_pass` is null and the answer keeps the stored environment. An error with no code fails the request. For the other sources, a failed read refuses the request.
 
