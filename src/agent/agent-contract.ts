@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { lstatSync } from "node:fs";
-import { dirname } from "node:path";
+import { userInfo } from "node:os";
+import { dirname, join } from "node:path";
 import {
   type Api,
   type AssistantMessage,
@@ -34,6 +35,7 @@ import { homeRelativeCwd } from "./hooks/home-relative-cwd.ts";
 import { toolAllowlist } from "./hooks/tool-allowlist.ts";
 import { markerRestore } from "./hooks/marker-restore.ts";
 import { checkoutConfinement } from "./hooks/checkout-confinement.ts";
+import { deniedPlaces, type ToolPlaces } from "./hooks/denied-places.ts";
 import { pinnedLayers } from "./pinned-layers.ts";
 import { inputRedaction } from "./hooks/input-redaction.ts";
 import { outputFinding } from "./hooks/output-finding.ts";
@@ -44,7 +46,7 @@ import {
   type KnownSecrets,
   type SessionRedaction,
 } from "./redaction.ts";
-import { loadPi, type PiCodingAgent } from "./pi.ts";
+import { loadPi, piAgentDirectory, type PiCodingAgent } from "./pi.ts";
 import { sessionTools, ToolProcesses } from "./tool-table.ts";
 import {
   closeRuntime,
@@ -87,6 +89,7 @@ export type {
   SecretWarning,
 } from "./redaction.ts";
 export { getProfile } from "./catalog.ts";
+export { realPlace } from "./path-resolution.ts";
 export type { ProfileName } from "./catalog.ts";
 export { composeSystemPrompt, profilePrompt } from "./prompt-chain.ts";
 
@@ -128,7 +131,13 @@ export interface AgentInput {
   childEnvironment: Readonly<Record<string, string>>;
   hostHome: string;
   consumerTools: readonly ToolDefinition[];
+  toolSandbox: ToolSandbox;
   signal: AbortSignal;
+}
+
+export interface ToolSandbox {
+  credentialPlaces: readonly string[];
+  addedPlaces: readonly string[];
 }
 
 export const AgentOpenKind = {
@@ -179,6 +188,16 @@ const ABORTED = "aborted";
 const PROVIDER_ERROR = "error";
 const ASSISTANT_ROLE = "assistant";
 const MESSAGE_END = "message_end";
+const HOME_CREDENTIAL_PLACES: readonly (readonly string[])[] = [
+  [".config", "kanthord"],
+  [".pi", "agent"],
+  [".ssh"],
+  [".gnupg"],
+  [".aws"],
+  [".azure"],
+  [".config", "gcloud"],
+];
+const OPEN_ENVIRONMENT_NAMES: readonly string[] = ["HOME", "TMPDIR"];
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -479,10 +498,42 @@ function declaredNamesOf(profile: Profile): string[] {
   ];
 }
 
+function runtimeCredentialPlaces(): string[] {
+  const home = userInfo().homedir;
+  return [
+    ...HOME_CREDENTIAL_PLACES.map((parts) => join(home, ...parts)),
+    piAgentDirectory(),
+  ];
+}
+
+function sessionPlaces(input: AgentInput): ToolPlaces {
+  const environment = input.childEnvironment;
+  return {
+    credentialPlaces: [
+      ...runtimeCredentialPlaces(),
+      ...input.toolSandbox.credentialPlaces,
+    ],
+    addedPlaces: input.toolSandbox.addedPlaces,
+    openPlaces: [
+      ...input.workspace.roots,
+      input.workspace.cwd,
+      ...OPEN_ENVIRONMENT_NAMES.flatMap((name) => {
+        const value = environment[name];
+        return value === undefined ? [] : [value];
+      }),
+    ],
+  };
+}
+
+export interface GuardParts {
+  pinHook: InlineExtension;
+  places: ToolPlaces;
+}
+
 export function contractGuards(
   input: AgentInput,
   profile: Profile,
-  pinHook: InlineExtension,
+  parts: GuardParts,
 ): GuardList {
   return (redaction) => [
     homeRelativeCwd(input.hostHome),
@@ -496,7 +547,8 @@ export function contractGuards(
           }),
         ]
       : []),
-    pinHook,
+    deniedPlaces({ cwd: input.workspace.cwd, ...parts.places }),
+    parts.pinHook,
     inputRedaction(redaction),
     outputFinding(redaction),
   ];
@@ -504,11 +556,13 @@ export function contractGuards(
 
 async function openSteps(input: AgentInput): Promise<AgentOpen> {
   const profile = validateInput(input);
+  const places = sessionPlaces(input);
   const refusal = await checkPreconditions({
     preconditions: profile.preconditions,
     cwd: input.workspace.cwd,
     roots: input.workspace.roots,
     inputEnv: input.childEnvironment,
+    places,
   });
   if (refusal !== null) return { kind: AgentOpenKind.Refused, refusal };
   const promptDigest = systemPromptDigest(input.systemPrompt);
@@ -540,7 +594,7 @@ async function openSteps(input: AgentInput): Promise<AgentOpen> {
       sessionManager: sessionManagerOf(pi, input.session, input.workspace.cwd),
       knownSecrets: input.knownSecrets,
     },
-    contractGuards(input, profile, pins.hook),
+    contractGuards(input, profile, { pinHook: pins.hook, places }),
     (error) => {
       extensionFailure.reason = error.error;
     },

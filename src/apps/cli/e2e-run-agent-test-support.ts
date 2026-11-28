@@ -309,6 +309,7 @@ export interface RunOptions {
   prompt?: string[];
   systemPrompt?: string[];
   budget?: string[];
+  deny?: string[];
   auth?: string | false;
   cwd?: string;
   extraEnv?: Record<string, string | undefined>;
@@ -363,6 +364,9 @@ export function runAgentArguments(
   }
   for (const b of options.budget ?? []) {
     args.push("--budget", b);
+  }
+  for (const place of options.deny ?? []) {
+    args.push("--deny", place);
   }
 
   if (options.output !== false)

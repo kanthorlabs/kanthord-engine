@@ -37,6 +37,7 @@ export const StartPrecondition = {
   WorkspaceDirectory: "workspace_directory",
   GitWorktree: "git_worktree",
   GitClean: "git_clean",
+  ToolSandbox: "tool_sandbox",
 } as const;
 export type StartPrecondition =
   (typeof StartPrecondition)[keyof typeof StartPrecondition];
@@ -72,6 +73,7 @@ export const TOOL_CATALOG: Readonly<Record<string, ToolEntry>> = {
   [BuiltinTool.Grep]: { locations: [PATH_LOCATION] },
   [BuiltinTool.Find]: { locations: [PATH_LOCATION] },
   [BuiltinTool.Ls]: { locations: [PATH_LOCATION] },
+  [BuiltinTool.Bash]: { locations: [] },
   [WorkerTool.EvidenceUpload]: { locations: [PATH_LOCATION] },
   [WorkerTool.LinkUpdateList]: { locations: [] },
   [EnvironmentTool.Probe]: { locations: [] },
@@ -123,10 +125,12 @@ const SWE_CODING_PRECONDITIONS: readonly StartPrecondition[] = [
   StartPrecondition.WorkspaceDirectory,
   StartPrecondition.GitWorktree,
   StartPrecondition.GitClean,
+  StartPrecondition.ToolSandbox,
 ];
 
 const WORKSPACE_PRECONDITIONS: readonly StartPrecondition[] = [
   StartPrecondition.WorkspaceDirectory,
+  StartPrecondition.ToolSandbox,
 ];
 
 const PROFILES: Readonly<Record<ProfileName, Profile>> = {

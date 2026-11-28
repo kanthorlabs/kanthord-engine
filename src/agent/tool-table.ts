@@ -18,6 +18,7 @@ export { COMMAND_LIMIT_MS };
 const MINIMUM_SECONDS = 1;
 const MILLISECONDS_PER_SECOND = 1000;
 const PROCESSES_MAX = 1024;
+const SEQUENTIAL_MODE = "sequential";
 
 export interface ToolBudget {
   remainingMs(): number;
@@ -143,6 +144,7 @@ export function sessionTools(
   });
   const bash: typeof declared = {
     ...declared,
+    executionMode: SEQUENTIAL_MODE,
     execute: (...args: Parameters<typeof declared.execute>) => {
       const [toolCallId] = args;
       return pi

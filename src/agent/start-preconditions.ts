@@ -5,6 +5,8 @@ import { isolatedGitEnvironment } from "../kernel/git-environment.ts";
 import { childEnvironment } from "./environment.ts";
 import { RUNTIME_SETUP_DEADLINE_MS } from "./agent-session.ts";
 import { StartPrecondition as SP, type StartPrecondition } from "./catalog.ts";
+import type { ToolPlaces } from "./hooks/denied-places.ts";
+import { inside, realPlace } from "./path-resolution.ts";
 
 export interface StartRefusal {
   precondition: StartPrecondition;
@@ -16,6 +18,7 @@ export interface PreconditionInput {
   cwd: string;
   roots: readonly string[];
   inputEnv: Readonly<Record<string, string>>;
+  places: ToolPlaces;
   timeoutMs?: number;
 }
 
@@ -23,6 +26,7 @@ const REASON_WORKSPACE_DIRECTORY =
   "the working directory or a root is no directory";
 const REASON_GIT_WORKTREE = "a root is not the top level of a git worktree";
 const REASON_GIT_CLEAN = "a root holds an uncommitted change";
+const REASON_PLACES_OVERLAP = "an open place overlaps a denied place";
 const EMPTY_OUTPUT = "";
 const execFileAsync = promisify(execFile);
 
@@ -120,6 +124,22 @@ async function checkGitClean(
   return null;
 }
 
+function overlaps(left: string, right: string): boolean {
+  return inside(left, right) || inside(right, left);
+}
+
+function checkToolSandbox(places: ToolPlaces): StartRefusal | null {
+  const open = places.openPlaces.map(realPlace);
+  const credential = places.credentialPlaces.map(realPlace);
+  const added = places.addedPlaces.map(realPlace);
+  const overlap = open.some(
+    (openPlace) =>
+      credential.some((place) => overlaps(place, openPlace)) ||
+      added.some((place) => inside(openPlace, place)),
+  );
+  return overlap ? refusal(SP.ToolSandbox, REASON_PLACES_OVERLAP) : null;
+}
+
 export async function checkPreconditions(
   input: PreconditionInput,
 ): Promise<StartRefusal | null> {
@@ -133,6 +153,8 @@ export async function checkPreconditions(
       failure = await checkGitWorktree(input.roots, env, timeoutMs);
     } else if (precondition === SP.GitClean) {
       failure = await checkGitClean(input.roots, env, timeoutMs);
+    } else if (precondition === SP.ToolSandbox) {
+      failure = checkToolSandbox(input.places);
     }
     if (failure !== null) return failure;
   }

@@ -86,9 +86,9 @@ test("a relative path inside the checkout, no path and an absent path pass", (t)
 
 test("a tool with no location field passes, a tool with no catalog entry is blocked and a path field of another tool is checked", (t) => {
   const f = fixture(t);
-  for (const tool of ["probe", "environment_write", "link_update_list"])
+  for (const tool of ["probe", "environment_write", "link_update_list", "bash"])
     assert.equal(f.call(tool, { path: "/etc/passwd" }), undefined);
-  for (const tool of ["bash", "browser"])
+  for (const tool of ["browser"])
     assert.deepEqual(f.call(tool, { path: "package.json" }), {
       block: true,
       reason: `The tool ${tool} has no location rule in this session.`,

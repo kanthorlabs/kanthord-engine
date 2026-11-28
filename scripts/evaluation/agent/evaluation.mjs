@@ -814,6 +814,12 @@ export function parseDiagnosis(text, end) {
   return { valid: true, findings };
 }
 
+function denyArgs(run) {
+  return [run.evalSetDir, run.resultsBaseDir, run.workBaseDir].flatMap(
+    (place) => ["--deny", place],
+  );
+}
+
 export function runAgentArgsJudge(
   run,
   judgeWorkspace,
@@ -836,6 +842,7 @@ export function runAgentArgsJudge(
   args.push("--workspace", judgeWorkspace);
   args.push("--session", judgeSessionPath);
   args.push("--output", outputPath);
+  args.push(...denyArgs(run));
   args.push("--prompt", join(runnerDir, "judge-task.md"));
   return args;
 }
@@ -1066,6 +1073,7 @@ export function runAgentArgs(run, workspace) {
   }
   args.push("--workspace", workspace, "--session", run.sessionPath);
   args.push("--output", join(run.runDir, "result.jsonl"));
+  args.push(...denyArgs(run));
   args.push("--prompt", join(run.caseFolder, "task.md"));
   return args;
 }
@@ -2332,6 +2340,7 @@ function planRun(plan, entry, repeat, runDirOverride) {
     checksPath: join(plan.resultsDir, "checks.jsonl"),
     diagnosesPath: join(plan.resultsDir, DIAGNOSES_FILE),
     workBaseDir: plan.workBaseDir,
+    resultsBaseDir: plan.resultsBaseDir,
     evalSetDir: plan.evalSetDir,
     setCommit: plan.setCommit,
     authPath: plan.authPath,
