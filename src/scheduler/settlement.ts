@@ -47,6 +47,8 @@ const PAUSED = "Paused";
 const digestsDetailSchema = z.looseObject({
   digests: z.record(z.string(), z.string()),
 });
+const objectDetailSchema = z.record(z.string(), z.unknown());
+const OUTPUT_TAIL_FIELD = "output_tail";
 const MILLISECONDS_PER_SECOND = 1000;
 export interface SettlementDependencies {
   transitions: MissionTransitions;
@@ -258,6 +260,23 @@ export function countsFailure(stop: ReleaseStop | null): boolean {
   );
 }
 
+function comparableDetail(detail: string | null): string | null {
+  if (detail === null) return null;
+  try {
+    const parsed = objectDetailSchema.safeParse(JSON.parse(detail));
+    if (!parsed.success) return detail;
+    return canonicalJSON(
+      Object.fromEntries(
+        Object.entries(parsed.data).filter(
+          ([key]) => key !== OUTPUT_TAIL_FIELD,
+        ),
+      ),
+    );
+  } catch {
+    return detail;
+  }
+}
+
 export function repeatsStop(
   earlier: ReleaseStop | null,
   stop: ReleaseStop | null,
@@ -268,7 +287,8 @@ export function repeatsStop(
   return (
     earlier.reason === stop.reason &&
     earlier.code === stop.code &&
-    (earlier.detail ?? null) === (stop.detail ?? null)
+    comparableDetail(earlier.detail ?? null) ===
+      comparableDetail(stop.detail ?? null)
   );
 }
 

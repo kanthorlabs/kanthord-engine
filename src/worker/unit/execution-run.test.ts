@@ -723,20 +723,21 @@ const GIT_EXIT_CODE = 128;
 const PROGRESS_LINE = "Receiving objects: 100% (12/12)\n";
 const PROGRESS_REPEATS = 200;
 
-function gitFailure(cause: Error): GitWriteError {
+function gitFailure(cause: Error, step: GitStep = GitStep.Push): GitWriteError {
   const error = new GitWriteError(
     GitStage.Push,
     new Diagnostic(RepositoryErrorCode.GitFailed, "git failed.", { cause }),
   );
-  markGitStep(error, GitStep.Push);
+  markGitStep(error, step);
   return error;
 }
 
 async function gitFailureDetail(
   run: ExecutionRun,
   error: Error,
+  step: GitStep = GitStep.Push,
 ): Promise<Record<string, unknown>> {
-  const stop = await releasedStop(run, gitFailure(error));
+  const stop = await releasedStop(run, gitFailure(error, step));
   assert.ok(stop.detail);
   assert.ok(stop.detail.length <= STOP_DETAIL_MAX_LENGTH);
   return JSON.parse(stop.detail);
@@ -762,7 +763,9 @@ test("a git_failed stop detail keeps the error line after long progress output",
   const detail = await gitFailureDetail(
     run,
     new GitExitError(GIT_EXIT_CODE, stderr),
+    GitStep.FetchBase,
   );
+  assert.equal(detail.git_step, GitStep.FetchBase);
   assert.ok(String(detail.output_tail).endsWith("fatal: the error line"));
 });
 

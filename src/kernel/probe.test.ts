@@ -293,6 +293,14 @@ test("redactText keeps a path that starts with root", () => {
   assert.equal(redactText(text, [], POOL_ROOT), text);
 });
 
+test("redactText redacts a token segment after root that names no entry", () => {
+  const token = "Qx".repeat(21);
+  assert.equal(
+    redactText(`x ${POOL_ROOT}/src/${token}`, [], POOL_ROOT),
+    `x ${REDACTED_VALUE}`,
+  );
+});
+
 test("redactText still redacts a bare token with and without root", () => {
   assert.equal(redactText(`t ${BARE_TOKEN}`), `t ${REDACTED_VALUE}`);
   assert.equal(

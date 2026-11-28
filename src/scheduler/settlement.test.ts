@@ -458,6 +458,55 @@ test("pause facts answer repeated_stop after two equal stops of the attempt only
   });
 });
 
+test("pause facts compare a detail that is no JSON object as plain text", (t) => {
+  const h = schedulerHarness(t);
+  const node = createIdentity("node");
+  h.store.transaction((tx) => {
+    const ended = (offset: number, detail: string) => {
+      const row = executionFixture({
+        node_id: node,
+        created_at: FIXTURE_NOW + offset,
+      });
+      insertExecution(tx, row);
+      endExecution(tx, row.execution_id, FIXTURE_NOW + 10, {
+        ...STOP,
+        detail,
+      });
+    };
+    ended(1, "output_tail: first");
+    ended(2, "output_tail: second");
+    assert.equal(pauseFacts(tx, node, 1).repeated_stop, false);
+    ended(3, '["output_tail","first"]');
+    ended(4, '["output_tail","second"]');
+    assert.equal(pauseFacts(tx, node, 1).repeated_stop, false);
+    ended(5, '["output_tail","second"]');
+    assert.equal(pauseFacts(tx, node, 1).repeated_stop, true);
+  });
+});
+
+test("pause facts ignore output_tail and key order of a JSON object detail", (t) => {
+  const h = schedulerHarness(t);
+  const node = createIdentity("node");
+  h.store.transaction((tx) => {
+    const ended = (offset: number, detail: string) => {
+      const row = executionFixture({
+        node_id: node,
+        created_at: FIXTURE_NOW + offset,
+      });
+      insertExecution(tx, row);
+      endExecution(tx, row.execution_id, FIXTURE_NOW + 10, {
+        ...STOP,
+        detail,
+      });
+    };
+    ended(1, '{"a":1,"output_tail":"first"}');
+    ended(2, '{"output_tail":"second","a":1}');
+    assert.equal(pauseFacts(tx, node, 1).repeated_stop, true);
+    ended(3, '{"output_tail":"second","a":2}');
+    assert.equal(pauseFacts(tx, node, 1).repeated_stop, false);
+  });
+});
+
 test("a stopped row that ends in the same millisecond after a finished row counts", (t) => {
   const h = schedulerHarness(t);
   const node = createIdentity("node");

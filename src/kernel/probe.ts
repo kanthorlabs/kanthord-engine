@@ -37,7 +37,15 @@ function keptInRoot(match: string, root: string): boolean {
   if (!match.includes(PATH_SEPARATOR)) return false;
   const resolved = resolve(root, match);
   if (!resolved.startsWith(`${resolve(root)}${PATH_SEPARATOR}`)) return false;
-  return match.startsWith(`${root}${PATH_SEPARATOR}`) || existsSync(resolved);
+  if (existsSync(resolved)) return true;
+  const prefix = `${root}${PATH_SEPARATOR}`;
+  return (
+    match.startsWith(prefix) &&
+    match
+      .slice(prefix.length)
+      .split(PATH_SEPARATOR)
+      .every((segment) => segment.length < TOKEN_MIN_LENGTH)
+  );
 }
 
 export function redactText(
