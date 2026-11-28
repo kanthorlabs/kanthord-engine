@@ -7351,6 +7351,22 @@ test("binding.environment.get at the host target ignores the repository devconta
   assert.equal(answer.source, EnvironmentSource.Detected);
 });
 
+test("reproduction: K222 a host target binding with a repository devcontainer answers detected and a null reason", async (t) => {
+  const { f, saved, readCalls } = environmentReadFixture(t, {
+    files: {
+      [DEVCONTAINER_FILE]: '{ "updateContentCommand": "bash setup.sh" }',
+      "package.json": PACKAGE_JSON_TEXT,
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+    },
+  });
+  const answer = await f.invokeAsync("binding.environment.get", saved);
+  assert.equal(answer.source, EnvironmentSource.Detected);
+  assert.equal(answer.reason, null);
+  assert.ok(answer.environment);
+  assert.notEqual(answer.environment.updateContentCommand, "bash setup.sh");
+  assert.ok(readCalls.every((call) => !call.paths.includes(DEVCONTAINER_FILE)));
+});
+
 test("binding.environment.get and set refuse a binding that is not a repository binding", async (t) => {
   const { f, saved } = environmentReadFixture(t, {}, WRITABLE);
   const worker = f.store.transaction((tx) => {
