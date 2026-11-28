@@ -921,13 +921,14 @@ function walkJwtSegments(text: string, start: number): JwtWalk {
     }
     position = segmentEnd(text, position);
     if (segment === HEADER_SEGMENT) firstEnd = position;
-    if (position - segmentStart < JWT_SEGMENT_MIN_CHARACTERS[segment]!)
+    if (position - segmentStart < JWT_SEGMENT_MIN_CHARACTERS[segment]!) {
       valid = false;
-    else if (segment < JWT_SEGMENTS - 1) {
-      const next = afterDot(text, position);
-      valid = next !== NO_MATCH;
-      if (valid) position = next;
+      continue;
     }
+    if (segment === JWT_SEGMENTS - 1) continue;
+    const next = afterDot(text, position);
+    valid = next !== NO_MATCH;
+    if (valid) position = next;
   }
   return { valid, position, firstEnd };
 }
