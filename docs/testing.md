@@ -65,3 +65,7 @@ The test image is the KanthorD image plus the package `bubblewrap`, so that the 
 Then run `KANTHORD_TEST_CONTAINER_IMAGE=localhost/kanthord-dev-bwrap pnpm run test:container`.
 
 The probe case starts a container with the run arguments of a slot and runs the start probe of the tool sandbox in it. On rootless Podman, the probe must pass. On Docker and on rootful Podman, the probe must fail. The test log shows the result in the line `tool sandbox probe on <runtime>, rootless <true|false>: <result>`.
+
+## Test commands
+
+Every `node --test` command of the engine passes `--test-force-exit`: `test:files`, `test:container` and the run of [health.mjs](../scripts/health.mjs). A test file whose test leaves a live handle, for example a child process, ends at the end of its tests. A test file whose stop never settles still fails at the test timeout.
