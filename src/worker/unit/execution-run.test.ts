@@ -729,6 +729,29 @@ test("regression: K112 a git_failed stop carries the redacted git cause in its d
   });
 });
 
+test("reproduction: K219 H1 a git_failed stop has a null detail when the secrets read rejects", async (t) => {
+  const run = fixture(undefined, async () => {
+    throw new Error("store unreadable");
+  });
+  stopAfter(t, () => run.dispose());
+  const stopped = await run.stopOf(
+    new GitWriteError(
+      GitStage.Push,
+      new Diagnostic(RepositoryErrorCode.GitFailed, "push: git failed.", {
+        cause: new Error("push: rejected"),
+      }),
+    ),
+  );
+  assert.deepEqual(
+    { reason: stopped.reason, code: stopped.code, detail: stopped.detail },
+    {
+      reason: EndReason.OperationFailed,
+      code: RepositoryErrorCode.GitFailed,
+      detail: null,
+    },
+  );
+});
+
 test("a git failure whose stderr names an unreachable host sends a network cause", async (t) => {
   const run = fixture();
   stopAfter(t, () => run.dispose());
