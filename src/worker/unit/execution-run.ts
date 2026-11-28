@@ -7,7 +7,7 @@ import {
   joined,
 } from "../../kernel/context.ts";
 import { CodedError } from "../../kernel/errors.ts";
-import { thrownReason } from "../../kernel/probe.ts";
+import { redactText, thrownReason } from "../../kernel/probe.ts";
 import { HttpStatus } from "../../kernel/http.ts";
 import {
   type ClientOptions,
@@ -27,7 +27,10 @@ import { SpanStatus } from "../../tracking/contract.ts";
 import { type FailureCause, unattributed } from "../../kernel/cause.ts";
 import { type GitStep, gitStepOf } from "./git-step.ts";
 import { GIT_COMMIT_FAILED } from "./stop-codes.ts";
-import { RepositoryErrorCode } from "../../repository/contract.ts";
+import {
+  GitExitError,
+  RepositoryErrorCode,
+} from "../../repository/contract.ts";
 import { RepositoryComponent } from "../../repository/index.ts";
 import type { ResourceFailureReason } from "../../kernel/health.ts";
 import { codedStopDetail, stopCauseOf } from "./stop-cause.ts";
@@ -52,6 +55,19 @@ function gitFailureCause(error: CodedError): unknown {
   while (cause instanceof CodedError && cause.cause instanceof Error)
     cause = cause.cause;
   return cause;
+}
+
+function gitExitCodeOf(error: unknown): number | null {
+  let cause = error;
+  for (
+    let depth = 0;
+    depth < MAX_CAUSE_DEPTH && cause instanceof Error;
+    depth++
+  ) {
+    if (cause instanceof GitExitError) return cause.exitCode;
+    cause = cause.cause;
+  }
+  return null;
 }
 
 function gitFailureReasonOf(error: CodedError): ResourceFailureReason {
@@ -86,6 +102,7 @@ export type ExecutionEnd =
 export const EXECUTION_PROOF_FAILED =
   "gateway.invocation.execution_proof_failed";
 export const EXECUTION_NOT_RUNNING = "scheduler.execution.not_running";
+const MAX_CAUSE_DEPTH = 8;
 const NO_TELEMETRY_FAULTS = 0;
 const TELEMETRY_FLUSH_MS = 5000;
 const UNNAMED_WORKER = "unnamed";
@@ -292,6 +309,27 @@ export class ExecutionRun {
     return thrownReason(error, secrets);
   }
 
+  private async gitFailureDetail(
+    error: CodedError,
+    gitStep: GitStep | null,
+  ): Promise<string> {
+    const fields = { git_step: gitStep, exit_code: gitExitCodeOf(error) };
+    let secrets: readonly string[];
+    try {
+      secrets = await this.secrets();
+    } catch {
+      return JSON.stringify(fields);
+    }
+    const cause = gitFailureCause(error);
+    return fittedDetail({
+      fields,
+      tail: redactText(
+        cause instanceof Error ? cause.message : String(cause),
+        secrets,
+      ),
+    });
+  }
+
   async stopOf(error: unknown): Promise<ExecutionStop> {
     if (error instanceof ExecutionStop)
       return this.halt(error.reason, error.code, error.detail);
@@ -302,7 +340,7 @@ export class ExecutionRun {
         EndReason.OperationFailed,
         error.code,
         gitFailed
-          ? await this.reasonOf(gitFailureCause(error))
+          ? await this.gitFailureDetail(error, gitStep)
           : codedStopDetail(
               error.code,
               "details" in error ? error.details : null,

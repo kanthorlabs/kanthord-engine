@@ -29,6 +29,7 @@ import {
   cloneSnapshot,
   fetchAndCheckout,
   GATE_DECLARATION_INVALID,
+  GitExitError,
   gitLsRemote,
   GitStage,
   GitWriteError,
@@ -54,6 +55,8 @@ import {
 import { LOCAL_GIT_SSH_ACCESS } from "./sshd-test-support.ts";
 
 const DEADLINE_MS = 60_000;
+const EXIT_TWO = 2;
+const EXIT_TWO_STDERR = "fatal: exit two";
 const ORIGIN_NAME = "origin";
 const SEED_NAME = "seed";
 const SIBLING_ORIGIN = `../${ORIGIN_NAME}`;
@@ -479,6 +482,40 @@ test("every git caller rejects a nonzero exit with an empty stderr", async (t) =
       LOCAL_GIT_SSH_ACCESS,
     ),
     failed,
+  );
+});
+
+test("a git command that exits with 2 answers a GitExitError with the exit code and the stderr", async (t) => {
+  const bin = temporary(t);
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh\necho "${EXIT_TWO_STDERR}" >&2\nexit ${EXIT_TWO}\n`,
+    { mode: 0o700 },
+  );
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  stopAfter(t, () => {
+    process.env.PATH = path;
+  });
+  await assert.rejects(
+    clone(
+      "file:///remote",
+      temporary(t),
+      background,
+      DEADLINE_MS,
+      LOCAL_GIT_SSH_ACCESS,
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.ok(error.cause instanceof GitExitError);
+      assert.equal(error.cause.exitCode, EXIT_TWO);
+      assert.equal(error.cause.stderr, EXIT_TWO_STDERR);
+      assert.equal(
+        error.cause.message,
+        `clone: git exited with ${EXIT_TWO}: ${EXIT_TWO_STDERR}`,
+      );
+      return true;
+    },
   );
 });
 

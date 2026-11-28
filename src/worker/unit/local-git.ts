@@ -17,6 +17,7 @@ import {
 } from "../../kernel/git-environment.ts";
 import { CodedError } from "../../kernel/errors.ts";
 import { ensureDirectory } from "../../kernel/files.ts";
+import { GitExitError } from "../../repository/contract.ts";
 import { GIT_COMMIT_FAILED } from "./stop-codes.ts";
 import { childEnvironment } from "./tool-table.ts";
 const EXPIRED = 0;
@@ -125,7 +126,11 @@ const failNonzeroExit: NonNullable<SimpleGitOptions["errors"]> = (
 ) =>
   result.exitCode === EXIT_SUCCESS
     ? error
-    : (error ?? new Error(`git exited with ${result.exitCode}`));
+    : (error ??
+      new GitExitError(
+        result.exitCode,
+        Buffer.concat(result.stdErr).toString("utf8").trim(),
+      ));
 
 export async function commitWork(
   env: NodeJS.ProcessEnv,

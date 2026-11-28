@@ -27,6 +27,7 @@ import {
 } from "../kernel/git-environment.ts";
 import {
   type CheckoutResult,
+  GitExitError,
   type ProbePushInput,
   type PushRecord,
   RepositoryErrorCode,
@@ -34,6 +35,7 @@ import {
   RepositoryFileState,
   type SnapshotRefresh,
 } from "./contract.ts";
+export { GitExitError } from "./contract.ts";
 import { GIT_DEADLINE_EXCEEDED } from "./git-failure.ts";
 import { CheckEndState, type CheckFold, ExpectedEndState } from "./github.ts";
 import { NODE_BRANCH_PATTERN } from "./node-branch.ts";
@@ -282,10 +284,14 @@ async function beforePush<T>(work: () => Promise<T>): Promise<T> {
 const URL_USERINFO = /([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi;
 const REDACTED_USERINFO = "$1<redacted>@";
 
-function exitError(result: { exitCode: number; stdErr: Buffer[] }): Error {
-  const stderr = Buffer.concat(result.stdErr).toString("utf8").trim();
-  const exited = `git exited with ${result.exitCode}`;
-  return new Error(stderr ? `${exited}: ${stderr}` : exited);
+function exitError(result: {
+  exitCode: number;
+  stdErr: Buffer[];
+}): GitExitError {
+  return new GitExitError(
+    result.exitCode,
+    Buffer.concat(result.stdErr).toString("utf8").trim(),
+  );
 }
 
 export function gitFailureText(operation: string, error: unknown): string {
@@ -295,6 +301,17 @@ export function gitFailureText(operation: string, error: unknown): string {
     URL_USERINFO,
     REDACTED_USERINFO,
   );
+}
+
+function failureCause(operation: string, failure: unknown): Error {
+  const text = gitFailureText(operation, failure);
+  return failure instanceof GitExitError
+    ? new GitExitError(
+        failure.exitCode,
+        failure.stderr.replace(URL_USERINFO, REDACTED_USERINFO),
+        text,
+      )
+    : new Error(text);
 }
 
 const failNonzeroExit: SimpleGitOptions["errors"] = (error, result) =>
@@ -360,7 +377,7 @@ async function runGitTask<T>(
       ? new Error(GIT_DEADLINE_EXCEEDED)
       : error;
     throw new Diagnostic(GIT_FAILED, `${operation}: git failed.`, {
-      cause: new Error(gitFailureText(operation, failure)),
+      cause: failureCause(operation, failure),
     });
   } finally {
     deadline.cancel();

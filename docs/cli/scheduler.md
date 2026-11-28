@@ -522,11 +522,15 @@ No query fields are accepted. The required file supplies the following fields.
   not start. The stop detail holds the exit code, the signal, `timed_out` and
   the command.
 - A gate G commit that fails stops with `operation_failed` and the code
-  `worker.git.commit_failed`. The stop detail holds the redacted git stderr,
-  cut to 300 characters.
+  `worker.git.commit_failed`. The stop detail is a JSON object: `git_step`,
+  `exit_code` and `output_tail`. `output_tail` is the redacted end of the git
+  output. The detail holds no `output_tail` when the worker cannot read the
+  secret list.
 - A git operation of the repository connector that fails in an execution
   stops with `operation_failed` and the code `repository.connector.git_failed`.
-  The stop detail holds the redacted git cause, cut to 300 characters.
+  The stop detail is a JSON object: `git_step`, `exit_code` and `output_tail`.
+  `output_tail` is the redacted end of the git output. The detail holds no
+  `output_tail` when the worker cannot read the secret list.
 - A worker runs the setup of the environment of each repository binding in
   each checkout and each clone: `updateContentCommand`, then
   `postCreateCommand`. A setup that changes a tracked file fails, and the

@@ -30,7 +30,12 @@ import {
 import { GIT_COMMIT_FAILED } from "./stop-codes.ts";
 import { SetupEnd, type SetupFailure, setupStop } from "./environment-setup.ts";
 import { RepositoryErrorCode } from "../../repository/contract.ts";
-import { GitStage, GitWriteError } from "../../repository/connector.ts";
+import {
+  GitExitError,
+  GitStage,
+  GitWriteError,
+} from "../../repository/connector.ts";
+import { GitStep, markGitStep } from "./git-step.ts";
 import { stopAfter } from "../../kernel/stop-test-support.ts";
 
 const SETTLE_CALL_COUNT = 1;
@@ -689,19 +694,25 @@ test("a budget-end release sends the cause with the timeout of the last noted ve
   );
 });
 
+const COMMIT_EXIT_CODE = 1;
+
 test("a git commit failure sends the redacted git stderr and its suspects", async (t) => {
   const run = fixture();
   stopAfter(t, () => run.dispose());
   const stop = await releasedStop(
     run,
     new CodedError(GIT_COMMIT_FAILED, "commit failed", {
-      cause: new Error(`hook rejected ${RUN_SECRET}`),
+      cause: new GitExitError(COMMIT_EXIT_CODE, `hook rejected ${RUN_SECRET}`),
     }),
   );
   assert.deepEqual(stop, {
     reason: EndReason.OperationFailed,
     code: GIT_COMMIT_FAILED,
-    detail: "Error: hook rejected [redacted]",
+    detail: JSON.stringify({
+      git_step: null,
+      exit_code: COMMIT_EXIT_CODE,
+      output_tail: "git exited with 1: hook rejected [redacted]",
+    }),
     cause: unattributed([
       CauseCategory.WorkerAction,
       CauseCategory.Environment,
@@ -709,47 +720,80 @@ test("a git commit failure sends the redacted git stderr and its suspects", asyn
   });
 });
 
-test("regression: K112 a git_failed stop carries the redacted git cause in its detail", async (t) => {
+const GIT_EXIT_CODE = 128;
+const PROGRESS_LINE = "Receiving objects: 100% (12/12)\n";
+const PROGRESS_REPEATS = 200;
+
+function gitFailure(cause: Error): GitWriteError {
+  const error = new GitWriteError(
+    GitStage.Push,
+    new Diagnostic(RepositoryErrorCode.GitFailed, "git failed.", { cause }),
+  );
+  markGitStep(error, GitStep.Push);
+  return error;
+}
+
+async function gitFailureDetail(
+  run: ExecutionRun,
+  error: Error,
+): Promise<Record<string, unknown>> {
+  const stop = await releasedStop(run, gitFailure(error));
+  assert.ok(stop.detail);
+  assert.ok(stop.detail.length <= STOP_DETAIL_MAX_LENGTH);
+  return JSON.parse(stop.detail);
+}
+
+test("a git_failed stop detail holds the git step, the exit code and the end of the git output", async (t) => {
   const run = fixture();
   stopAfter(t, () => run.dispose());
-  const stop = await releasedStop(
+  const detail = await gitFailureDetail(
     run,
-    new GitWriteError(
-      GitStage.Push,
-      new Diagnostic(RepositoryErrorCode.GitFailed, "push: git failed.", {
-        cause: new Error(`push: rejected ${RUN_SECRET}`),
-      }),
-    ),
+    new GitExitError(GIT_EXIT_CODE, "fatal: remote error"),
   );
-  assert.deepEqual(stop, {
-    reason: EndReason.OperationFailed,
-    code: RepositoryErrorCode.GitFailed,
-    detail: "Error: push: rejected [redacted]",
-    cause: unattributed([]),
-  });
+  assert.equal(detail.git_step, GitStep.Push);
+  assert.equal(detail.exit_code, GIT_EXIT_CODE);
+  assert.ok(String(detail.output_tail).endsWith("fatal: remote error"));
 });
 
-test("reproduction: K219 H1 a git_failed stop has a null detail when the secrets read rejects", async (t) => {
+test("a git_failed stop detail keeps the error line after long progress output", async (t) => {
+  const run = fixture();
+  stopAfter(t, () => run.dispose());
+  const stderr = `${PROGRESS_LINE.repeat(PROGRESS_REPEATS)}fatal: the error line`;
+  assert.ok(stderr.length > STOP_DETAIL_MAX_LENGTH);
+  const detail = await gitFailureDetail(
+    run,
+    new GitExitError(GIT_EXIT_CODE, stderr),
+  );
+  assert.ok(String(detail.output_tail).endsWith("fatal: the error line"));
+});
+
+test("regression: K219 H1 a git_failed stop holds the git step and the exit code and no output tail when the secrets read rejects", async (t) => {
   const run = fixture(undefined, async () => {
     throw new Error("store unreadable");
   });
   stopAfter(t, () => run.dispose());
   const stopped = await run.stopOf(
-    new GitWriteError(
-      GitStage.Push,
-      new Diagnostic(RepositoryErrorCode.GitFailed, "push: git failed.", {
-        cause: new Error("push: rejected"),
-      }),
-    ),
+    gitFailure(new GitExitError(GIT_EXIT_CODE, "fatal: remote error")),
   );
-  assert.deepEqual(
-    { reason: stopped.reason, code: stopped.code, detail: stopped.detail },
-    {
-      reason: EndReason.OperationFailed,
-      code: RepositoryErrorCode.GitFailed,
-      detail: null,
-    },
+  assert.equal(stopped.reason, EndReason.OperationFailed);
+  assert.equal(stopped.code, RepositoryErrorCode.GitFailed);
+  assert.ok(stopped.detail);
+  assert.deepEqual(JSON.parse(stopped.detail), {
+    git_step: GitStep.Push,
+    exit_code: GIT_EXIT_CODE,
+  });
+});
+
+test("a git_failed stop detail holds no known secret of the git output", async (t) => {
+  const run = fixture();
+  stopAfter(t, () => run.dispose());
+  const stop = await releasedStop(
+    run,
+    gitFailure(new GitExitError(GIT_EXIT_CODE, `push: rejected ${RUN_SECRET}`)),
   );
+  assert.ok(stop.detail);
+  assert.ok(!stop.detail.includes(RUN_SECRET));
+  assert.ok(String(JSON.parse(stop.detail).output_tail).includes("[redacted]"));
 });
 
 test("a git failure whose stderr names an unreachable host sends a network cause", async (t) => {
