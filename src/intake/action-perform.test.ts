@@ -178,6 +178,7 @@ interface Options {
   landed?: boolean;
   landingFailure?: Error;
   mergePush?: () => Promise<{ commit: string }>;
+  updateRefused?: boolean;
 }
 
 function harness(t: TestContext, options: Options) {
@@ -222,6 +223,7 @@ function harness(t: TestContext, options: Options) {
   };
   const githubCalls: string[] = [];
   const pullRequests: unknown[] = [];
+  const updates: { number: number; body: string; gitBefore: GitCall[] }[] = [];
   const refused = async (name: string) => {
     githubCalls.push(name);
     return {
@@ -243,6 +245,16 @@ function harness(t: TestContext, options: Options) {
       return refused("create");
     },
     openPullRequests: () => refused("open"),
+    updatePullRequestBody: (
+      _call: unknown,
+      _target: unknown,
+      update: { number: number; body: string },
+    ) => {
+      updates.push({ ...update, gitBefore: git.map((item) => item.call) });
+      return options.updateRefused === true
+        ? refused("update")
+        : Promise.resolve({ ok: true as const, value: null });
+    },
   } as unknown as GitHubPlatform;
   const caller: CallerContext = {
     identity: machine,
@@ -293,6 +305,7 @@ function harness(t: TestContext, options: Options) {
     git,
     githubCalls,
     pullRequests,
+    updates,
     perform,
     rows,
     sshRequests,
@@ -532,6 +545,94 @@ test("a pull request title keeps one commit type of the node name", async (t) =>
       head: claim.nodeBranch,
       base: "main",
       title: "fix: ship accounts",
+    },
+  ]);
+});
+
+const REUSED_NUMBER = 7;
+const REUSED_ADDRESS = {
+  kind: AddressKind.PullRequest,
+  resource_identity: RESOURCE_IDENTITY,
+  number: REUSED_NUMBER,
+};
+
+function reusedFacts(overrides: Partial<ActionFacts> = {}): ActionFacts {
+  return actionFacts(PULL_REQUEST_ACTION, {
+    reused_address: REUSED_ADDRESS,
+    ...overrides,
+  });
+}
+
+test("a reused pull request pushes the snapshot, then updates the body with the coder report", async (t) => {
+  const h = harness(t, {
+    facts: reusedFacts({ report: REPORT }),
+    credential: API_CREDENTIAL,
+  });
+  const answer = await h.perform();
+  assert.deepEqual(answer, REUSED_ADDRESS);
+  assert.deepEqual(h.updates, [
+    { number: REUSED_NUMBER, body: REPORT, gitBefore: [GitCall.SnapshotPush] },
+  ]);
+  assert.deepEqual(h.pullRequests, []);
+});
+
+test("a reused pull request writes the report and the gate file text, cut by the body rule", async (t) => {
+  const h = harness(t, {
+    facts: reusedFacts({
+      report: "r".repeat(BODY_LIMIT * 2),
+      gate_files: GATE_FILE_PATHS,
+    }),
+    credential: API_CREDENTIAL,
+  });
+  await h.perform();
+  assert.equal(h.updates.length, ONE_RELEASE);
+  const body = h.updates[0]?.body ?? "";
+  assert.equal(body.length, BODY_LIMIT);
+  assert.ok(body.endsWith(`\n\n${GATE_FILE_BODY}`));
+});
+
+test("a reused pull request with no report and no gate file sends no update call", async (t) => {
+  const h = harness(t, {
+    facts: reusedFacts(),
+    credential: API_CREDENTIAL,
+  });
+  const answer = await h.perform();
+  assert.deepEqual(answer, REUSED_ADDRESS);
+  assert.deepEqual(h.updates, []);
+  assert.deepEqual(
+    h.git.map((item) => item.call),
+    [GitCall.SnapshotPush],
+  );
+});
+
+test("a failed body update answers the GitHub failure class and code", async (t) => {
+  const h = harness(t, {
+    facts: reusedFacts({ report: REPORT }),
+    credential: API_CREDENTIAL,
+    updateRefused: true,
+  });
+  const answer = await h.perform();
+  assert.ok("class" in answer, JSON.stringify(answer));
+  assert.equal(answer.class, ResultClass.FinalRefusal);
+  assert.equal(
+    answer.code,
+    GITHUB_RESULT_CODE_PREFIX + ResultClass.FinalRefusal,
+  );
+});
+
+test("a new pull request sends no update call and keeps its body at creation", async (t) => {
+  const h = harness(t, {
+    facts: actionFacts(PULL_REQUEST_ACTION, { report: REPORT }),
+    credential: API_CREDENTIAL,
+  });
+  await h.perform();
+  assert.deepEqual(h.updates, []);
+  assert.deepEqual(h.pullRequests, [
+    {
+      head: claim.nodeBranch,
+      base: "main",
+      title: "feat: ship accounts",
+      body: REPORT,
     },
   ]);
 });
