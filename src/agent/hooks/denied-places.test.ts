@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   realpathSync,
   symlinkSync,
@@ -195,4 +196,30 @@ test("L3-U16: a path outside each denied place passes, bash passes, and the inpu
   assert.equal(f.call("bash", input), undefined);
   assert.ok(Object.isFrozen(input));
   assert.equal(f.call("grep", { pattern: "x" }), undefined);
+});
+
+test("L3-U16: a hard link to a credential file place is blocked by file identity", (t) => {
+  const f = fixture(t);
+  const file = join(f.root, "cred-file");
+  writeFileSync(file, "token");
+  const extension = deniedPlaces({
+    cwd: f.workspace,
+    credentialPlaces: [file],
+    addedPlaces: [],
+    openPlaces: [f.workspace],
+  }) as (pi: ExtensionAPI) => void;
+  const handlers: Handler[] = [];
+  extension({
+    on: (_name: string, handler: Handler) => handlers.push(handler),
+  } as unknown as ExtensionAPI);
+  linkSync(file, join(f.workspace, "alias.txt"));
+  const event = (path: string) =>
+    ({
+      type: "tool_call",
+      toolCallId: "call",
+      toolName: "read",
+      input: { path },
+    }) as unknown as ToolCallEvent;
+  assert.deepEqual(handlers[0]!(event("alias.txt")), blockText("alias.txt"));
+  assert.equal(handlers[0]!(event("README.md")), undefined);
 });
