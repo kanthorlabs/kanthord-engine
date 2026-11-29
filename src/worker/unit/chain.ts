@@ -48,7 +48,6 @@ export const ChainId = {
   Implement: "implement",
   Examine: "examine",
   Evaluation: "evaluation",
-  TasksPrepare: "tasks_prepare",
 } as const;
 export type ChainId = (typeof ChainId)[keyof typeof ChainId];
 
@@ -89,6 +88,11 @@ export interface ReviewWorkspace {
   tested_input: TestedInput | null;
 }
 
+interface ReviewScopeEntry {
+  evidenceIds: string[];
+  scope: ReviewScope;
+}
+
 export interface ExecutionCtx {
   claim: MethodClaim;
   setup: ExecutionSetup;
@@ -100,7 +104,7 @@ export interface ExecutionCtx {
   dependencies: DependencyRead | null;
   workspace: NodeWorkspace;
   reviewWorkspace: ReviewWorkspace;
-  reviewScope: { evidenceIds: string[]; scope: ReviewScope };
+  reviewScope: ReviewScopeEntry;
   testedInput: TestedInput;
   setupEntries: SetupEntry[];
   baseHead: BaseHead | null;
@@ -139,18 +143,26 @@ export const RUNNER_KEYS: readonly Key[] = [
 ];
 const STOP_KEYS: readonly Key[] = ["stop"];
 
+interface StepNext<S, W extends Key> {
+  kind: typeof StepKind.Next;
+  patch: Pick<ExecutionCtx, W>;
+  scope: S;
+}
+
+interface StepBudgetEnd<S, W extends Key> {
+  kind: typeof StepKind.BudgetEnd;
+  patch: Partial<Pick<ExecutionCtx, W>>;
+  scope: S;
+}
+
+interface StepClosed<S, W extends Key> {
+  kind: typeof StepKind.Closed;
+  patch: Partial<Pick<ExecutionCtx, W>>;
+  scope: S;
+}
+
 export type StepResult<S, W extends Key> =
-  | { kind: typeof StepKind.Next; patch: Pick<ExecutionCtx, W>; scope: S }
-  | {
-      kind: typeof StepKind.BudgetEnd;
-      patch: Partial<Pick<ExecutionCtx, W>>;
-      scope: S;
-    }
-  | {
-      kind: typeof StepKind.Closed;
-      patch: Partial<Pick<ExecutionCtx, W>>;
-      scope: S;
-    };
+  StepNext<S, W> | StepBudgetEnd<S, W> | StepClosed<S, W>;
 
 export interface FoundryIo<P extends CommonPorts = CommonPorts> {
   budget: ExecutionBudget;
@@ -160,14 +172,15 @@ export interface FoundryIo<P extends CommonPorts = CommonPorts> {
   ports: P;
 }
 
+interface FoundryStepStop<S, W extends Key> {
+  kind: typeof StepKind.Stop;
+  stop: ExecutionStop;
+  patch: Partial<Pick<ExecutionCtx, W>>;
+  scope: S;
+}
+
 export type FoundryStepResult<S, W extends Key> =
-  | StepResult<S, W>
-  | {
-      kind: typeof StepKind.Stop;
-      stop: ExecutionStop;
-      patch: Partial<Pick<ExecutionCtx, W>>;
-      scope: S;
-    };
+  StepResult<S, W> | FoundryStepStop<S, W>;
 
 export interface FoundryStep<
   S,
@@ -199,35 +212,45 @@ export const FoundryEndKind = {
   Failed: "failed",
 } as const;
 
+interface FoundryCompleted<R> {
+  kind: typeof FoundryEndKind.Completed;
+  result: R;
+  verificationTimedOut: boolean;
+}
+
+interface FoundryBudgetEnd<R> {
+  kind: typeof FoundryEndKind.BudgetEnd;
+  result: R;
+  verificationTimedOut: boolean;
+}
+
+interface FoundryStopped<R> {
+  kind: typeof FoundryEndKind.Stop;
+  stop: ExecutionStop;
+  step: string;
+  result: R;
+  verificationTimedOut: boolean;
+}
+
+interface FoundryCancelled<R> {
+  kind: typeof FoundryEndKind.Cancelled;
+  result: R;
+  verificationTimedOut: boolean;
+}
+
+interface FoundryFailed<R> {
+  kind: typeof FoundryEndKind.Failed;
+  error: unknown;
+  result: R;
+  verificationTimedOut: boolean;
+}
+
 export type FoundryEnd<R> =
-  | {
-      kind: typeof FoundryEndKind.Completed;
-      result: R;
-      verificationTimedOut: boolean;
-    }
-  | {
-      kind: typeof FoundryEndKind.BudgetEnd;
-      result: R;
-      verificationTimedOut: boolean;
-    }
-  | {
-      kind: typeof FoundryEndKind.Stop;
-      stop: ExecutionStop;
-      step: string;
-      result: R;
-      verificationTimedOut: boolean;
-    }
-  | {
-      kind: typeof FoundryEndKind.Cancelled;
-      result: R;
-      verificationTimedOut: boolean;
-    }
-  | {
-      kind: typeof FoundryEndKind.Failed;
-      error: unknown;
-      result: R;
-      verificationTimedOut: boolean;
-    };
+  | FoundryCompleted<R>
+  | FoundryBudgetEnd<R>
+  | FoundryStopped<R>
+  | FoundryCancelled<R>
+  | FoundryFailed<R>;
 
 interface ChainStepShape {
   id: string;
@@ -260,10 +283,20 @@ export interface ChainStepResult {
   stop?: ExecutionStop;
 }
 
-export type FrameEnd =
-  | { outcome: typeof FrameOutcome.Next }
-  | { outcome: typeof FrameOutcome.BudgetEnd }
-  | { outcome: typeof FrameOutcome.Stop; error: unknown };
+interface FrameNext {
+  outcome: typeof FrameOutcome.Next;
+}
+
+interface FrameBudgetEnd {
+  outcome: typeof FrameOutcome.BudgetEnd;
+}
+
+interface FrameStop {
+  outcome: typeof FrameOutcome.Stop;
+  error: unknown;
+}
+
+export type FrameEnd = FrameNext | FrameBudgetEnd | FrameStop;
 
 export interface LoopFrame<S> {
   reads: readonly Key[];
@@ -292,18 +325,36 @@ export interface ParallelBranch {
   nodes: readonly ChainNode[];
 }
 
-export type ChainNode =
-  | { kind: typeof NodeKind.Step; step: ChainStep }
-  | { kind: typeof NodeKind.Loop; id: string; frame: ChainFrame }
-  | {
-      kind: typeof NodeKind.Parallel;
-      id: string;
-      branches: readonly ParallelBranch[];
-    };
+interface StepNode {
+  kind: typeof NodeKind.Step;
+  step: ChainStep;
+}
 
-export type BudgetEndRule =
-  | { kind: typeof BudgetEndKind.Exit; nodes: readonly ChainNode[] }
-  | { kind: typeof BudgetEndKind.Stop; reason: EndReason };
+interface LoopNode {
+  kind: typeof NodeKind.Loop;
+  id: string;
+  frame: ChainFrame;
+}
+
+interface ParallelNode {
+  kind: typeof NodeKind.Parallel;
+  id: string;
+  branches: readonly ParallelBranch[];
+}
+
+export type ChainNode = StepNode | LoopNode | ParallelNode;
+
+interface BudgetEndExit {
+  kind: typeof BudgetEndKind.Exit;
+  nodes: readonly ChainNode[];
+}
+
+interface BudgetEndStop {
+  kind: typeof BudgetEndKind.Stop;
+  reason: EndReason;
+}
+
+export type BudgetEndRule = BudgetEndExit | BudgetEndStop;
 
 export type PhaseSpanEnd = (ctx: ExecutionCtx, ended: FrameEnd) => SpanEnd;
 
@@ -599,43 +650,6 @@ function checkNodes(written: Written, nodes: readonly ChainNode[]): void {
   }
 }
 
-function collectReads(
-  nodes: readonly ChainNode[],
-  written: Set<Key>,
-  read: Set<Key>,
-): void {
-  const note = (keys: readonly Key[]) => {
-    for (const key of keys) if (!written.has(key)) read.add(key);
-  };
-  for (const node of nodes) {
-    if (node.kind === NodeKind.Step) {
-      note(node.step.reads);
-      for (const key of node.step.writes) written.add(key);
-      continue;
-    }
-    if (node.kind === NodeKind.Parallel) {
-      for (const branch of node.branches)
-        collectReads(branch.nodes, new Set(written), read);
-      for (const key of writesOf([node])) written.add(key);
-      continue;
-    }
-    note(node.frame.reads);
-    collectReads(node.frame.body, written, read);
-    note(node.frame.endReads ?? []);
-  }
-}
-
-export function phaseReads(nodes: readonly ChainNode[]): Key[] {
-  const read = new Set<Key>();
-  collectReads(nodes, new Set(RUNNER_KEYS), read);
-  return [...read];
-}
-
-function phaseSeedKeys(built: Chain): Key[] {
-  if (built.id !== ChainId.TasksPrepare) return [];
-  return phaseReads(built.phases.flatMap(({ nodes }) => nodes));
-}
-
 function hostWritten(built: Chain, keys: Iterable<Key>): Written {
   return {
     chain: built.id,
@@ -650,11 +664,7 @@ function checkChain(built: Chain): void {
     built.tasks !== null,
     built.phases.some(({ phase }) => phase === Phase.Tasks),
   );
-  const written = hostWritten(built, [
-    ...SEED_KEYS,
-    ...RUNNER_KEYS,
-    ...phaseSeedKeys(built),
-  ]);
+  const written = hostWritten(built, [...SEED_KEYS, ...RUNNER_KEYS]);
   let prepared: Set<Key> | null = null;
   for (const { phase, nodes } of built.phases) {
     const tasks = phase === Phase.Tasks;

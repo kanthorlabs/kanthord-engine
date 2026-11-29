@@ -249,6 +249,8 @@ const noInlineObjectTypeFiles = [
   "src/apps/cli/run-agent.ts",
   "src/apps/cli/run-agent-exit.ts",
   "src/apps/cli/run-agent-signal.ts",
+  "src/worker/unit/chain-runner.ts",
+  "src/worker/unit/chain.ts",
   "src/worker/unit/native-method.ts",
   "src/apps/server/thread-driver.ts",
   "src/apps/server/container-runtime.ts",

@@ -42,14 +42,7 @@ import {
   StepKind,
   stepNode,
 } from "./chain.ts";
-import {
-  type ChainIo,
-  executionBoundary,
-  PhaseEndKind,
-  PhaseSeedMissing,
-  runChain,
-  runPhase,
-} from "./chain-runner.ts";
+import { type ChainIo, executionBoundary, runChain } from "./chain-runner.ts";
 import { ExecutionRun } from "./execution-run.ts";
 import {
   EndReason,
@@ -804,53 +797,8 @@ test("an abort with no stop leaves the result of the tasks step and the walk goe
   assert.deepEqual(h.releases, []);
 });
 
-const FRAME_READ: Key = "plan";
-const PHASE_READ: Key = "revision";
 const INNER_WRITE: Key = "setupPending";
 const UNTIL_LOOP = "release_gate";
-
-function phaseChain(h: Harness) {
-  const frame: LoopFrame<true> = {
-    reads: [FRAME_READ, INNER_WRITE],
-    init: () => true,
-    body: [stepNode(stepOf(h, "inner", { reads: [INNER_WRITE] }))],
-    next: () => null,
-  };
-  return chain<CommonPorts>(ChainId.TasksPrepare, [])
-    .phase(Phase.Prepare)
-    .step(stepOf(h, "first", { reads: [PHASE_READ] }))
-    .step(stepOf(h, "writer", { patch: { setupPending: true } }))
-    .loop("frame", frame)
-    .budgetEnd({ kind: BudgetEndKind.Stop, reason: EndReason.BudgetEnd })
-    .build();
-}
-
-test("runPhase requires each phase read and each frame read that no node of the phase writes first", async (t) => {
-  const h = harness(t);
-  const built = phaseChain(h);
-  await assert.rejects(
-    runPhase(built, { phase: Phase.Prepare, seed: { keys: {} } }, h.io),
-    (error) =>
-      error instanceof PhaseSeedMissing &&
-      [...error.keys].sort().join() === [FRAME_READ, PHASE_READ].sort().join(),
-  );
-  assert.deepEqual(h.trace, []);
-  const end = await runPhase(
-    built,
-    {
-      phase: Phase.Prepare,
-      seed: {
-        keys: {
-          revision: {} as ExecutionCtx["revision"],
-          plan: {} as ExecutionCtx["plan"],
-        },
-      },
-    },
-    h.io,
-  );
-  assert.equal(end.kind, PhaseEndKind.Completed);
-  assert.deepEqual(h.trace, ["first", "writer", "inner"]);
-});
 
 test("a tasks walk with until ends with completed on entering the named loop", async (t) => {
   const h = harness(t);
