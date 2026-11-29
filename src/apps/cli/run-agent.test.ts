@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { hostEnvironment, temporary } from "../../kernel/test-support.ts";
 import { ExitCode } from "./constants.ts";
+import { startEnvironment } from "./run-agent-environment.ts";
 import { type CliResult, runInProcess } from "./test-support.ts";
 
 const TOKEN_CODE = "cli.run.agent.token";
@@ -22,7 +23,7 @@ const HELP_OPTIONS = [
 
 function runAgent(t: TestContext, args: string[]): Promise<CliResult> {
   return runInProcess(["run", "agent", ...args], {
-    ...hostEnvironment(),
+    ...startEnvironment(hostEnvironment()),
     XDG_CONFIG_HOME: temporary(t),
   });
 }

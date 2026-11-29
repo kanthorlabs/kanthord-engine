@@ -13,19 +13,20 @@ Start with [the CLI specification index](./README.md) and
 The script `scripts/play-run-agent.mjs` sets up a private play directory, starts the agent and prints the result:
 
 ```sh
-pnpm run play:agent -- [--repo <path>] [--model <provider>/<model>:<level>] [--auth <path>] [--budget <duration>] [--no-refresh] [--no-build] [--refresh-only] ["<prompt>"]
+pnpm run play:agent -- [--repo <path>] [--model <provider>/<model>:<level>] [--auth <path>] [--budget <duration>] [--deny <path>]... [--no-refresh] [--no-build] [--refresh-only] ["<prompt>"]
 ```
 
-| Option           | Default                              | Effect                                                                  |
-| ---------------- | ------------------------------------ | ----------------------------------------------------------------------- |
-| `--repo`         | none                                 | Clone this git repository. With no value, use the sample.               |
-| `--model`        | `anthropic/claude-sonnet-5-5:medium` | The model of each run.                                                  |
-| `--auth`         | `~/.config/kanthord/auth.json`       | The `--auth` file of each run.                                          |
-| `--budget`       | `15m`                                | The wall budget of each run.                                            |
-| `--no-refresh`   | refresh on                           | Skip the pi token refresh before each run.                              |
-| `--no-build`     | build check on                       | Skip the build check.                                                   |
-| `--refresh-only` | run on                               | Refresh and prepare the play directory; print its path and exit `0`.    |
-| `"<prompt>"`     | use `prompt.md`                      | Prompt text or a path, as one argument. With no value, use `prompt.md`. |
+| Option           | Default                              | Effect                                                                                                    |
+| ---------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `--repo`         | none                                 | Clone this git repository. With no value, use the sample.                                                 |
+| `--model`        | `anthropic/claude-sonnet-5-5:medium` | The model of each run.                                                                                    |
+| `--auth`         | `~/.config/kanthord/auth.json`       | The `--auth` file of each run.                                                                            |
+| `--budget`       | `15m`                                | The wall budget of each run.                                                                              |
+| `--deny`         | none                                 | Repeatable. Each value goes to `run agent` as one `--deny` value, resolved against the current directory. |
+| `--no-refresh`   | refresh on                           | Skip the pi token refresh before each run.                                                                |
+| `--no-build`     | build check on                       | Skip the build check.                                                                                     |
+| `--refresh-only` | run on                               | Refresh and prepare the play directory; print its path and exit `0`.                                      |
+| `"<prompt>"`     | use `prompt.md`                      | Prompt text or a path, as one argument. With no value, use `prompt.md`.                                   |
 
 The play directory is `<state directory>/play/<YYYYMMDD>` with mode `0700`. The script uses the local date, so the same directory is reused on the same day. It holds `workspace/`, `prompt.md`, `sessions/`, `result.jsonl` and `run.sh`.
 
@@ -285,6 +286,39 @@ The `tool_sandbox` check refuses the start with one of three reasons:
 - **Linux host setup.** The host needs the package `bubblewrap` and
   unprivileged user namespaces. On Ubuntu 24.04, set
   `kernel.apparmor_restrict_unprivileged_userns=0`.
+
+### Start environment
+
+Before the run reads a credential, it starts its own process again with a
+reduced environment. The process id and the arguments stay. No option and no
+variable turns this step off.
+
+- **Kept names.** The new process gets only `PATH`, `LANG`, `HOME`, `TMPDIR`,
+  `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `KANTHORD_CONFIG`,
+  `__CF_USER_TEXT_ENCODING` and the marker `KANTHORD_RUN_AGENT_RESTARTED=1`.
+  Each other variable of the shell is absent, for example `NODE_OPTIONS`, `TZ`,
+  each `LC_*` name and a token such as `GH_TOKEN`.
+- **When.** The step runs after the refusals of `--token` and of a Node proxy
+  setting, and before each other check. An environment that holds only kept
+  names continues with no restart.
+- **Node options.** A Node option on the command line of a script stays. A
+  single executable takes no Node option.
+- **Reach.** A child process of a tool still reads the start environment of
+  each process of the OS user on macOS. After the restart, the start
+  environment of the run holds only the kept names.
+
+The step refuses the start with one of two reasons:
+
+| Reason                                                                      | Cause                                                                                                 |
+| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `start_environment: the process cannot start again`                         | `process.execve` is absent, the call throws, or the Node executable has no execute permission.        |
+| `start_environment: a name outside the kept names is set after the restart` | The marker is set, and the environment still holds another name, for example a name set by a preload. |
+
+- Each refusal gives `cli.run.agent.start_refused`, exit `1` and the class
+  `terminal`. The refusal names no variable value. No provider request leaves.
+- When the system call fails after these checks, Node ends the process with
+  `SIGABRT` and writes the error code to stderr. That end comes before the
+  `--auth` read, so the run reads no credential and writes no result.
 
 ### Directories and environment
 
