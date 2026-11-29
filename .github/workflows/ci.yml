@@ -47,6 +47,7 @@ jobs:
         run: |
           sudo sh -c 'command -v bwrap' || { sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap; }
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
       - name: Test without sshd
         run: |
           git ls-files 'src/*.test.ts' | grep -vxF -f <(git grep -l startTestSshd -- 'src/*.test.ts') > "$RUNNER_TEMP/tests"
@@ -128,6 +129,7 @@ jobs:
         run: |
           sudo sh -c 'command -v bwrap' || { sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap; }
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
       - name: Install nft and setfacl
         run: |
           sudo sh -c 'command -v nft && command -v setfacl' || { sudo apt-get update && sudo apt-get install -y --no-install-recommends nftables acl; }
