@@ -112,9 +112,10 @@ function locate(path: string): Located | null {
 
 function reaches(place: Place, located: Located): boolean {
   const { identity } = place;
-  return identity === null
-    ? inside(place.path, located.path)
-    : located.chain.some((id) => sameFile(id, identity));
+  return (
+    inside(place.path, located.path) ||
+    (identity !== null && located.chain.some((id) => sameFile(id, identity)))
+  );
 }
 
 function holds(located: Located, place: Place): boolean {

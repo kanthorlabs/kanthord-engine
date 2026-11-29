@@ -4,6 +4,7 @@ import {
   linkSync,
   mkdirSync,
   realpathSync,
+  renameSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -222,4 +223,30 @@ test("L3-U16: a hard link to a credential file place is blocked by file identity
     }) as unknown as ToolCallEvent;
   assert.deepEqual(handlers[0]!(event("alias.txt")), blockText("alias.txt"));
   assert.equal(handlers[0]!(event("README.md")), undefined);
+});
+
+test("L3-U16: a credential file place replaced by a rename stays blocked by text", (t) => {
+  const f = fixture(t);
+  const file = join(f.root, "cred-file");
+  writeFileSync(file, "token");
+  const extension = deniedPlaces({
+    cwd: f.workspace,
+    credentialPlaces: [file],
+    addedPlaces: [],
+    openPlaces: [f.workspace],
+  }) as (pi: ExtensionAPI) => void;
+  const handlers: Handler[] = [];
+  extension({
+    on: (_name: string, handler: Handler) => handlers.push(handler),
+  } as unknown as ExtensionAPI);
+  const replacement = join(f.root, "cred-file.next");
+  writeFileSync(replacement, "refreshed");
+  renameSync(replacement, file);
+  const event = {
+    type: "tool_call",
+    toolCallId: "call",
+    toolName: "read",
+    input: { path: file },
+  } as unknown as ToolCallEvent;
+  assert.deepEqual(handlers[0]!(event), blockText(file));
 });
