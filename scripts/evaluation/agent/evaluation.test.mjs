@@ -1607,6 +1607,8 @@ test("L4-U10: a run of a model with a price gets the scaled cost budget", () => 
     sessionPath: "/r/session.jsonl",
     resultsPath: "/r/results.jsonl",
     runDir: "/r/d1/1-1",
+    resultsBaseDir: "/base",
+    workBaseDir: "/work",
   };
   assert.deepEqual(runAgentArgs(run, "/w"), [
     "run",
@@ -1626,6 +1628,12 @@ test("L4-U10: a run of a model with a price gets the scaled cost budget", () => 
     "/r/session.jsonl",
     "--output",
     "/r/d1/1-1/result.jsonl",
+    "--deny",
+    "/set",
+    "--deny",
+    "/base",
+    "--deny",
+    "/work",
     "--prompt",
     "/set/cases/dev/d1/task.md",
   ]);
@@ -2906,6 +2914,9 @@ test("L4-U12: the diagnosis call has the options of the diagnosis command and no
     },
     judgeRatio: { run: null, base: BASE_BLEND },
     resultsPath: "/r/results.jsonl",
+    evalSetDir: "/set",
+    resultsBaseDir: "/base",
+    workBaseDir: "/work",
   };
   const args = runAgentArgsJudge(
     run,
@@ -2929,6 +2940,12 @@ test("L4-U12: the diagnosis call has the options of the diagnosis command and no
     "/r/d1/1-1/judge-1.jsonl",
     "--output",
     "/r/d1/1-1/judge-1-result.jsonl",
+    "--deny",
+    "/set",
+    "--deny",
+    "/base",
+    "--deny",
+    "/work",
     "--prompt",
     join(RUNNER_DIR, "judge-task.md"),
   ]);

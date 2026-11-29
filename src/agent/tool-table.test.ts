@@ -27,6 +27,7 @@ const KEPT_NAME = "KANTHORD_TEST_KEPT";
 const KEPT_VALUE = "kept";
 const PROCESS_ONLY_NAME = "KANTHORD_TEST_PROCESS_ONLY";
 const PROCESS_ONLY_VALUE = "process";
+const SEQUENTIAL_MODE = "sequential";
 
 class RecordingProcesses extends ToolProcesses {
   timeout: number | undefined;
@@ -202,4 +203,17 @@ test("killAll kills each live process tree", async (t) => {
   assert.ok(ready, "process tree did not start before killAll");
   assert.equal(spawned.length, PROCESS_TREE_PIDS);
   assert.deepEqual(await survivingProcesses(spawned), []);
+});
+
+test("L3-U17: the runtime bash definition has the execution mode sequential", async (t) => {
+  const pi = await loadPi();
+  const { customTools } = sessionTools(pi, "swe@1", {
+    cwd: temporary(t),
+    budget: new WallTimer(null),
+    env: {},
+    processes: new ToolProcesses(pi.getShellConfig()),
+  });
+  const [bash] = customTools;
+  assert.ok(bash);
+  assert.equal(bash.executionMode, SEQUENTIAL_MODE);
 });
