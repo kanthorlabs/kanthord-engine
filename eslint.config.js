@@ -225,6 +225,7 @@ const noInlineObjectTypeFiles = [
   "src/agent/run-budget.ts",
   "src/agent/run-outcome.ts",
   "src/agent/agent-contract.ts",
+  "src/project/environment-agent.ts",
   "src/agent/start-preconditions.ts",
   "src/agent/tool-table.ts",
   "src/agent/pinned-layers.ts",
@@ -477,7 +478,8 @@ export default tseslint.config(
             },
             {
               from: element("apps-server", {
-                fileInternalPath: "{test-support.ts,*.test.ts,*.linux-test.ts}",
+                fileInternalPath:
+                  "{test-support.ts,*-test-support.ts,*.test.ts,*.linux-test.ts}",
               }),
               allow: [
                 { to: applicationEntry("apps-worker") },
@@ -494,7 +496,8 @@ export default tseslint.config(
                 },
                 {
                   to: element("apps-cli", {
-                    fileInternalPath: "{worker-tasks,tasks-test-support}.ts",
+                    fileInternalPath:
+                      "{worker-tasks,tasks-test-support,e2e-llm-stub-test-support}.ts",
                   }),
                 },
                 {

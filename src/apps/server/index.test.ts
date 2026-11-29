@@ -19,6 +19,7 @@ import { promisify } from "node:util";
 import { stringify } from "yaml";
 import { CONFIG_VERSION, configuration } from "../../config/index.ts";
 import {
+  overrideEnvironment,
   requirePiTools,
   stopAfter,
   temporary,
@@ -39,6 +40,7 @@ import {
 } from "../../gateway/index.ts";
 import {
   projectScopedIntakeInventory,
+  serverCredentialPlaces,
   serverMigrations,
   trackingDatabaseMigrations,
 } from "./index.ts";
@@ -1469,3 +1471,29 @@ test(
     );
   },
 );
+
+test("the env@1 credential places hold config, data, the state places of the Project Service and the loaded configuration file, and no environments", (t) => {
+  const root = temporary(t);
+  overrideEnvironment(t, {
+    XDG_CONFIG_HOME: join(root, "config"),
+    XDG_DATA_HOME: join(root, "data"),
+    XDG_STATE_HOME: join(root, "xdg-state"),
+  });
+  const state = join(root, "service-state");
+  const configFile = join(root, "server.yaml");
+  assert.deepEqual(serverCredentialPlaces(state, configFile), [
+    join(root, "config", "kanthord"),
+    join(root, "data", "kanthord"),
+    join(state, "workers"),
+    join(state, "projects"),
+    join(state, "kanthord.log"),
+    configFile,
+  ]);
+  assert.deepEqual(serverCredentialPlaces(state, undefined), [
+    join(root, "config", "kanthord"),
+    join(root, "data", "kanthord"),
+    join(state, "workers"),
+    join(state, "projects"),
+    join(state, "kanthord.log"),
+  ]);
+});

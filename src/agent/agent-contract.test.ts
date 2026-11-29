@@ -15,6 +15,7 @@ import {
   type FauxResponseStep,
   fauxToolCall,
   InMemoryCredentialStore,
+  Type,
 } from "@earendil-works/pi-ai";
 import type {
   ExtensionAPI,
@@ -34,7 +35,7 @@ import {
   survivingCommands,
   uniqueSleepCommand,
 } from "./test-support.ts";
-import { getProfile } from "./catalog.ts";
+import { getProfile, WorkerTool } from "./catalog.ts";
 import { SensitiveRule } from "./sensitive-text.ts";
 import { createRedaction, type KnownSecrets } from "./redaction.ts";
 import {
@@ -47,7 +48,7 @@ import {
   RunEnd,
   SessionKind,
 } from "./agent-contract.ts";
-import type { AgentInput, AgentOpened } from "./agent-contract.ts";
+import type { AgentInput, AgentOpened, AgentRun } from "./agent-contract.ts";
 
 const PROVIDER_ID = "anthropic";
 const MODEL_ID = "claude-sonnet-4-5";
@@ -74,6 +75,9 @@ const TOOL_RESULT_ROLE = "toolResult";
 const SEQUENTIAL_FILE = "sequential.txt";
 const OVERLAP_REASON = "tool_sandbox: an open place overlaps a denied place";
 const SEQUENTIAL_TEXT = "written-by-bash";
+const END_TOOL_TEXT = "ending";
+const NEVER_SENT = "never sent";
+const DONE_TEXT = "done";
 
 const PI_ROOT = temporaryDirectory();
 const PI_DIRECTORY = join(PI_ROOT, "pi");
@@ -914,4 +918,97 @@ test("L3-U15 step 2: a workspace inside an added place of toolSandbox opens, and
   assert.equal(opened.kind, AgentOpenKind.Opened);
   await (opened as AgentOpened).run.close();
   assert.equal(scripted.calls.length, NO_CALLS);
+});
+
+function endTool(holder: { run?: AgentRun }): ToolDefinition {
+  return {
+    name: WorkerTool.LinkUpdateList,
+    label: WorkerTool.LinkUpdateList,
+    description: "End the run after this turn.",
+    parameters: Type.Object({}),
+    async execute() {
+      holder.run!.endAfterTurn();
+      return {
+        content: [{ type: "text", text: END_TOOL_TEXT }],
+        details: null,
+      };
+    },
+  } as unknown as ToolDefinition;
+}
+
+async function openWithEndTool(
+  t: TestContext,
+  script: FauxResponseStep[],
+): Promise<{
+  run: AgentRun;
+  agentInput: AgentInput;
+  scripted: ReturnType<typeof scriptedProvider>;
+}> {
+  const holder: { run?: AgentRun } = {};
+  const { agentInput, scripted } = await makeInput(t, {
+    script,
+    consumerTools: [endTool(holder)],
+  });
+  const opened = await openAgent(agentInput);
+  assert.equal(opened.kind, AgentOpenKind.Opened);
+  const { run } = opened as AgentOpened;
+  holder.run = run;
+  stopAfter(t, () => run.close());
+  return { run, agentInput, scripted };
+}
+
+test("L3-U6 endAfterTurn: a tool that calls endAfterTurn ends the run after the current batch, with the end completed", async (t) => {
+  const { run, scripted } = await openWithEndTool(t, [
+    fauxAssistantMessage(fauxToolCall(WorkerTool.LinkUpdateList, {}), {
+      stopReason: "toolUse",
+    }),
+    fauxAssistantMessage(NEVER_SENT),
+  ]);
+  const result = await run.send("end", { work: null });
+  assert.equal(result.end, RunEnd.Completed);
+  assert.equal(result.failure, null);
+  assert.equal(scripted.calls.length, SINGLE);
+  assert.equal(result.totals.toolCalls, SINGLE);
+});
+
+test("L3-U6 endAfterTurn: a mixed batch runs each tool of the batch, then ends the run", async (t) => {
+  const { run, agentInput, scripted } = await openWithEndTool(t, [
+    fauxAssistantMessage(
+      [
+        fauxToolCall(WorkerTool.LinkUpdateList, {}),
+        fauxToolCall("bash", {
+          command: `printf ${SEQUENTIAL_TEXT} > ${SEQUENTIAL_FILE}`,
+        }),
+      ],
+      { stopReason: "toolUse" },
+    ),
+    fauxAssistantMessage(NEVER_SENT),
+  ]);
+  const result = await run.send("end", { work: null });
+  assert.equal(result.end, RunEnd.Completed);
+  assert.equal(scripted.calls.length, SINGLE);
+  assert.equal(result.totals.toolCalls, PAIR);
+  assert.equal(
+    readFileSync(join(agentInput.workspace.cwd, SEQUENTIAL_FILE), "utf8"),
+    SEQUENTIAL_TEXT,
+  );
+});
+
+test("L3-U6 endAfterTurn: a flag set in one send does not end the next send", async (t) => {
+  const { run, scripted } = await openWithEndTool(t, [
+    fauxAssistantMessage(fauxToolCall(WorkerTool.LinkUpdateList, {}), {
+      stopReason: "toolUse",
+    }),
+    fauxAssistantMessage(fauxToolCall("read", { path: ".gitkeep" }), {
+      stopReason: "toolUse",
+    }),
+    fauxAssistantMessage(DONE_TEXT),
+  ]);
+  const first = await run.send("end", { work: null });
+  assert.equal(first.end, RunEnd.Completed);
+  assert.equal(scripted.calls.length, SINGLE);
+  const second = await run.send("continue", { work: null });
+  assert.equal(second.end, RunEnd.Completed);
+  assert.equal(second.text, DONE_TEXT);
+  assert.equal(scripted.calls.length, SINGLE + PAIR);
 });
