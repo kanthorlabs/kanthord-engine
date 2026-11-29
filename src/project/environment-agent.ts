@@ -176,12 +176,15 @@ export class EnvironmentAgent {
     } catch (error) {
       if (!input.context.signal.aborted) throw error;
     } finally {
-      if (run) {
-        this.logRedaction(sessionId, run.redactionSummary());
-        await run.close();
+      try {
+        if (run) {
+          this.logRedaction(sessionId, run.redactionSummary());
+          await run.close();
+        }
+      } finally {
+        lifetime.cancel();
+        rmSync(directory, { recursive: true, force: true });
       }
-      lifetime.cancel();
-      rmSync(directory, { recursive: true, force: true });
     }
     return input.context.signal.aborted
       ? EnvironmentSessionEnd.Aborted
