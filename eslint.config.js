@@ -256,6 +256,12 @@ const noInlineObjectTypeFiles = [
   "src/apps/server/container-runtime.ts",
   "src/worker/service.ts",
   "src/apps/worker/execution.ts",
+  "src/worker/unit/foundry.ts",
+  "src/worker/unit/chain-evaluation.ts",
+  "src/worker/unit/chain-examine.ts",
+  "src/worker/unit/foundry-evaluation.ts",
+  "src/worker/unit/foundry-examine.ts",
+  "src/worker/unit/foundry-implement.ts",
 ];
 
 export const kanthordPlugin = {

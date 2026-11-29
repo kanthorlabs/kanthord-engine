@@ -39,13 +39,6 @@ export function examineTasksNodes(): ChainNode[] {
   ];
 }
 
-export function foundryExamine(
-  input: ExamineInput,
-  host: FoundryHost<ExaminePorts>,
-): Promise<FoundryEnd<ExamineResult>> {
-  return runExamineTasks(examineTasksNodes(), input, host);
-}
-
 export function runExamineTasks(
   nodes: readonly ChainNode[],
   input: ExamineInput,

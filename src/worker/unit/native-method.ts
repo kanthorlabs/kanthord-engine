@@ -162,7 +162,6 @@ export async function runNativeExecution(
         {
           run,
           budget,
-          capabilities,
           resources: new AsyncDisposableStack(),
           host: {
             workspaces: input.workspaces,

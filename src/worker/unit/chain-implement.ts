@@ -171,17 +171,14 @@ function implementTasks(
 ): ChainTasks<ImplementHostPorts> {
   const nodes = implementTasksNodes(runner);
   return {
-    name: "foundryImplement",
+    name: "runImplementTasks",
     ports: IMPLEMENT_PORTS,
     nodes,
     async run(ctx, control, host) {
       const end = await runImplementTasks(
         nodes,
         implementInputOf(ctx, control),
-        {
-          capabilities: host.capabilities,
-          ports: implementPortsOf(host.ports),
-        },
+        { ports: implementPortsOf(host.ports) },
       );
       mergeImplement(ctx, end.result);
       return end;

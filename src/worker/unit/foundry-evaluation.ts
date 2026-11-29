@@ -87,13 +87,6 @@ export function evaluationTasksNodes(): ChainNode[] {
   return [loopNode("evaluation", evaluationFrame)];
 }
 
-export function foundryEvaluation(
-  input: EvaluationInput,
-  host: FoundryHost<EvaluationPorts>,
-): Promise<FoundryEnd<EvaluationResult>> {
-  return runEvaluationTasks(evaluationTasksNodes(), input, host);
-}
-
 export function runEvaluationTasks(
   nodes: readonly ChainNode[],
   input: EvaluationInput,
