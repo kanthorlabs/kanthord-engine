@@ -478,7 +478,8 @@ export default tseslint.config(
             },
             {
               from: element("apps-server", {
-                fileInternalPath: "{test-support.ts,*.test.ts,*.linux-test.ts}",
+                fileInternalPath:
+                  "{test-support.ts,*-test-support.ts,*.test.ts,*.linux-test.ts}",
               }),
               allow: [
                 { to: applicationEntry("apps-worker") },
@@ -495,7 +496,8 @@ export default tseslint.config(
                 },
                 {
                   to: element("apps-cli", {
-                    fileInternalPath: "{worker-tasks,tasks-test-support}.ts",
+                    fileInternalPath:
+                      "{worker-tasks,tasks-test-support,e2e-llm-stub-test-support}.ts",
                   }),
                 },
                 {
