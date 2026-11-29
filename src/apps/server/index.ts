@@ -1,6 +1,6 @@
 import { addAbortListener } from "node:events";
 import assert from "node:assert/strict";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { deriveClientSecret } from "../../gateway/auth/jwt.ts";
@@ -216,6 +216,22 @@ const TRACE_ID_BYTES = 16;
 const SPAN_ID_BYTES = 8;
 const STDERR_DESCRIPTOR = 2;
 const STOP_WATCHDOG_MS = 10000;
+const STATE_CREDENTIAL_PLACES: readonly string[] = [
+  "workers",
+  "projects",
+  "kanthord.log",
+];
+
+function serverCredentialPlaces(env: NodeJS.ProcessEnv): string[] {
+  const paths = directories(env);
+  const configFile = env["KANTHORD_CONFIG"];
+  return [
+    paths.config,
+    paths.data,
+    ...STATE_CREDENTIAL_PLACES.map((name) => join(paths.state, name)),
+    ...(configFile ? [resolve(configFile)] : []),
+  ];
+}
 
 function selectionsByHolder(
   selections: readonly AgentSelection[],
@@ -1242,6 +1258,7 @@ export function composeServices(options: ComposeServicesOptions) {
     logger: options.logger,
     stateDirectory: options.stateDirectory,
     hostHome: homedir(),
+    credentialPlaces: serverCredentialPlaces(process.env),
     identity: projectIdentity,
     agentView: (tx, name) =>
       agent.agentView(tx, name, null, {

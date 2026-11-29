@@ -136,7 +136,9 @@ export function agentRedactionSummary(
   };
 }
 
-export function redactionObserved(summary: RedactionSummary): boolean {
+export function redactionObserved(
+  summary: RedactionSummary | AgentRedactionSummary,
+): boolean {
   return Object.values(summary).some((value) =>
     Array.isArray(value) ? value.length : value,
   );
