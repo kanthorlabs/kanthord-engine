@@ -6,6 +6,8 @@ import ts from "typescript";
 import {
   AMBIENT_CREDENTIAL_NAMES,
   PROXY_NAMES,
+  START_ENVIRONMENT_NAMES,
+  startEnvironment,
   toolChildEnvironment,
   withoutAmbientCredentials,
 } from "./run-agent-environment.ts";
@@ -180,5 +182,62 @@ describe("toolChildEnvironment", () => {
       AGENT_TMP,
     );
     assert.ok(!Object.hasOwn(env, "LANG"));
+  });
+});
+
+const KEPT_VALUE = "/kept";
+const UNKNOWN_NAME = "UNLISTED_TOKEN";
+const ONLY_SHARED_NAME = ["XDG_CONFIG_HOME"];
+
+function keptEnvironment(): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    START_ENVIRONMENT_NAMES.map((name) => [name, `${KEPT_VALUE}/${name}`]),
+  );
+}
+
+describe("L2 unit-level rule 14: startEnvironment", () => {
+  it("keeps each kept name and removes each other name, an unknown name included", () => {
+    const env = {
+      ...keptEnvironment(),
+      [UNKNOWN_NAME]: "x",
+      NODE_OPTIONS: "--max-old-space-size=512",
+      AWS_SECRET_ACCESS_KEY: "x",
+      HTTPS_PROXY: "http://127.0.0.1:1",
+    };
+    assert.deepEqual(startEnvironment(env), keptEnvironment());
+  });
+
+  it("sets no name", () => {
+    assert.deepEqual(startEnvironment({ [UNKNOWN_NAME]: "x" }), {});
+    assert.deepEqual(startEnvironment({ PATH: "/bin" }), { PATH: "/bin" });
+  });
+
+  it("gives an equal environment on a second call", () => {
+    const env = { ...keptEnvironment(), [UNKNOWN_NAME]: "x" };
+    const first = startEnvironment(env);
+    assert.deepEqual(startEnvironment(first), first);
+    assert.deepEqual(startEnvironment(env), first);
+  });
+
+  it("does not change its input", () => {
+    const env = { ...keptEnvironment(), [UNKNOWN_NAME]: "x" };
+    const before = { ...env };
+    const output = startEnvironment(env);
+    assert.deepEqual(env, before);
+    assert.notEqual(output, env);
+  });
+
+  it("shares only XDG_CONFIG_HOME with the names that withoutAmbientCredentials deletes", () => {
+    const env = keptEnvironment();
+    withoutAmbientCredentials(env, "/run/home", "/run/tmp");
+    const deleted = START_ENVIRONMENT_NAMES.filter((name) => !(name in env));
+    assert.deepEqual(deleted, ONLY_SHARED_NAME);
+    assert.deepEqual(
+      START_ENVIRONMENT_NAMES.filter(
+        (name) =>
+          AMBIENT_CREDENTIAL_NAMES.includes(name) || PROXY_NAMES.includes(name),
+      ),
+      ONLY_SHARED_NAME,
+    );
   });
 });

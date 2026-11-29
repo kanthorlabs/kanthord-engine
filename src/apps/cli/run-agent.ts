@@ -111,7 +111,11 @@ import {
 import { addedPlaces, credentialPlaces } from "./run-agent-places.ts";
 import { checkSessionPath } from "./run-agent-session.ts";
 import { type StopHandlers, stopOnSignal } from "./run-agent-signal.ts";
-import { checkProxySettings } from "./run-agent-start.ts";
+import {
+  checkProxySettings,
+  nodeStartProcess,
+  restartInStartEnvironment,
+} from "./run-agent-start.ts";
 import { CommandName, ExitCode } from "./constants.ts";
 import { singleUse } from "./shared.ts";
 
@@ -345,6 +349,7 @@ async function runAgent(
 ): Promise<void> {
   checkTokenRefused(options.token);
   checkProxySettings(process.env, process.execArgv);
+  restartInStartEnvironment(nodeStartProcess());
 
   const profile = requiredProfile(profileName);
   checkRequiredOption(options.model, "--model");

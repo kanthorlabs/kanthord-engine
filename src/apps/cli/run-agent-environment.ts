@@ -66,6 +66,21 @@ export const PROXY_NAMES: readonly string[] = [
   "no_proxy",
 ];
 
+export const RESTART_MARKER = "KANTHORD_RUN_AGENT_RESTARTED";
+
+export const START_ENVIRONMENT_NAMES: readonly string[] = [
+  "PATH",
+  "LANG",
+  "HOME",
+  "TMPDIR",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+  "KANTHORD_CONFIG",
+  "__CF_USER_TEXT_ENCODING",
+  RESTART_MARKER,
+];
+
 const SHELL_NAMES: readonly string[] = ["PATH", "LANG"];
 const FIXED_GIT_ENV = {
   GIT_CONFIG_NOSYSTEM: "1",
@@ -108,4 +123,13 @@ export function withoutAmbientCredentials(
     AWS_EC2_METADATA_DISABLED: "true",
     METADATA_SERVER_DETECTION: "none",
   });
+}
+
+export function startEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(env).filter(
+      ([name, value]) =>
+        value !== undefined && START_ENVIRONMENT_NAMES.includes(name),
+    ),
+  );
 }
