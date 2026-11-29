@@ -108,9 +108,14 @@ import {
   checkPiDirectory,
   runPiToolInstall,
 } from "./run-agent-pi.ts";
+import { addedPlaces, credentialPlaces } from "./run-agent-places.ts";
 import { checkSessionPath } from "./run-agent-session.ts";
 import { type StopHandlers, stopOnSignal } from "./run-agent-signal.ts";
-import { checkProxySettings } from "./run-agent-start.ts";
+import {
+  checkProxySettings,
+  nodeStartProcess,
+  restartInStartEnvironment,
+} from "./run-agent-start.ts";
 import { CommandName, ExitCode } from "./constants.ts";
 import { singleUse } from "./shared.ts";
 
@@ -131,6 +136,7 @@ interface RunAgentOptions {
   systemPrompt: string[];
   auth?: string;
   budget: string[];
+  deny: string[];
   output?: string;
   token?: string;
 }
@@ -343,6 +349,7 @@ async function runAgent(
 ): Promise<void> {
   checkTokenRefused(options.token);
   checkProxySettings(process.env, process.execArgv);
+  restartInStartEnvironment(nodeStartProcess());
 
   const profile = requiredProfile(profileName);
   checkRequiredOption(options.model, "--model");
@@ -351,6 +358,7 @@ async function runAgent(
   const parsedBudget = parseBudget(rawBudget);
   const outputTarget = parseOutputTarget(options.output);
   const workspaceRaw = checkWorkspaceDir(options.workspace, process.cwd());
+  const denied = addedPlaces(options.deny, process.cwd());
   checkRequiredOption(options.session, "--session");
   checkRequiredOption(options.prompt, "--prompt");
 
@@ -392,6 +400,11 @@ async function runAgent(
       basename(resolve(authPath)),
     );
   } catch {}
+  const credentials = credentialPlaces({
+    env: process.env,
+    userHome: hostHome,
+    authPath,
+  });
   checkSessionPath(sessionAbsPath, workspaceRealPath, piDirRaw);
   checkPiDirectory(piDirRaw);
   checkAuthNotInPiDirectory(piDirRaw);
@@ -500,6 +513,7 @@ async function runAgent(
       childEnvironment: toolChildEnvironment(process.env, rHome, rTmp),
       hostHome: hostHome ?? rHome,
       consumerTools: [],
+      toolSandbox: { credentialPlaces: credentials, addedPlaces: denied },
       signal,
     };
 
@@ -591,6 +605,12 @@ export function addRunCommand(program: Command): void {
     .option(
       "--budget <value>",
       "Budget: wall duration (e.g. 1h, 30m) or cost (e.g. 0.5usd)",
+      collect,
+      [] as string[],
+    )
+    .option(
+      "--deny <path>",
+      "A place that no agent tool reaches",
       collect,
       [] as string[],
     )

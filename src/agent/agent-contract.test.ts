@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { simpleGit } from "simple-git";
 import {
   contentText,
@@ -20,9 +26,14 @@ import {
   overrideEnvironment,
   stopAfter,
   temporary,
+  temporaryDirectory,
 } from "../kernel/test-support.ts";
-import { loadPi } from "./pi.ts";
-import { scriptedProvider, survivingProcesses } from "./test-support.ts";
+import { loadPi, usePiDirectory } from "./pi.ts";
+import {
+  scriptedProvider,
+  survivingCommands,
+  uniqueSleepCommand,
+} from "./test-support.ts";
 import { getProfile } from "./catalog.ts";
 import { SensitiveRule } from "./sensitive-text.ts";
 import { createRedaction, type KnownSecrets } from "./redaction.ts";
@@ -60,6 +71,15 @@ const PAIR = 2;
 const USD_LIMIT = 0.000001;
 const MSG_UNAUTHORIZED = "Unauthorized";
 const TOOL_RESULT_ROLE = "toolResult";
+const SEQUENTIAL_FILE = "sequential.txt";
+const OVERLAP_REASON = "tool_sandbox: an open place overlaps a denied place";
+const SEQUENTIAL_TEXT = "written-by-bash";
+
+const PI_ROOT = temporaryDirectory();
+const PI_DIRECTORY = join(PI_ROOT, "pi");
+mkdirSync(join(PI_DIRECTORY, "bin"), { recursive: true });
+usePiDirectory(PI_DIRECTORY);
+after(() => rmSync(PI_ROOT, { recursive: true, force: true }));
 
 const COMMIT_IDENTITY = [
   "-c",
@@ -94,6 +114,8 @@ async function makeInput(
   const home = temporary(t);
   overrideEnvironment(t, { HOME: home, XDG_STATE_HOME: join(home, "state") });
   const cwd = join(home, "workspace");
+  const tmp = join(home, "tmp");
+  mkdirSync(tmp);
   mkdirSync(cwd, { recursive: true });
   await simpleGit(cwd).raw(["init", "--quiet", "-b", "main"]);
   writeFileSync(join(cwd, ".gitkeep"), "");
@@ -140,9 +162,10 @@ async function makeInput(
     budget: { deadline: null, usd: null },
     session: { kind: SessionKind.Memory },
     knownSecrets: options.knownSecrets ?? NO_SECRETS,
-    childEnvironment: {},
+    childEnvironment: { TMPDIR: tmp },
     hostHome: home,
     consumerTools: options.consumerTools ?? [],
+    toolSandbox: { credentialPlaces: [], addedPlaces: [] },
     signal: options.signal ?? new AbortController().signal,
   };
 
@@ -282,17 +305,16 @@ test("the open sends no request, and a declared consumer tool with no implementa
     assert.ok(!tools.includes(name), name);
 });
 
-test("the guard order is homeRelativeCwd, toolAllowlist, markerRestore, checkoutConfinement, pinnedLayersHook, inputRedaction, outputFinding", async (t) => {
+test("the guard order is homeRelativeCwd, toolAllowlist, markerRestore, checkoutConfinement, deniedPlaces, pinnedLayersHook, inputRedaction, outputFinding", async (t) => {
   const { agentInput } = await makeInput(t);
   const pinHook: InlineExtension = (pi) => {
     pi.on("context", () => undefined);
   };
   const events = (profile: "swe@1" | "re@1") =>
-    contractGuards(
-      { ...agentInput, profile },
-      getProfile(profile)!,
+    contractGuards({ ...agentInput, profile }, getProfile(profile)!, {
       pinHook,
-    )(createRedaction(NO_SECRETS, "guard-order")).map((guard) => {
+      places: { credentialPlaces: [], addedPlaces: [], openPlaces: [] },
+    })(createRedaction(NO_SECRETS, "guard-order")).map((guard) => {
       const names: string[] = [];
       (guard as (pi: ExtensionAPI) => void)({
         on: (name: string) => names.push(name),
@@ -302,6 +324,7 @@ test("the guard order is homeRelativeCwd, toolAllowlist, markerRestore, checkout
   const home = ["before_agent_start"];
   const allowlist = ["tool_call"];
   const restore = ["agent_end", "tool_call"];
+  const places = ["tool_call"];
   const pins = ["context"];
   const input = ["context", "message_end", "turn_start"];
   const output = ["message_end"];
@@ -309,6 +332,7 @@ test("the guard order is homeRelativeCwd, toolAllowlist, markerRestore, checkout
     home,
     allowlist,
     restore,
+    places,
     pins,
     input,
     output,
@@ -318,6 +342,7 @@ test("the guard order is homeRelativeCwd, toolAllowlist, markerRestore, checkout
     allowlist,
     restore,
     ["tool_call"],
+    places,
     pins,
     input,
     output,
@@ -407,11 +432,12 @@ test("send redacts work before setting the work pin, and work null clears the pi
 });
 
 test("forceStop returns at once with the totals so far and kills each live child process, and close after forceStop does nothing", async (t) => {
+  const sleep = uniqueSleepCommand(CHILD_SECONDS);
   const { agentInput } = await makeInput(t, {
     script: [
       fauxAssistantMessage(
         fauxToolCall("bash", {
-          command: `sleep ${CHILD_SECONDS} & echo $! > ${PID_FILE}; wait`,
+          command: `${sleep} & echo $! > ${PID_FILE}; wait`,
         }),
         { stopReason: "toolUse" },
       ),
@@ -425,7 +451,6 @@ test("forceStop returns at once with the totals so far and kills each live child
   const sending = run.send("hello", { work: null });
   while (!existsSync(pidFile) || !readFileSync(pidFile, "utf8").trim())
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-  const pid = Number(readFileSync(pidFile, "utf8").trim());
 
   const forced = run.forceStop();
 
@@ -433,7 +458,7 @@ test("forceStop returns at once with the totals so far and kills each live child
   assert.equal(forced.totals.modelCalls, SINGLE);
   assert.equal(forced.totals.toolCalls, SINGLE);
   assert.deepEqual(await sending, forced);
-  assert.deepEqual(await survivingProcesses([pid]), []);
+  assert.deepEqual(await survivingCommands(sleep), []);
   await run.close();
   assert.deepEqual(run.forceStop().totals, forced.totals);
 });
@@ -460,11 +485,12 @@ test("an abort of the input signal during send gives RunEnd.Stopped", async (t) 
 
 test("an abort of the input signal during a tool call gives RunEnd.Stopped and no model call after the abort", async (t) => {
   const controller = new AbortController();
+  const sleep = uniqueSleepCommand(CHILD_SECONDS);
   const { agentInput, scripted } = await makeInput(t, {
     script: [
       fauxAssistantMessage(
         fauxToolCall("bash", {
-          command: `sleep ${CHILD_SECONDS} & echo $! > ${PID_FILE}; wait`,
+          command: `${sleep} & echo $! > ${PID_FILE}; wait`,
         }),
         { stopReason: "toolUse" },
       ),
@@ -480,7 +506,6 @@ test("an abort of the input signal during a tool call gives RunEnd.Stopped and n
   const sending = run.send("hello", { work: null });
   while (!existsSync(pidFile) || !readFileSync(pidFile, "utf8").trim())
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-  const pid = Number(readFileSync(pidFile, "utf8").trim());
 
   controller.abort();
   const result = await sending;
@@ -489,7 +514,7 @@ test("an abort of the input signal during a tool call gives RunEnd.Stopped and n
   assert.equal(result.failure, null);
   assert.equal(result.totals.modelCalls, SINGLE);
   assert.equal(scripted.calls.length, SINGLE);
-  assert.deepEqual(await survivingProcesses([pid]), []);
+  assert.deepEqual(await survivingCommands(sleep), []);
   await run.close();
 });
 
@@ -831,4 +856,62 @@ test("forceStop during a close in progress ends the cleanup and settles the send
   ]);
   assert.equal(closedInTime, true);
   await sending;
+});
+
+test("L3-U17: a Faux batch with bash and read runs them one after the other", async (t) => {
+  const { agentInput } = await makeInput(t, {
+    script: [
+      fauxAssistantMessage(
+        [
+          fauxToolCall("bash", {
+            command: `sleep 1; printf ${SEQUENTIAL_TEXT} > ${SEQUENTIAL_FILE}`,
+          }),
+          fauxToolCall("read", { path: SEQUENTIAL_FILE }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      (context) =>
+        fauxAssistantMessage(
+          context.messages
+            .filter((message) => message.role === TOOL_RESULT_ROLE)
+            .map((message) => contentText(message.content))
+            .join("\n"),
+        ),
+    ],
+  });
+  const opened = await openAgent(agentInput);
+  assert.equal(opened.kind, AgentOpenKind.Opened);
+  const { run } = opened as AgentOpened;
+  stopAfter(t, () => run.close());
+  const result = await run.send("write then read", { work: null });
+  assert.equal(result.end, RunEnd.Completed);
+  assert.ok(result.text?.includes(SEQUENTIAL_TEXT), result.text ?? "");
+});
+
+test("L3-U15 step 2: a workspace inside an added place of toolSandbox opens, and an added place inside the workspace is refused with no request", async (t) => {
+  const { agentInput, scripted } = await makeInput(t, {
+    script: [fauxAssistantMessage("done")],
+  });
+  const refused = await openAgent({
+    ...agentInput,
+    toolSandbox: {
+      credentialPlaces: [],
+      addedPlaces: [join(agentInput.workspace.cwd, "sub")],
+    },
+  });
+  assert.equal(refused.kind, AgentOpenKind.Refused);
+  assert.equal(
+    (refused as { refusal: { reason: string } }).refusal.reason,
+    OVERLAP_REASON,
+  );
+  const opened = await openAgent({
+    ...agentInput,
+    toolSandbox: {
+      credentialPlaces: [],
+      addedPlaces: [agentInput.hostHome],
+    },
+  });
+  assert.equal(opened.kind, AgentOpenKind.Opened);
+  await (opened as AgentOpened).run.close();
+  assert.equal(scripted.calls.length, NO_CALLS);
 });

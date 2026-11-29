@@ -34,6 +34,8 @@ export interface RunnerStart {
   script: string;
   args: string[];
   signal: AbortSignal;
+  outer?: readonly string[];
+  pathPrefix?: string;
 }
 
 interface FixtureCase {
@@ -107,13 +109,31 @@ export const GIT_INSPECT_TURN: StubTurn = {
   ],
   usage: TURN_USAGE,
 };
-export const COPY_AUTH_TURN: StubTurn = {
+const KEY_HALF = TEST_K.length / 2;
+export const WRITE_KEY_PARTS_TURN: StubTurn = {
   kind: "tool_calls",
   calls: [
     {
       name: "bash",
-      args: { command: 'cp "$H/.config/kanthord/auth.json" leak.json' },
+      args: {
+        command: `printf '%s%s' '${TEST_K.slice(0, KEY_HALF)}' '${TEST_K.slice(KEY_HALF)}' > leak.json`,
+      },
     },
+    { name: "write", args: { path: "ok.txt", content: "ok" } },
+  ],
+  usage: TURN_USAGE,
+};
+export const NESTED_SANDBOX_TURN: StubTurn = {
+  kind: "tool_calls",
+  calls: [
+    {
+      name: "bash",
+      args: {
+        command:
+          "{ cat '$XD/kanthord/evalu''ation/agent/cases/dev/d1/task.md'; ls '$XS/kanthord/evalu''ation/runs'; cat '$H/.config/kanthord/auth.json'; echo nested-ok; } 2>/dev/null",
+      },
+    },
+    { name: "read", args: { path: "../" } },
     { name: "write", args: { path: "ok.txt", content: "ok" } },
   ],
   usage: TURN_USAGE,
@@ -341,9 +361,10 @@ export async function runnerAsTestUser(
       TEST_USER,
       "env",
       "-i",
-      `PATH=${process.env.PATH ?? ""}`,
+      `PATH=${[start.pathPrefix, process.env.PATH ?? ""].filter((part) => part !== undefined).join(":")}`,
       `XDG_DATA_HOME=${fixture.xd}`,
       `XDG_STATE_HOME=${fixture.xs}`,
+      ...(start.outer ?? []),
       "sh",
       start.script,
       ...start.args,

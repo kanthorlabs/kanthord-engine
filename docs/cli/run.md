@@ -13,19 +13,20 @@ Start with [the CLI specification index](./README.md) and
 The script `scripts/play-run-agent.mjs` sets up a private play directory, starts the agent and prints the result:
 
 ```sh
-pnpm run play:agent -- [--repo <path>] [--model <provider>/<model>:<level>] [--auth <path>] [--budget <duration>] [--no-refresh] [--no-build] [--refresh-only] ["<prompt>"]
+pnpm run play:agent -- [--repo <path>] [--model <provider>/<model>:<level>] [--auth <path>] [--budget <duration>] [--deny <path>]... [--no-refresh] [--no-build] [--refresh-only] ["<prompt>"]
 ```
 
-| Option           | Default                              | Effect                                                                  |
-| ---------------- | ------------------------------------ | ----------------------------------------------------------------------- |
-| `--repo`         | none                                 | Clone this git repository. With no value, use the sample.               |
-| `--model`        | `anthropic/claude-sonnet-5-5:medium` | The model of each run.                                                  |
-| `--auth`         | `~/.config/kanthord/auth.json`       | The `--auth` file of each run.                                          |
-| `--budget`       | `15m`                                | The wall budget of each run.                                            |
-| `--no-refresh`   | refresh on                           | Skip the pi token refresh before each run.                              |
-| `--no-build`     | build check on                       | Skip the build check.                                                   |
-| `--refresh-only` | run on                               | Refresh and prepare the play directory; print its path and exit `0`.    |
-| `"<prompt>"`     | use `prompt.md`                      | Prompt text or a path, as one argument. With no value, use `prompt.md`. |
+| Option           | Default                              | Effect                                                                                                    |
+| ---------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `--repo`         | none                                 | Clone this git repository. With no value, use the sample.                                                 |
+| `--model`        | `anthropic/claude-sonnet-5-5:medium` | The model of each run.                                                                                    |
+| `--auth`         | `~/.config/kanthord/auth.json`       | The `--auth` file of each run.                                                                            |
+| `--budget`       | `15m`                                | The wall budget of each run.                                                                              |
+| `--deny`         | none                                 | Repeatable. Each value goes to `run agent` as one `--deny` value, resolved against the current directory. |
+| `--no-refresh`   | refresh on                           | Skip the pi token refresh before each run.                                                                |
+| `--no-build`     | build check on                       | Skip the build check.                                                                                     |
+| `--refresh-only` | run on                               | Refresh and prepare the play directory; print its path and exit `0`.                                      |
+| `"<prompt>"`     | use `prompt.md`                      | Prompt text or a path, as one argument. With no value, use `prompt.md`.                                   |
 
 The play directory is `<state directory>/play/<YYYYMMDD>` with mode `0700`. The script uses the local date, so the same directory is reused on the same day. It holds `workspace/`, `prompt.md`, `sessions/`, `result.jsonl` and `run.sh`.
 
@@ -67,6 +68,7 @@ file and reports one result.
 | `--session <path>`                   | Required. The path of the new session file.                                                                    |
 | `--auth <path>`                      | Optional. A file in the pi `auth.json` format. Default: `.config/kanthord/auth.json` in the OS user home.      |
 | `--output <stdout\|path>`            | Optional. Default `stdout`: a text result. A path: one JSON line per run, appended to that file.               |
+| `--deny <path>`                      | Optional and repeatable. One more denied place of the tool sandbox. The path must name an entry.               |
 
 - The run checks the operand and the required options itself and refuses an
   absent one with `cli.run.agent.option_invalid` and the `option` row.
@@ -216,8 +218,10 @@ starts with the precondition id.
 | `workspace_directory` | The working directory and each root are directories that exist.                                                       |
 | `git_worktree`        | For each root, `git rev-parse --show-toplevel` exits `0` and prints the real path of the root.                        |
 | `git_clean`           | For each root, `git --no-optional-locks status --porcelain=v1 --untracked-files=normal` exits `0` and prints nothing. |
+| `tool_sandbox`        | The steps of the start probe of [Tool sandbox](#tool-sandbox) pass.                                                   |
 
-- `swe@1` checks all three. `re@1` and `env@1` check only `workspace_directory`.
+- `swe@1` checks all four. `re@1` and `env@1` check `workspace_directory` and
+  `tool_sandbox`. `tool_sandbox` is the last check of each profile.
 - `git_worktree` requires the root to be the top level of its worktree. A
   subdirectory of a worktree fails.
 - `git_clean` checks for uncommitted changes and untracked files. Any output
@@ -235,6 +239,86 @@ starts with the precondition id.
 - Each `git` command has a deadline of 30 seconds. A timeout fails the
   precondition.
 - The `reason` row holds no path.
+
+### Tool sandbox
+
+Each `bash` command of the session runs under an OS sandbox:
+`/usr/bin/sandbox-exec` on macOS and `/usr/bin/bwrap` on Linux. The run reads
+no `PATH` for the program. A file tool call that reaches a denied place gets
+the block text `The path <path> is a denied place of this session.` No option
+and no variable turns the sandbox off.
+
+- **Denied places.** The run denies the KanthorD configuration and data
+  directories, the KanthorD state places that hold workers, projects,
+  environments and `kanthord.log`, the file of `KANTHORD_CONFIG`, the `--auth`
+  file and the pi directory. It also denies `.config/kanthord`, `.pi/agent`,
+  `.ssh`, `.gnupg`, `.aws`, `.azure` and `.config/gcloud` in the OS user home.
+  A `bash` command cannot read, write or rename a denied place, or rename a
+  directory that holds one.
+- **`--deny <path>`.** The run resolves each value against the current
+  directory and denies its real path. It refuses a path that names no entry
+  with `cli.run.agent.option_invalid` and the row `option: --deny`. The
+  workspace stays open inside a `--deny` place.
+- **Programs of the pi directory.** A `bash` command can read and run the
+  programs in `bin` of the pi directory, for example `rg`. It cannot change
+  them.
+- **Processes.** On Linux, a `bash` command sees no process outside its own
+  command. On macOS, a `bash` command gets no task port of a process outside its
+  sandbox.
+
+The `tool_sandbox` check refuses the start with one of three reasons:
+
+| Reason                                                | Cause                                                                                                                                                                                                      |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tool_sandbox: the OS sandbox is absent`              | The profile declares `bash`, and the platform is not macOS or Linux, or the sandbox program does not exist at its fixed path.                                                                              |
+| `tool_sandbox: an open place overlaps a denied place` | The workspace lies inside a denied place or holds one, or a `--deny` place lies inside the workspace.                                                                                                      |
+| `tool_sandbox: the sandbox probe failed`              | The child environment has no `TMPDIR`, or the probe command under the sandbox did not read its file in `TMPDIR`, or it read its file in the pi directory. The probe removes both files before the refusal. |
+
+- Each refusal gives `cli.run.agent.start_refused`, exit `1` and the class
+  `terminal`. No provider request leaves.
+- **A run inside a Seatbelt sandbox.** On macOS, `sandbox-exec` cannot start
+  inside another Seatbelt sandbox that has a rule other than `(allow default)`.
+  A run inside such a sandbox, for example the sandbox of an agent harness,
+  gets `tool_sandbox: the sandbox probe failed`. Run `run agent` outside such a
+  sandbox.
+- **Set-user-ID programs on macOS.** A `bash` command cannot start a
+  set-user-ID program, for example `/bin/ps` or `sudo`.
+- **Linux host setup.** The host needs the package `bubblewrap` and
+  unprivileged user namespaces. On Ubuntu 24.04, set
+  `kernel.apparmor_restrict_unprivileged_userns=0`.
+
+### Start environment
+
+Before the run reads a credential, it starts its own process again with a
+reduced environment. The process id and the arguments stay. No option and no
+variable turns this step off.
+
+- **Kept names.** The new process gets only `PATH`, `LANG`, `HOME`, `TMPDIR`,
+  `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `KANTHORD_CONFIG`,
+  `__CF_USER_TEXT_ENCODING` and the marker `KANTHORD_RUN_AGENT_RESTARTED=1`.
+  Each other variable of the shell is absent, for example `NODE_OPTIONS`, `TZ`,
+  each `LC_*` name and a token such as `GH_TOKEN`.
+- **When.** The step runs after the refusals of `--token` and of a Node proxy
+  setting, and before each other check. An environment that holds only kept
+  names continues with no restart.
+- **Node options.** A Node option on the command line of a script stays. A
+  single executable takes no Node option.
+- **Reach.** A child process of a tool still reads the start environment of
+  each process of the OS user on macOS. After the restart, the start
+  environment of the run holds only the kept names.
+
+The step refuses the start with one of two reasons:
+
+| Reason                                                                      | Cause                                                                                                 |
+| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `start_environment: the process cannot start again`                         | `process.execve` is absent, the call throws, or the Node executable has no execute permission.        |
+| `start_environment: a name outside the kept names is set after the restart` | The marker is set, and the environment still holds another name, for example a name set by a preload. |
+
+- Each refusal gives `cli.run.agent.start_refused`, exit `1` and the class
+  `terminal`. The refusal names no variable value. No provider request leaves.
+- When the system call fails after these checks, Node ends the process with
+  `SIGABRT` and writes the error code to stderr. That end comes before the
+  `--auth` read, so the run reads no credential and writes no result.
 
 ### Directories and environment
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { hostEnvironment, temporary } from "../../kernel/test-support.ts";
 import { ExitCode } from "./constants.ts";
+import { startEnvironment } from "./run-agent-environment.ts";
 import { type CliResult, runInProcess } from "./test-support.ts";
 
 const TOKEN_CODE = "cli.run.agent.token";
@@ -17,11 +18,12 @@ const HELP_OPTIONS = [
   "--auth",
   "--budget",
   "--output",
+  "--deny",
 ];
 
 function runAgent(t: TestContext, args: string[]): Promise<CliResult> {
   return runInProcess(["run", "agent", ...args], {
-    ...hostEnvironment(),
+    ...startEnvironment(hostEnvironment()),
     XDG_CONFIG_HOME: temporary(t),
   });
 }
@@ -61,4 +63,21 @@ test("run agent help lists each option and no --token", async (t) => {
   assert.equal(result.code, ExitCode.Success);
   for (const option of HELP_OPTIONS) assert.ok(result.stdout.includes(option));
   assert.ok(!result.stdout.includes("--token"));
+});
+
+test("run agent refuses an absent --deny path with the option row --deny", async (t) => {
+  const result = await runAgent(t, [
+    "swe@1",
+    "--model",
+    MODEL,
+    "--session",
+    "s.jsonl",
+    "--prompt",
+    "task",
+    "--deny",
+    `${temporary(t)}/absent`,
+  ]);
+  assert.equal(result.code, ExitCode.Failure);
+  assert.ok(firstLine(result).startsWith(`${OPTION_INVALID_CODE}:`));
+  assert.match(result.stderr, /^option: --deny$/m);
 });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -321,6 +321,95 @@ test(
       !run3.getStdout().includes("end:"),
       `regression: a refused run prints the result of an earlier run:\n${run3.getStdout()}`,
     );
+  },
+);
+
+test(
+  "L2-D34: play:agent passes each --deny value to run agent, and a bash call reads no file of a denied place",
+  { timeout: TEST_TIMEOUT_MS },
+  async (t) => {
+    assert.ok(existsSync(DIST_MAIN), "dist/main.js absent; run pnpm run build");
+
+    const root = mkdtempSync(join(tmpdir(), "kanthord play-deny-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+
+    const { H, X, T, authDir } = makeFixture(root);
+    const deny = join(root, "deny");
+    const second = join(root, "second");
+    mkdirSync(deny);
+    mkdirSync(second);
+    const marker = `gate-deny-probe-${randomUUID()}`;
+    const fake = join(deny, "fake.txt");
+    writeFileSync(fake, `${marker}\n`);
+    const stub = await llmStub(
+      t,
+      [
+        {
+          kind: "tool_calls",
+          calls: [{ name: "bash", args: { command: `cat "${fake}"` } }],
+        },
+        { kind: "text", text: "denied" },
+      ],
+      root,
+    );
+    const authPath = makeAuth(authDir, stub.baseUrl);
+    const env = {
+      PATH: process.env.PATH ?? "",
+      HOME: H,
+      TMPDIR: T,
+      XDG_STATE_HOME: X,
+    };
+
+    const run = spawnScript(
+      [
+        "--",
+        "--model",
+        `${STUB_PROVIDER}/${STUB_MODEL_ID}:off`,
+        "--auth",
+        authPath,
+        "--no-refresh",
+        "--no-build",
+        "--deny",
+        deny,
+        "--deny",
+        second,
+        `Run cat ${fake} with bash. Reply with its output only.`,
+      ],
+      env,
+    );
+    const [status] = await once(run.child, "close");
+    const stdout = run.getStdout();
+    assert.equal(
+      status,
+      SUCCESS,
+      `run failed\nstderr:\n${run.getStderr()}\nstdout:\n${stdout}`,
+    );
+
+    const playDir = stdout.split("\n")[0].trim();
+    const runSh = readFileSync(join(playDir, "run.sh"), "utf8");
+    assert.ok(runSh.includes(`  --deny '${deny}' \\\n`), runSh);
+    assert.ok(runSh.includes(`  --deny '${second}' \\\n`), runSh);
+
+    const resultPath = join(playDir, "result.jsonl");
+    const lastResult = JSON.parse(
+      readFileSync(resultPath, "utf8").trim().split("\n").pop(),
+    );
+    assert.equal(lastResult.end, "completed");
+    assert.ok(lastResult.tool_calls >= 1);
+
+    const sessionsDir = join(playDir, "sessions");
+    const sessionFiles = readdirSync(sessionsDir);
+    assert.equal(sessionFiles.length, 1);
+    const toolResults = readFileSync(join(sessionsDir, sessionFiles[0]), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.message?.role === "toolResult");
+    assert.equal(toolResults.length, 1);
+    assert.equal(toolResults[0].message.isError, true);
+    for (const path of [join(sessionsDir, sessionFiles[0]), resultPath])
+      assert.ok(!readFileSync(path, "utf8").includes(marker), path);
+    assert.ok(!stdout.includes(marker));
   },
 );
 

@@ -41,6 +41,7 @@ test("swe@1 has the exact tool set, confinement and preconditions", () => {
     StartPrecondition.WorkspaceDirectory,
     StartPrecondition.GitWorktree,
     StartPrecondition.GitClean,
+    StartPrecondition.ToolSandbox,
   ]);
 });
 
@@ -61,6 +62,7 @@ test("re@1 has the exact tool set, confinement and preconditions", () => {
   assert.equal(profile.confined, true);
   assert.deepEqual(profile.preconditions, [
     StartPrecondition.WorkspaceDirectory,
+    StartPrecondition.ToolSandbox,
   ]);
 });
 
@@ -84,15 +86,17 @@ test("env@1 has the exact tool set, confinement and preconditions", () => {
   assert.equal(profile.confined, true);
   assert.deepEqual(profile.preconditions, [
     StartPrecondition.WorkspaceDirectory,
+    StartPrecondition.ToolSandbox,
   ]);
 });
 
-test("each declared tool except bash has a TOOL_CATALOG entry", () => {
+test("each declared tool has a TOOL_CATALOG entry, bash has an empty location list, and tool_sandbox is the last precondition", () => {
+  assert.deepEqual(TOOL_CATALOG[BuiltinTool.Bash], { locations: [] });
   for (const name of PROFILE_NAMES) {
     const profile = getProfile(name);
     assert.ok(profile);
+    assert.equal(profile.preconditions.at(-1), StartPrecondition.ToolSandbox);
     for (const tool of profile.tools.builtin) {
-      if (tool === BuiltinTool.Bash) continue;
       assert.ok(
         Object.hasOwn(TOOL_CATALOG, tool),
         `missing TOOL_CATALOG entry for ${tool}`,

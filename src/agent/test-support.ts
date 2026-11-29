@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomInt } from "node:crypto";
 import type { TestContext } from "node:test";
 import {
   type Api,
@@ -214,4 +216,30 @@ export async function survivingProcesses(
     await new Promise((resolve) => setTimeout(resolve, GONE_POLL_MS));
   }
   return pids.filter(alive);
+}
+
+const SLEEP_FRACTION_MAX = 1_000_000;
+const SLEEP_FRACTION_DIGITS = 6;
+const NO_COMMAND = 0;
+
+export function uniqueSleepCommand(seconds: number): string {
+  const fraction = String(randomInt(SLEEP_FRACTION_MAX)).padStart(
+    SLEEP_FRACTION_DIGITS,
+    "0",
+  );
+  return `sleep ${seconds}.${fraction}`;
+}
+
+function liveCommands(command: string): string[] {
+  return execFileSync("ps", ["-e", "-o", "args="], { encoding: "utf8" })
+    .split("\n")
+    .filter((line) => line.trim() === command);
+}
+
+export async function survivingCommands(command: string): Promise<string[]> {
+  for (let poll = 0; poll < GONE_POLLS; poll += 1) {
+    if (liveCommands(command).length === NO_COMMAND) return [];
+    await new Promise((resolve) => setTimeout(resolve, GONE_POLL_MS));
+  }
+  return liveCommands(command);
 }

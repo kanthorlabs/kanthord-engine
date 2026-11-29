@@ -15,6 +15,7 @@ const RUNTIME_MODULES = [
   "src/agent/environment.ts",
   "src/agent/hooks/assistant-redaction.ts",
   "src/agent/hooks/checkout-confinement.ts",
+  "src/agent/hooks/denied-places.ts",
   "src/agent/hooks/home-relative-cwd.ts",
   "src/agent/hooks/input-redaction.ts",
   "src/agent/hooks/marker-restore.ts",
@@ -22,6 +23,7 @@ const RUNTIME_MODULES = [
   "src/agent/hooks/pinned-layers.ts",
   "src/agent/hooks/tool-allowlist.ts",
   "src/agent/pi-tools.ts",
+  "src/agent/path-resolution.ts",
   "src/agent/pi.ts",
   "src/agent/pinned-layers.ts",
   "src/agent/prompt-assets.ts",
@@ -31,6 +33,7 @@ const RUNTIME_MODULES = [
   "src/agent/run-outcome.ts",
   "src/agent/sensitive-text.ts",
   "src/agent/start-preconditions.ts",
+  "src/agent/tool-sandbox.ts",
   "src/agent/tool-table.ts",
 ];
 const SERVICE_CONTRACTS = ["src/scheduler/contract.ts"];
