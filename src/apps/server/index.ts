@@ -222,14 +222,13 @@ const STATE_CREDENTIAL_PLACES: readonly string[] = [
   "kanthord.log",
 ];
 
-function serverCredentialPlaces(env: NodeJS.ProcessEnv): string[] {
-  const paths = directories(env);
-  const configFile = env["KANTHORD_CONFIG"];
+function serverCredentialPlaces(configFile: string | undefined): string[] {
+  const paths = directories(process.env);
   return [
     paths.config,
     paths.data,
     ...STATE_CREDENTIAL_PLACES.map((name) => join(paths.state, name)),
-    ...(configFile ? [resolve(configFile)] : []),
+    ...(configFile === undefined ? [] : [resolve(configFile)]),
   ];
 }
 
@@ -1258,7 +1257,7 @@ export function composeServices(options: ComposeServicesOptions) {
     logger: options.logger,
     stateDirectory: options.stateDirectory,
     hostHome: homedir(),
-    credentialPlaces: serverCredentialPlaces(process.env),
+    credentialPlaces: serverCredentialPlaces(options.configPath),
     identity: projectIdentity,
     agentView: (tx, name) =>
       agent.agentView(tx, name, null, {
