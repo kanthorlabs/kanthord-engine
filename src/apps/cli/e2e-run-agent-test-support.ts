@@ -101,6 +101,7 @@ async function buildWorkspace(root: string): Promise<string> {
   const W = join(root, "w");
   mkdirSync(W);
   await simpleGit(W).raw(["init", "-b", "main"]);
+  await simpleGit(W).raw(["config", "maintenance.auto", "false"]);
   writeFileSync(join(W, "README.md"), "workspace");
   await commitAll(W, "init");
   return W;
