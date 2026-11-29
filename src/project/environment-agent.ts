@@ -1,11 +1,9 @@
-import { addAbortListener } from "node:events";
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, CredentialStore, Model } from "@earendil-works/pi-ai";
 import type { Logger } from "pino";
 import type {
-  AgentSession,
   ModelRuntime,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
@@ -18,14 +16,18 @@ import { FacilityError } from "../kernel/errors.ts";
 import { createIdentity } from "../kernel/identity.ts";
 import { piProviderId } from "../kernel/pi-provider.ts";
 import type { Store, Transaction } from "../kernel/store.ts";
-import { getProfile } from "../agent/catalog.ts";
-import { openSession, withDeadline } from "../agent/agent-session.ts";
-import { checkoutConfinement } from "../agent/hooks/checkout-confinement.ts";
+import { withDeadline } from "../agent/agent-session.ts";
+import {
+  AgentOpenKind,
+  type AgentRedactionSummary,
+  type AgentRun,
+  openAgent,
+  RunEnd,
+  SessionKind,
+} from "../agent/agent-contract.ts";
 import {
   REDACTION_LOG_MESSAGE,
   redactionObserved,
-  redactionSummary,
-  type SessionRedaction,
 } from "../agent/redaction.ts";
 import { loadPi } from "../agent/pi.ts";
 import type {
@@ -77,6 +79,7 @@ export interface EnvironmentAgentDependencies {
   logger: Logger;
   stateDirectory: string;
   hostHome: string;
+  credentialPlaces: readonly string[];
   identity: ServiceIdentity;
   agentView(tx: Transaction, agentName: string): AgentView | null;
   serverAgentCredentials(input: ServerAgentCredentialsInput): CredentialStore;
@@ -124,15 +127,13 @@ const SESSION_PREFIX = "env_session";
 const RUN_DIRECTORY_PREFIX = "run-";
 const CHECKOUT_DIRECTORY = "checkout";
 const PRIVATE_DIRECTORY_MODE = 0o700;
-const END_TURN = { action: "end" } as const;
 
 type UsableView = AgentView & {
   effective: NonNullable<AgentView["effective"]>;
 };
 
-interface OpenedSession {
-  session: AgentSession;
-  redaction: SessionRedaction;
+interface RunReference {
+  run: AgentRun | null;
 }
 
 function usable(view: AgentView | null): view is UsableView {
@@ -162,7 +163,7 @@ export class EnvironmentAgent {
     const checkout = join(directory, CHECKOUT_DIRECTORY);
     mkdirSync(checkout, { recursive: true, mode: PRIVATE_DIRECTORY_MODE });
     const lifetime = new CancellationContext(input.context);
-    let opened: OpenedSession | null = null;
+    let run: AgentRun | null = null;
     try {
       await this.dependencies.exportRepository(
         input.binding_id,
@@ -170,23 +171,30 @@ export class EnvironmentAgent {
         checkout,
         input.context,
       );
-      opened = await this.open(input, view, sessionId, checkout, lifetime);
-      await this.drive(opened.session, input);
+      run = await this.open(input, view, sessionId, checkout, lifetime);
+      await this.drive(run, input);
     } catch (error) {
       if (!input.context.signal.aborted) throw error;
     } finally {
-      if (opened) this.logRedaction(sessionId, opened.redaction);
-      opened?.session.dispose();
-      lifetime.cancel();
-      rmSync(directory, { recursive: true, force: true });
+      try {
+        if (run) {
+          this.logRedaction(sessionId, run.redactionSummary());
+          await run.close();
+        }
+      } finally {
+        lifetime.cancel();
+        rmSync(directory, { recursive: true, force: true });
+      }
     }
     return input.context.signal.aborted
       ? EnvironmentSessionEnd.Aborted
       : EnvironmentSessionEnd.Ended;
   }
 
-  private logRedaction(sessionId: string, redaction: SessionRedaction): void {
-    const summary = redactionSummary(redaction.counts());
+  private logRedaction(
+    sessionId: string,
+    summary: AgentRedactionSummary,
+  ): void {
     if (redactionObserved(summary))
       this.dependencies.logger.info(
         { session_id: sessionId, ...summary },
@@ -206,10 +214,8 @@ export class EnvironmentAgent {
     sessionId: string,
     checkout: string,
     lifetime: CancellationContext,
-  ): Promise<OpenedSession> {
+  ): Promise<AgentRun> {
     const { effective } = view;
-    const profile = getProfile(ENV_AGENT_NAME);
-    assert.ok(profile);
     const credentials = this.dependencies.serverAgentCredentials({
       session_id: sessionId,
       platform: effective.provider,
@@ -248,6 +254,47 @@ export class EnvironmentAgent {
       }),
       input.context,
     );
+    const envPrompt = await this.systemPrompt(input);
+    const holder: RunReference = { run: null };
+    const consumerTools = input.tools({
+      session_id: sessionId,
+      checkout,
+      end: () => {
+        assert.ok(holder.run);
+        holder.run.endAfterTurn();
+      },
+    });
+    const opened = await openAgent({
+      profile: ENV_AGENT_NAME,
+      model: {
+        runtime,
+        model,
+        thinkingLevel: effective.reasoning_effort as ReasoningLevel,
+      },
+      systemPrompt: envPrompt,
+      workspace: { cwd: checkout, roots: [checkout] },
+      budget: { deadline: null, usd: null },
+      session: { kind: SessionKind.Memory },
+      knownSecrets: credentialSecrets(
+        credentials,
+        piProviderId(effective.provider),
+      ),
+      childEnvironment: {},
+      hostHome: this.dependencies.hostHome,
+      consumerTools,
+      toolSandbox: {
+        credentialPlaces: this.dependencies.credentialPlaces,
+        addedPlaces: [],
+      },
+      signal: input.context.signal,
+    });
+    if (opened.kind === AgentOpenKind.Refused)
+      throw new Error(opened.refusal.reason);
+    holder.run = opened.run;
+    return opened.run;
+  }
+
+  private async systemPrompt(input: EnvironmentSessionInput): Promise<string> {
     const parts = await this.dependencies.composePrompt(
       ENV_AGENT_NAME,
       input.context,
@@ -277,51 +324,18 @@ export class EnvironmentAgent {
     ];
     const envPrompt = finalPrompt(envPromptParts);
     assert.ok(envPrompt !== null);
-    let ended = false;
-    const customTools = input.tools({
-      session_id: sessionId,
-      checkout,
-      end: () => {
-        ended = true;
-      },
-    });
-    const opened = await openSession({
-      cwd: checkout,
-      modelRuntime: runtime,
-      model,
-      thinkingLevel: effective.reasoning_effort as ReasoningLevel,
-      systemPrompt: envPrompt,
-      allowlist: [...profile.tools.builtin, ...profile.tools.environment],
-      customTools,
-      hostHome: this.dependencies.hostHome,
-      hooks: [checkoutConfinement({ cwd: checkout, roots: [checkout] })],
-      context: input.context,
-      knownSecrets: credentialSecrets(
-        credentials,
-        piProviderId(effective.provider),
-      ),
-    });
-    const { session } = opened;
-    const finishTurn = session.agent.finishTurn;
-    session.agent.finishTurn = async (turn, signal) =>
-      ended ? END_TURN : ((await finishTurn?.(turn, signal)) ?? undefined);
-    return opened;
+    return envPrompt;
   }
 
   private async drive(
-    session: AgentSession,
+    run: AgentRun,
     input: EnvironmentSessionInput,
   ): Promise<void> {
-    using _abort = addAbortListener(input.context.signal, () => {
-      void session.abort();
-    });
-    await session.prompt(firstMessage(input), {
-      expandPromptTemplates: false,
-    });
-    await session.waitForIdle();
-    const failure = session.state.errorMessage;
-    if (failure !== undefined && !input.context.signal.aborted)
-      throw new Error(failure);
+    const end = await run.send(firstMessage(input), { work: null });
+    if (end.end === RunEnd.Failed) {
+      assert.ok(end.failure);
+      throw new Error(end.failure.reason);
+    }
   }
 }
 

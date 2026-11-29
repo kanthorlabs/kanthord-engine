@@ -42,14 +42,7 @@ import {
   StepKind,
   stepNode,
 } from "./chain.ts";
-import {
-  type ChainIo,
-  executionBoundary,
-  PhaseEndKind,
-  PhaseSeedMissing,
-  runChain,
-  runPhase,
-} from "./chain-runner.ts";
+import { type ChainIo, executionBoundary, runChain } from "./chain-runner.ts";
 import { ExecutionRun } from "./execution-run.ts";
 import {
   EndReason,
@@ -81,7 +74,6 @@ const EXITED: ExecutionEnd = {
 const FRAMES = 2;
 const STOP_CODE = "test.stop";
 const CHECKPOINT_FAILED = "checkpoint failed";
-const CAPTURE_FAILED = "tasks capture failed";
 const DISPOSALS = 2;
 const UNWRITTEN_KEY: Key = "agent";
 const RELEASE_STOP_STEP = "execution.release(stop)";
@@ -144,7 +136,6 @@ function harness(t: TestContext, stop?: CancellationContext): Harness {
         ...claim,
         resource_budget: { wall_time_ms: WALL_TIME_MS },
       }),
-      capabilities: [],
       resources,
       host: { env: {} } as unknown as ChainIo["host"],
       ports: { telemetry: run.spans } as ChainIo["ports"],
@@ -495,31 +486,6 @@ test("a stop writes one worker.step span execution.release(stop) under the on_st
   }
 });
 
-test("a capture that throws after start logs tasks capture failed, and the chain reaches its final step", async (t) => {
-  const h = harness(t);
-  h.io.capture = async () => {
-    h.trace.push("capture");
-    throw new Error("capture disk full");
-  };
-  const built = chain<CommonPorts>(ChainId.Implement, [])
-    .phase(Phase.Prepare)
-    .step(stepOf(h, "prepare"))
-    .phase(Phase.Start)
-    .step(stepOf(h, "start"))
-    .phase(Phase.Finish)
-    .step(finalStep(h, "release", RELEASED))
-    .budgetEnd({ kind: BudgetEndKind.Stop, reason: EndReason.BudgetEnd })
-    .build();
-  assert.deepEqual(await runChain(built, { seed: h.seed }, h.io), RELEASED);
-  assert.deepEqual(h.trace.slice(0, 4), [
-    "prepare",
-    "start",
-    "capture",
-    "release",
-  ]);
-  assert.ok(h.logs.includes(CAPTURE_FAILED));
-});
-
 test("a build rejects a step that reads a key with no earlier writer", (t) => {
   const h = harness(t);
   const built = chain<CommonPorts>(ChainId.Examine, [])
@@ -830,53 +796,8 @@ test("an abort with no stop leaves the result of the tasks step and the walk goe
   assert.deepEqual(h.releases, []);
 });
 
-const FRAME_READ: Key = "plan";
-const PHASE_READ: Key = "revision";
 const INNER_WRITE: Key = "setupPending";
 const UNTIL_LOOP = "release_gate";
-
-function phaseChain(h: Harness) {
-  const frame: LoopFrame<true> = {
-    reads: [FRAME_READ, INNER_WRITE],
-    init: () => true,
-    body: [stepNode(stepOf(h, "inner", { reads: [INNER_WRITE] }))],
-    next: () => null,
-  };
-  return chain<CommonPorts>(ChainId.TasksPrepare, [])
-    .phase(Phase.Prepare)
-    .step(stepOf(h, "first", { reads: [PHASE_READ] }))
-    .step(stepOf(h, "writer", { patch: { setupPending: true } }))
-    .loop("frame", frame)
-    .budgetEnd({ kind: BudgetEndKind.Stop, reason: EndReason.BudgetEnd })
-    .build();
-}
-
-test("runPhase requires each phase read and each frame read that no node of the phase writes first", async (t) => {
-  const h = harness(t);
-  const built = phaseChain(h);
-  await assert.rejects(
-    runPhase(built, { phase: Phase.Prepare, seed: { keys: {} } }, h.io),
-    (error) =>
-      error instanceof PhaseSeedMissing &&
-      [...error.keys].sort().join() === [FRAME_READ, PHASE_READ].sort().join(),
-  );
-  assert.deepEqual(h.trace, []);
-  const end = await runPhase(
-    built,
-    {
-      phase: Phase.Prepare,
-      seed: {
-        keys: {
-          revision: {} as ExecutionCtx["revision"],
-          plan: {} as ExecutionCtx["plan"],
-        },
-      },
-    },
-    h.io,
-  );
-  assert.equal(end.kind, PhaseEndKind.Completed);
-  assert.deepEqual(h.trace, ["first", "writer", "inner"]);
-});
 
 test("a tasks walk with until ends with completed on entering the named loop", async (t) => {
   const h = harness(t);
@@ -901,7 +822,7 @@ test("a tasks walk with until ends with completed on entering the named loop", a
       until: UNTIL_LOOP,
       env: {},
     },
-    { capabilities: [], ports: { telemetry: h.io.run.spans } as CommonPorts },
+    { ports: { telemetry: h.io.run.spans } as CommonPorts },
   );
   assert.equal(end.kind, FoundryEndKind.Completed);
   assert.deepEqual(h.trace, ["unit"]);
@@ -1036,7 +957,7 @@ test("a budget end of one parallel branch merges the patch of each branch that e
       until: null,
       env: {},
     },
-    { capabilities: [], ports: { telemetry: h.io.run.spans } as CommonPorts },
+    { ports: { telemetry: h.io.run.spans } as CommonPorts },
   );
   assert.equal(end.kind, FoundryEndKind.BudgetEnd);
   assert.equal(end.result.setupPending, true);
@@ -1094,7 +1015,7 @@ test("a step that a budget end cancels writes the outcome budget_end with no err
       until: null,
       env: {},
     },
-    { capabilities: [], ports: { telemetry: h.io.run.spans } as CommonPorts },
+    { ports: { telemetry: h.io.run.spans } as CommonPorts },
   );
   assert.equal(end.kind, FoundryEndKind.BudgetEnd);
   assert.deepEqual(stepSpanOutcomes(h.records), [

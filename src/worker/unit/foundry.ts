@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import type { CancellationContext } from "../../kernel/context.ts";
 import type { ExecutionBudget } from "./budget.ts";
 import {
@@ -33,7 +32,6 @@ export interface StepWatch {
 }
 
 export interface FoundryHost<P extends CommonPorts> {
-  capabilities: readonly InlineExtension[];
   ports: P;
   steps?: StepWatch;
 }

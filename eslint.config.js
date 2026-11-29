@@ -225,6 +225,7 @@ const noInlineObjectTypeFiles = [
   "src/agent/run-budget.ts",
   "src/agent/run-outcome.ts",
   "src/agent/agent-contract.ts",
+  "src/project/environment-agent.ts",
   "src/agent/start-preconditions.ts",
   "src/agent/tool-table.ts",
   "src/agent/pinned-layers.ts",
@@ -248,6 +249,19 @@ const noInlineObjectTypeFiles = [
   "src/apps/cli/run-agent.ts",
   "src/apps/cli/run-agent-exit.ts",
   "src/apps/cli/run-agent-signal.ts",
+  "src/worker/unit/chain-runner.ts",
+  "src/worker/unit/chain.ts",
+  "src/worker/unit/native-method.ts",
+  "src/apps/server/thread-driver.ts",
+  "src/apps/server/container-runtime.ts",
+  "src/worker/service.ts",
+  "src/apps/worker/execution.ts",
+  "src/worker/unit/foundry.ts",
+  "src/worker/unit/chain-evaluation.ts",
+  "src/worker/unit/chain-examine.ts",
+  "src/worker/unit/foundry-evaluation.ts",
+  "src/worker/unit/foundry-examine.ts",
+  "src/worker/unit/foundry-implement.ts",
 ];
 
 export const kanthordPlugin = {
@@ -477,7 +491,8 @@ export default tseslint.config(
             },
             {
               from: element("apps-server", {
-                fileInternalPath: "{test-support.ts,*.test.ts,*.linux-test.ts}",
+                fileInternalPath:
+                  "{test-support.ts,*-test-support.ts,*.test.ts,*.linux-test.ts}",
               }),
               allow: [
                 { to: applicationEntry("apps-worker") },
@@ -494,7 +509,7 @@ export default tseslint.config(
                 },
                 {
                   to: element("apps-cli", {
-                    fileInternalPath: "{worker-tasks,tasks-test-support}.ts",
+                    fileInternalPath: "e2e-llm-stub-test-support.ts",
                   }),
                 },
                 {

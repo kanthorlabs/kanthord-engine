@@ -23,7 +23,7 @@ import { Phase } from "./telemetry.ts";
 function examineTasks(): ChainTasks<ExaminePorts> {
   const nodes = examineTasksNodes();
   return {
-    name: "foundryExamine",
+    name: "runExamineTasks",
     ports: EXAMINE_PORTS,
     nodes,
     async run(ctx, control, host) {

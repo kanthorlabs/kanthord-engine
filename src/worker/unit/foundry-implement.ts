@@ -311,10 +311,3 @@ export function runImplementTasks(
     host,
   );
 }
-
-export function foundryImplement(
-  input: ImplementInput,
-  host: FoundryHost<ImplementPorts>,
-): Promise<FoundryEnd<ImplementResult>> {
-  return runImplementTasks(implementTasksNodes(null), input, host);
-}

@@ -86,6 +86,7 @@ jobs:
         with:
           path: .pi-tools
           key: pi-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('static/pi-tools.json') }}
+      - run: pnpm run build
       - run: pnpm run pi-tools:fetch
       - name: Install sshd
         run: |

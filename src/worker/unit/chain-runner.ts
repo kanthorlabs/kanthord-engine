@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import { type CancellationContext, reasonOf } from "../../kernel/context.ts";
 import { BudgetLimit } from "../../scheduler/contract.ts";
 import { SpanStatus } from "../../tracking/contract.ts";
@@ -8,7 +7,6 @@ import {
   BudgetEndKind,
   type Chain,
   type ChainNode,
-  type ChainPhase,
   type ChainSeed,
   type ChainStep,
   type ChainStepResult,
@@ -18,9 +16,7 @@ import {
   FoundryEndKind,
   type FrameEnd,
   FrameOutcome,
-  type Key,
   NodeKind,
-  phaseReads,
   type PhaseSpanEnd,
   StepKind,
 } from "./chain.ts";
@@ -44,7 +40,6 @@ import {
   ExecutionStop,
 } from "./execution-stop.ts";
 import type { StepWatch } from "./foundry.ts";
-import type { TasksCapture } from "./tasks-capture.ts";
 import type { CommonPorts } from "./foundry-ports.ts";
 import { phaseSpan } from "./method-telemetry.ts";
 import { EndPhase, Phase, type SpanEnd } from "./telemetry.ts";
@@ -52,7 +47,6 @@ import { EndPhase, Phase, type SpanEnd } from "./telemetry.ts";
 const CHECKPOINT_FAILED = "checkpoint failed";
 const RELEASE_STOP_STEP = { id: "execution.release(stop)" } as const;
 const stopPhases = new WeakMap<ExecutionRun, string>();
-const CAPTURE_FAILED = "tasks capture failed";
 const FIRST_PHASE = 0;
 const UNKNOWN_PHASE = -1;
 const BEFORE_LAST = -1;
@@ -60,12 +54,10 @@ const BEFORE_LAST = -1;
 export interface ChainIo<P extends CommonPorts = CommonPorts> {
   run: ExecutionRun;
   budget: ExecutionBudget;
-  capabilities: readonly InlineExtension[];
   resources: AsyncDisposableStack;
   host: StepHost;
   ports: P;
   steps?: StepWatch;
-  capture?: TasksCapture;
 }
 
 interface WalkMarks {
@@ -295,7 +287,7 @@ function tasksEnd<P extends CommonPorts>(
   built: Chain<P>,
   walk: Walk<P>,
 ): Promise<FoundryEnd<unknown>> {
-  const { run, budget, host, ports, capabilities } = walk.io;
+  const { run, budget, host, ports } = walk.io;
   assert.ok(built.tasks, "A tasks phase holds a tasks call.");
   return built.tasks.run(
     walk.ctx,
@@ -305,7 +297,7 @@ function tasksEnd<P extends CommonPorts>(
       until: null,
       env: childEnvironmentOf(host.env),
     },
-    { capabilities, ports },
+    { ports },
   );
 }
 
@@ -367,16 +359,6 @@ async function budgetEnd(
   );
 }
 
-async function captureStart(walk: Walk, capture: TasksCapture): Promise<void> {
-  const { run } = walk.io;
-  try {
-    await capture(walk.ctx);
-  } catch (error) {
-    const reason = await run.reasonOf(error);
-    run.log(CAPTURE_FAILED, reason === null ? {} : { reason });
-  }
-}
-
 async function walkPhases<P extends CommonPorts>(
   built: Chain<P>,
   walk: Walk<P>,
@@ -394,8 +376,6 @@ async function walkPhases<P extends CommonPorts>(
       return budgetEnd(built, walk, progress.prepared);
     if (kind === StepKind.Closed) return closedEnd(walk.ctx, kind);
     if (phase === Phase.Prepare) progress.prepared = true;
-    if (phase === Phase.Start && walk.io.capture !== undefined)
-      await captureStart(walk, walk.io.capture);
   }
   return assert.fail("A chain ends with a final step.");
 }
@@ -475,75 +455,6 @@ export async function runChain<P extends CommonPorts>(
     throw await stopOf(built, walk, { error, prepared: progress.prepared });
   } finally {
     await disposeResources(io.resources);
-  }
-}
-
-export const PhaseEndKind = {
-  Completed: "completed",
-  BudgetEnd: "budget_end",
-  Stop: "stop",
-} as const;
-
-export type PhaseEnd =
-  | { kind: typeof PhaseEndKind.Completed; ctx: ExecutionCtx }
-  | { kind: typeof PhaseEndKind.BudgetEnd; ctx: ExecutionCtx }
-  | {
-      kind: typeof PhaseEndKind.Stop;
-      stop: ExecutionStop;
-      step: string | null;
-      ctx: ExecutionCtx;
-    };
-
-export interface PhaseSeed {
-  keys: Partial<ExecutionCtx>;
-}
-
-interface PhaseInput {
-  phase: Phase;
-  seed: PhaseSeed;
-}
-
-export class PhaseSeedMissing extends Error {
-  readonly keys: readonly Key[];
-  constructor(keys: readonly Key[]) {
-    super(`The phase seed lacks the keys ${keys.join(", ")}.`);
-    this.keys = keys;
-  }
-}
-
-function chainPhaseOf(built: Chain, phase: Phase): ChainPhase {
-  const found = built.phases.find((entry) => entry.phase === phase);
-  assert.ok(found, "A phase run names a phase of the chain.");
-  return found;
-}
-
-export async function runPhase<P extends CommonPorts>(
-  built: Chain<P>,
-  input: PhaseInput,
-  io: ChainIo<NoInfer<P>>,
-): Promise<PhaseEnd> {
-  const { nodes, end } = chainPhaseOf(built, input.phase);
-  const missing = phaseReads(nodes).filter((key) => !(key in input.seed.keys));
-  if (missing.length > NO_NODES) throw new PhaseSeedMissing(missing);
-  const walk = walkOf(seededContext(input.seed.keys), io);
-  try {
-    const kind = await spannedNodes(
-      walk,
-      { phase: input.phase, end: end ?? null },
-      nodes,
-    );
-    return kind === StepKind.BudgetEnd
-      ? { kind: PhaseEndKind.BudgetEnd, ctx: walk.ctx }
-      : { kind: PhaseEndKind.Completed, ctx: walk.ctx };
-  } catch (error) {
-    const stop = await io.run.stopOf(error);
-    if ("agent" in walk.ctx) await walk.ctx.agent.abort();
-    return {
-      kind: PhaseEndKind.Stop,
-      stop,
-      step: walk.marks.stopped,
-      ctx: walk.ctx,
-    };
   }
 }
 

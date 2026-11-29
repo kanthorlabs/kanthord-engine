@@ -590,18 +590,6 @@ export async function resolveGitPaths(call: GitCall): Promise<GitPaths> {
   ) as Record<GitOperation, string>;
 }
 
-export async function operationsInProgress(
-  env: NodeJS.ProcessEnv,
-  directory: string,
-  context: Context,
-  deadlineMs: number,
-): Promise<string[]> {
-  const paths = await resolveGitPaths({ env, directory, context, deadlineMs });
-  return GIT_OPERATIONS.filter(({ state }) => existsSync(paths[state])).map(
-    ({ state }) => state,
-  );
-}
-
 export async function livePaths(
   call: GitCall,
   paths: GitPaths,

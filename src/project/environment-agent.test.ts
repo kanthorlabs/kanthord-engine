@@ -81,6 +81,8 @@ const OUTSIDE_TEXT = "text-outside-the-checkout";
 const LINKED_TEXT = "text-behind-the-link";
 const WRITE_TOOL = "environment_write";
 const FINISH_TOOL = "probe";
+const UNDECLARED_TOOL = "undeclared_tool";
+const TOOL_UNDECLARED = "agent.tool_undeclared";
 const BINDING_NAME = "app";
 const BINDING_ID = "binding_01";
 const ENV_BINDING_TEXT = "Use the pinned toolchain image.";
@@ -160,6 +162,10 @@ function writeTool(): ToolDefinition {
   } as unknown as ToolDefinition;
 }
 
+function undeclaredTool(): ToolDefinition {
+  return { ...writeTool(), name: UNDECLARED_TOOL, label: UNDECLARED_TOOL };
+}
+
 function finishTool(handle: EnvironmentSessionHandle): ToolDefinition {
   return {
     name: FINISH_TOOL,
@@ -214,6 +220,7 @@ function fixture(
     logger: redactingLogger(logLines),
     stateDirectory,
     hostHome: temporary(t),
+    credentialPlaces: [],
     identity,
     agentView: (_tx, name) => {
       assert.equal(name, ENV_AGENT_NAME);
@@ -590,6 +597,20 @@ test(
     };
     await assert.rejects(f.agent.run(f.input()), FacilityError);
     assert.equal(f.record.factoryCalls, NO_CALLS);
+    assert.deepEqual(f.runDirectories(), []);
+  },
+);
+
+test(
+  "L1 U13: a consumer tool that env@1 does not declare makes the open throw agent.tool_undeclared with no model call",
+  { timeout: TEST_TIMEOUT_MS },
+  async (t) => {
+    const f = fixture(t, [fauxAssistantMessage("done")]);
+    await assert.rejects(
+      f.agent.run(f.input(() => [writeTool(), undeclaredTool()])),
+      { code: TOOL_UNDECLARED },
+    );
+    assert.equal(f.provider.calls.length, NO_CALLS);
     assert.deepEqual(f.runDirectories(), []);
   },
 );

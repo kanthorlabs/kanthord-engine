@@ -29,7 +29,6 @@ import type {
 } from "./model-runtime.ts";
 import { ExecutionBudget } from "./budget.ts";
 import { ClaimWatch } from "./claim-watch.ts";
-import type { TasksCapture } from "./tasks-capture.ts";
 import type { Chain } from "./chain.ts";
 import { evaluationChain } from "./chain-evaluation.ts";
 import { examineChain } from "./chain-examine.ts";
@@ -50,14 +49,17 @@ import {
 
 export type { ExecutionEnd } from "./execution-stop.ts";
 export { executionBoundary } from "./chain-runner.ts";
+
+interface NativeExecutionCredentials {
+  items: readonly ExecutionCredential[];
+  release(): Promise<void>;
+}
+
 export interface NativeExecutionInput {
   claim: MethodClaim;
   setup: ExecutionSetup;
   clients: MethodClients;
-  credentials: {
-    items: readonly ExecutionCredential[];
-    release(): Promise<void>;
-  };
+  credentials: NativeExecutionCredentials;
   transport: RepositoryTransport;
   sshAccess: ReadonlyMap<string, SshAccess>;
   workspaces: WorkspaceRoot;
@@ -71,7 +73,6 @@ export interface NativeExecutionInput {
   revocation?: Context;
   log?: (record: Record<string, unknown>) => void;
   telemetry?: TelemetrySink;
-  capture?: TasksCapture;
 }
 
 export async function runNativeExecution(
@@ -161,7 +162,6 @@ export async function runNativeExecution(
         {
           run,
           budget,
-          capabilities,
           resources: new AsyncDisposableStack(),
           host: {
             workspaces: input.workspaces,
@@ -226,9 +226,7 @@ function hostedChainOf(
     return hostedOf(evaluationChain(), evaluationPorts(agent));
   if (intent === ExecutionIntent.Examine)
     return hostedOf(examineChain(), examinePorts(agent));
-  const hosted = hostedOf(implementChain(), implementHostPorts(input, agent));
-  return (walkInput, io) =>
-    hosted(walkInput, { ...io, capture: input.capture });
+  return hostedOf(implementChain(), implementHostPorts(input, agent));
 }
 
 export function environmentDigestsOf(
