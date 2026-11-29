@@ -30,6 +30,8 @@ const QUOTED_SBPL = 'q\\"uo\\\\te';
 const PI_SHELL = { shell: "/bin/bash", args: ["-c"] };
 const SCRIPT_MODE = 0o755;
 const FILE_MODE = 0o600;
+const ONE_MOUNT = 1;
+const NO_MOUNT = 0;
 
 interface GoldenFixture {
   root: string;
@@ -133,6 +135,37 @@ test("L3-U14: the Linux argument list is equal to the golden list", (t) => {
     `${r}/pi`,
     "--",
   ]);
+});
+
+function optionCount(args: readonly string[], option: string, path: string) {
+  return args.filter((arg, index) => arg === option && args[index + 1] === path)
+    .length;
+}
+
+test("L3-U14: a denied place inside another denied place gets no mount of its own", (t) => {
+  const r = realpathSync(temporary(t));
+  for (const name of ["data/kanthord/evaluation/agent", "held", "pi/bin"])
+    mkdirSync(join(r, name), { recursive: true });
+  writeFileSync(join(r, "held", "auth.json"), "{}", { mode: FILE_MODE });
+  const outerCredential = `${r}/data/kanthord`;
+  const innerAdded = `${outerCredential}/evaluation/agent`;
+  const outerAdded = `${r}/held`;
+  const innerCredential = `${outerAdded}/auth.json`;
+  const args = bwrapArguments({
+    credentialPlaces: [outerCredential, innerCredential],
+    addedPlaces: [innerAdded, outerAdded],
+    openPlaces: [],
+    piDirectory: join(r, "pi"),
+  });
+  for (const outer of [outerCredential, outerAdded]) {
+    assert.equal(optionCount(args, "--tmpfs", outer), ONE_MOUNT);
+    assert.equal(optionCount(args, "--remount-ro", outer), ONE_MOUNT);
+  }
+  for (const inner of [innerAdded, innerCredential]) {
+    assert.equal(optionCount(args, "--tmpfs", inner), NO_MOUNT);
+    assert.equal(optionCount(args, "--remount-ro", inner), NO_MOUNT);
+    assert.ok(!args.includes(inner));
+  }
 });
 
 test("L3-U14: each place is a real path, an absent place included", (t) => {

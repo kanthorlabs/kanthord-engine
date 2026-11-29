@@ -198,12 +198,32 @@ function bindOf(path: string): string[] {
   return ["--bind", path, path];
 }
 
+function hiddenBy(
+  place: Place,
+  index: number,
+  places: readonly Place[],
+): boolean {
+  return places.some(
+    (other, otherIndex) =>
+      inside(other.path, place.path) &&
+      (other.path !== place.path || otherIndex < index),
+  );
+}
+
 export function bwrapArguments(places: SandboxPlaces): string[] {
-  const added = uniquePlaces(places.addedPlaces).filter(
+  const addedPresent = uniquePlaces(places.addedPlaces).filter(
     (place) => place.kind !== PlaceKind.Absent,
   );
-  const credential = uniquePlaces(places.credentialPlaces).filter(
+  const credentialPresent = uniquePlaces(places.credentialPlaces).filter(
     (place) => place.kind !== PlaceKind.Absent,
+  );
+  const present = [...addedPresent, ...credentialPresent];
+  const outermost = present.filter(
+    (place, index) => !hiddenBy(place, index, present),
+  );
+  const added = addedPresent.filter((place) => outermost.includes(place));
+  const credential = credentialPresent.filter((place) =>
+    outermost.includes(place),
   );
   const open = [...new Set(places.openPlaces.map(realPlace))];
   const mounted = [...added, ...credential].map((place) => place.path);
