@@ -1,8 +1,13 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ShellConfig } from "./bash-process.ts";
+import {
+  ARGS_DESCRIPTOR,
+  sendDescriptorArgs,
+  type ShellConfig,
+  shellStdio,
+} from "./bash-process.ts";
 import type { ToolPlaces } from "./hooks/denied-places.ts";
 import { inside, realPlace } from "./path-resolution.ts";
 
@@ -71,6 +76,7 @@ const BWRAP_BASE: readonly string[] = [
   "--die-with-parent",
 ];
 const BWRAP_END = "--";
+const BWRAP_ARGS_OPTION = "--args";
 const PROBE_SHELL: ShellConfig = { shell: "/bin/sh", args: ["-c"] };
 const PROBE_COMMAND = 'cat "$1"; cat "$2"';
 const PROBE_NAME = "sh";
@@ -250,46 +256,55 @@ export function bwrapArguments(places: SandboxPlaces): string[] {
   ];
 }
 
-export function sandboxArguments(
-  program: SandboxProgram,
-  places: SandboxPlaces,
-): string[] {
-  return program.platform === SandboxPlatform.Darwin
-    ? [SEATBELT_PROFILE_OPTION, seatbeltProfile(places)]
-    : bwrapArguments(places);
-}
-
 export function sandboxedShell(
   program: SandboxProgram,
   places: SandboxPlaces,
   shell: ShellConfig,
 ): ShellConfig {
+  if (program.platform === SandboxPlatform.Linux)
+    return {
+      ...shell,
+      shell: program.path,
+      args: [
+        BWRAP_ARGS_OPTION,
+        String(ARGS_DESCRIPTOR),
+        shell.shell,
+        ...shell.args,
+      ],
+      descriptorArgs: bwrapArguments(places),
+    };
   return {
     ...shell,
     shell: program.path,
-    args: [...sandboxArguments(program, places), shell.shell, ...shell.args],
+    args: [
+      SEATBELT_PROFILE_OPTION,
+      seatbeltProfile(places),
+      shell.shell,
+      ...shell.args,
+    ],
   };
 }
 
 function commandOutput(
-  file: string,
+  shell: ShellConfig,
   args: readonly string[],
   input: SandboxProbeInput,
 ): Promise<string> {
   return new Promise((resolve) => {
-    execFile(
-      file,
-      args,
-      {
-        env: input.env,
-        timeout: input.timeoutMs,
-        encoding: "utf8",
-        maxBuffer: PROBE_OUTPUT_LIMIT,
-      },
-      (error, stdout) => {
-        resolve(error?.killed === true ? NO_OUTPUT : stdout);
-      },
-    );
+    const child = spawn(shell.shell, args, {
+      env: input.env,
+      timeout: input.timeoutMs,
+      stdio: shellStdio(shell),
+    });
+    sendDescriptorArgs(child, shell);
+    let output = "";
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      output += chunk;
+      if (output.length > PROBE_OUTPUT_LIMIT) child.kill();
+    });
+    child.on("error", () => resolve(NO_OUTPUT));
+    child.on("close", () => resolve(child.killed ? NO_OUTPUT : output));
   });
 }
 
@@ -310,7 +325,7 @@ export async function probeSandbox(input: SandboxProbeInput): Promise<boolean> {
     const shell = sandboxedShell(input.program, input.places, PROBE_SHELL);
     const [deniedFile, openFile] = files;
     const output = await commandOutput(
-      shell.shell,
+      shell,
       [...shell.args, PROBE_COMMAND, PROBE_NAME, openFile!, deniedFile!],
       input,
     );
