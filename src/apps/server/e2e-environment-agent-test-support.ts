@@ -253,8 +253,32 @@ export function kanthordProcess(
   });
 }
 
+export interface ServeSlot {
+  child: ChildProcessWithoutNullStreams | null;
+  closed: Promise<void> | null;
+}
+
+export function serveSlot(t: TestContext): ServeSlot {
+  const slot: ServeSlot = { child: null, closed: null };
+  stopAfter(t, async () => {
+    const { child, closed } = slot;
+    if (child === null || closed === null) return;
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const grace = new AbortController();
+    const kill = delay(STOP_GRACE_MS, undefined, { signal: grace.signal }).then(
+      () => child.kill("SIGKILL"),
+      () => false,
+    );
+    child.kill("SIGTERM");
+    await closed;
+    grace.abort();
+    await kill;
+  });
+  return slot;
+}
+
 export function startServe(
-  t: TestContext,
+  slot: ServeSlot,
   env: NodeJS.ProcessEnv,
 ): {
   child: ChildProcessWithoutNullStreams;
@@ -273,19 +297,8 @@ export function startServe(
   child.stderr.on("data", (chunk: string) => {
     output.stderr += chunk;
   });
-  const closed = new Promise<void>((resolve) => child.once("close", resolve));
-  stopAfter(t, async () => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    const grace = new AbortController();
-    const kill = delay(STOP_GRACE_MS, undefined, { signal: grace.signal }).then(
-      () => child.kill("SIGKILL"),
-      () => false,
-    );
-    child.kill("SIGTERM");
-    await closed;
-    grace.abort();
-    await kill;
-  });
+  slot.child = child;
+  slot.closed = new Promise<void>((resolve) => child.once("close", resolve));
   return { child, output };
 }
 
@@ -357,6 +370,7 @@ export async function startAgentServer(
     existsSync(DIST_MAIN),
     "dist/main.js is absent; run pnpm run build",
   );
+  const slot = serveSlot(t);
   const root = temporary(t);
   const files = join(root, "files");
   const client = join(root, "client");
@@ -392,7 +406,7 @@ export async function startAgentServer(
     KANTHORD_ENDPOINT: undefined,
     KANTHORD_TOKEN: undefined,
   };
-  const { child, output } = startServe(t, serverEnv);
+  const { child, output } = startServe(slot, serverEnv);
   await untilStarted(t, child, output);
   const clientEnv: NodeJS.ProcessEnv = {
     ...process.env,

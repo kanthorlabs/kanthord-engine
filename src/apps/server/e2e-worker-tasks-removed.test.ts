@@ -15,6 +15,7 @@ import {
   LOOPBACK,
   PRIVATE_MODE,
   serverConfigFile,
+  serveSlot,
   startServe,
   TEST_TIMEOUT_MS,
   untilStarted,
@@ -172,6 +173,7 @@ test(
   { timeout: TEST_TIMEOUT_MS },
   async (t) => {
     assertBuilt();
+    const slot = serveSlot(t);
     const root = temporary(t);
     for (const directory of [
       "files",
@@ -186,7 +188,7 @@ test(
     const port = await freePort();
     const configPath = join(root, "kanthord.yaml");
     serverConfigFile(configPath, port);
-    const { child, output } = startServe(t, {
+    const { child, output } = startServe(slot, {
       ...process.env,
       KANTHORD_CONFIG: configPath,
       XDG_CONFIG_HOME: join(root, "config"),
