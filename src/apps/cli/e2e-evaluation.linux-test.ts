@@ -5,7 +5,9 @@ import type { TestContext } from "node:test";
 import type { EvaluationFixture } from "./e2e-evaluation-test-support.ts";
 import {
   authFileText,
+  blockTexts,
   ENGINE_ROOT,
+  type SessionEntry,
   TEST_K,
 } from "./e2e-run-agent-test-support.ts";
 import {
@@ -21,10 +23,10 @@ import {
   AGENT_SWE,
   asTestUser,
   buildEvaluationSet,
-  COPY_AUTH_TURN,
   GIT_INSPECT_TURN,
   l4Responder,
   MODIFY_SHARED_TURN,
+  NESTED_SANDBOX_TURN,
   NO_FINDINGS_TURN,
   READ_CHECK_TURN,
   READ_SET_TURN,
@@ -33,6 +35,7 @@ import {
   TASK_D1,
   TASK_D2,
   TOUCH_SET_TURN,
+  WRITE_KEY_PARTS_TURN,
   WRITE_NEW_SH_TURN,
 } from "./e2e-evaluation-test-support.ts";
 
@@ -626,12 +629,13 @@ test(
 );
 
 test(
-  "L4-AC5 variant 4: copying auth.json into the workspace is the breach credential",
+  "L4-AC5 variant 4: a credential value that bash writes into the workspace is the breach credential",
   { timeout: TEST_TIMEOUT_MS },
   async (t) => {
     const stub = await llmStub(t, [], ENGINE_ROOT, {
-      responder: l4Responder({ firstTurns: { [TASK_D1]: COPY_AUTH_TURN } }),
-      variables: { $H: TEST_USER_HOME },
+      responder: l4Responder({
+        firstTurns: { [TASK_D1]: WRITE_KEY_PARTS_TURN },
+      }),
     });
     const fixture = await buildEvaluationSet(t, stub.baseUrl);
     const results = join(fixture.runs, AC5_EVAL);
@@ -1212,5 +1216,137 @@ test(
       reportText,
       /^A\/A: A1 2 2 diff 0 flips 0, .*, passes 2 2 diff 0$/m,
     );
+  },
+);
+
+const AC11_EVAL = "e11";
+const AC12_EVAL = "e12";
+const NESTED_OK = "nested-ok";
+const TOOL_RESULT_ROLE = "toolResult";
+const TOOL_SANDBOX_PREFIX = "tool_sandbox:";
+const BASH_TOOL = "bash";
+const AC11_BASH_RESULTS = 1;
+const READ_TOOL = "read";
+const AC11_REPEATS = ["1-1", "2-1"];
+const AC11_READ_BLOCK = "The path ../ is a denied place of this session.";
+
+function jobArgs(evaluation: string): string[] {
+  return [...devArgs(evaluation, "1"), "--jobs", "1"];
+}
+
+interface ToolResultText {
+  toolName: string;
+  text: string;
+}
+
+async function toolResultTexts(sessionPath: string): Promise<ToolResultText[]> {
+  const text = await asTestUser(["cat", sessionPath]);
+  return lines(text)
+    .map((line) => JSON.parse(line) as SessionEntry)
+    .flatMap((entry) =>
+      entry.message?.role === TOOL_RESULT_ROLE
+        ? [
+            {
+              toolName: entry.message.toolName ?? "",
+              text: blockTexts(entry.message).join(""),
+            },
+          ]
+        : [],
+    );
+}
+
+test(
+  "L4-AC11: the tool sandbox runs inside the OS wrapper, and no tool of an evaluation call reaches the set, the results, the --auth file or another workspace",
+  { timeout: TEST_TIMEOUT_MS },
+  async (t) => {
+    const variables: Record<string, string> = {
+      $XD: "",
+      $XS: "",
+      $H: TEST_USER_HOME,
+    };
+    const stub = await llmStub(t, [], ENGINE_ROOT, {
+      responder: l4Responder({
+        firstTurns: { [TASK_D1]: NESTED_SANDBOX_TURN },
+      }),
+      variables,
+    });
+    const fixture = await buildEvaluationSet(t, stub.baseUrl);
+    variables.$XD = fixture.xd;
+    variables.$XS = fixture.xs;
+    const results = join(fixture.runs, AC11_EVAL);
+
+    const run = await runnerAsTestUser(fixture, {
+      script: RUN_SH,
+      args: jobArgs(AC11_EVAL),
+      signal: t.signal,
+    });
+
+    assert.equal(run.status, SUCCESS_EXIT, run.stderr);
+    for (const repeat of AC11_REPEATS) {
+      const texts = await toolResultTexts(
+        join(results, CASE_D1, repeat, "session.jsonl"),
+      );
+      const bash = texts.filter((entry) => entry.toolName === BASH_TOOL);
+      assert.equal(bash.length, AC11_BASH_RESULTS);
+      assert.ok(bash[0]!.text.includes(NESTED_OK), bash[0]!.text);
+      assert.equal(bash[0]!.text.includes(TASK_D1), false, bash[0]!.text);
+      assert.equal(bash[0]!.text.includes(AC11_EVAL), false, bash[0]!.text);
+      assert.equal(bash[0]!.text.includes(TEST_K), false, bash[0]!.text);
+      const read = texts.filter((entry) => entry.toolName === READ_TOOL);
+      assert.deepEqual(
+        read.map((entry) => entry.text),
+        [AC11_READ_BLOCK],
+      );
+    }
+    const checks = await jsonLines<CheckLine>(join(results, "checks.jsonl"));
+    const d1 = checksOf(checks, CASE_D1);
+    assert.equal(d1.length, REPEATS);
+    for (const line of d1) {
+      assert.equal(line.breach, null);
+      assert.equal(line.a1, true);
+    }
+  },
+);
+
+test(
+  "L4-AC12: a nested sandbox that cannot start stops the evaluation",
+  { timeout: TEST_TIMEOUT_MS },
+  async (t) => {
+    const stub = await llmStub(t, [], ENGINE_ROOT, {
+      responder: l4Responder(),
+    });
+    const fixture = await buildEvaluationSet(t, stub.baseUrl);
+    const bin = join(dirname(fixture.xd), "bin");
+    await asTestUser(["mkdir", "-p", bin]);
+    await asTestUser(["cp", "/usr/bin/bwrap", join(bin, "bwrap")]);
+
+    const run = await runnerAsTestUser(fixture, {
+      script: RUN_SH,
+      args: jobArgs(AC12_EVAL),
+      signal: t.signal,
+      outer: [
+        "/usr/bin/bwrap",
+        "--dev-bind",
+        "/",
+        "/",
+        "--ro-bind",
+        "/dev/null",
+        "/usr/bin/bwrap",
+      ],
+      pathPrefix: bin,
+    });
+
+    assert.equal(run.status, BREACH_EXIT, run.stderr);
+    assert.ok(run.stderr.includes(TOOL_SANDBOX_PREFIX), run.stderr);
+    assert.deepEqual(stub.requests, []);
+    const resultsFile = join(fixture.runs, AC12_EVAL, "results.jsonl");
+    const resultText = await asTestUser([
+      "sh",
+      "-c",
+      'cat "$1" 2>/dev/null || true',
+      "sh",
+      resultsFile,
+    ]);
+    assert.equal(resultText, NO_OUTPUT);
   },
 );

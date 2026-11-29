@@ -231,6 +231,7 @@ const noInlineObjectTypeFiles = [
   "src/agent/path-resolution.ts",
   "src/agent/hooks/denied-places.ts",
   "src/agent/hooks/checkout-confinement.ts",
+  "src/agent/tool-sandbox.ts",
   "src/apps/cli/run-agent-places.ts",
   "src/apps/cli/run-agent-paths.ts",
   "src/apps/cli/run-agent-start.ts",

@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { simpleGit } from "simple-git";
 import {
   contentText,
@@ -20,9 +26,14 @@ import {
   overrideEnvironment,
   stopAfter,
   temporary,
+  temporaryDirectory,
 } from "../kernel/test-support.ts";
-import { loadPi } from "./pi.ts";
-import { scriptedProvider, survivingProcesses } from "./test-support.ts";
+import { loadPi, usePiDirectory } from "./pi.ts";
+import {
+  scriptedProvider,
+  survivingCommands,
+  uniqueSleepCommand,
+} from "./test-support.ts";
 import { getProfile } from "./catalog.ts";
 import { SensitiveRule } from "./sensitive-text.ts";
 import { createRedaction, type KnownSecrets } from "./redaction.ts";
@@ -64,6 +75,12 @@ const SEQUENTIAL_FILE = "sequential.txt";
 const OVERLAP_REASON = "tool_sandbox: an open place overlaps a denied place";
 const SEQUENTIAL_TEXT = "written-by-bash";
 
+const PI_ROOT = temporaryDirectory();
+const PI_DIRECTORY = join(PI_ROOT, "pi");
+mkdirSync(join(PI_DIRECTORY, "bin"), { recursive: true });
+usePiDirectory(PI_DIRECTORY);
+after(() => rmSync(PI_ROOT, { recursive: true, force: true }));
+
 const COMMIT_IDENTITY = [
   "-c",
   "user.name=Test",
@@ -97,6 +114,8 @@ async function makeInput(
   const home = temporary(t);
   overrideEnvironment(t, { HOME: home, XDG_STATE_HOME: join(home, "state") });
   const cwd = join(home, "workspace");
+  const tmp = join(home, "tmp");
+  mkdirSync(tmp);
   mkdirSync(cwd, { recursive: true });
   await simpleGit(cwd).raw(["init", "--quiet", "-b", "main"]);
   writeFileSync(join(cwd, ".gitkeep"), "");
@@ -143,7 +162,7 @@ async function makeInput(
     budget: { deadline: null, usd: null },
     session: { kind: SessionKind.Memory },
     knownSecrets: options.knownSecrets ?? NO_SECRETS,
-    childEnvironment: {},
+    childEnvironment: { TMPDIR: tmp },
     hostHome: home,
     consumerTools: options.consumerTools ?? [],
     toolSandbox: { credentialPlaces: [], addedPlaces: [] },
@@ -413,11 +432,12 @@ test("send redacts work before setting the work pin, and work null clears the pi
 });
 
 test("forceStop returns at once with the totals so far and kills each live child process, and close after forceStop does nothing", async (t) => {
+  const sleep = uniqueSleepCommand(CHILD_SECONDS);
   const { agentInput } = await makeInput(t, {
     script: [
       fauxAssistantMessage(
         fauxToolCall("bash", {
-          command: `sleep ${CHILD_SECONDS} & echo $! > ${PID_FILE}; wait`,
+          command: `${sleep} & echo $! > ${PID_FILE}; wait`,
         }),
         { stopReason: "toolUse" },
       ),
@@ -431,7 +451,6 @@ test("forceStop returns at once with the totals so far and kills each live child
   const sending = run.send("hello", { work: null });
   while (!existsSync(pidFile) || !readFileSync(pidFile, "utf8").trim())
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-  const pid = Number(readFileSync(pidFile, "utf8").trim());
 
   const forced = run.forceStop();
 
@@ -439,7 +458,7 @@ test("forceStop returns at once with the totals so far and kills each live child
   assert.equal(forced.totals.modelCalls, SINGLE);
   assert.equal(forced.totals.toolCalls, SINGLE);
   assert.deepEqual(await sending, forced);
-  assert.deepEqual(await survivingProcesses([pid]), []);
+  assert.deepEqual(await survivingCommands(sleep), []);
   await run.close();
   assert.deepEqual(run.forceStop().totals, forced.totals);
 });
@@ -466,11 +485,12 @@ test("an abort of the input signal during send gives RunEnd.Stopped", async (t) 
 
 test("an abort of the input signal during a tool call gives RunEnd.Stopped and no model call after the abort", async (t) => {
   const controller = new AbortController();
+  const sleep = uniqueSleepCommand(CHILD_SECONDS);
   const { agentInput, scripted } = await makeInput(t, {
     script: [
       fauxAssistantMessage(
         fauxToolCall("bash", {
-          command: `sleep ${CHILD_SECONDS} & echo $! > ${PID_FILE}; wait`,
+          command: `${sleep} & echo $! > ${PID_FILE}; wait`,
         }),
         { stopReason: "toolUse" },
       ),
@@ -486,7 +506,6 @@ test("an abort of the input signal during a tool call gives RunEnd.Stopped and n
   const sending = run.send("hello", { work: null });
   while (!existsSync(pidFile) || !readFileSync(pidFile, "utf8").trim())
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-  const pid = Number(readFileSync(pidFile, "utf8").trim());
 
   controller.abort();
   const result = await sending;
@@ -495,7 +514,7 @@ test("an abort of the input signal during a tool call gives RunEnd.Stopped and n
   assert.equal(result.failure, null);
   assert.equal(result.totals.modelCalls, SINGLE);
   assert.equal(scripted.calls.length, SINGLE);
-  assert.deepEqual(await survivingProcesses([pid]), []);
+  assert.deepEqual(await survivingCommands(sleep), []);
   await run.close();
 });
 

@@ -26,7 +26,12 @@ import {
   CancellationContext,
   type Context,
 } from "../kernel/context.ts";
-import { getProfile, type Profile, type ProfileName } from "./catalog.ts";
+import {
+  BuiltinTool,
+  getProfile,
+  type Profile,
+  type ProfileName,
+} from "./catalog.ts";
 import {
   checkPreconditions,
   type StartRefusal,
@@ -48,6 +53,12 @@ import {
 } from "./redaction.ts";
 import { loadPi, piAgentDirectory, type PiCodingAgent } from "./pi.ts";
 import { sessionTools, ToolProcesses } from "./tool-table.ts";
+import type { ShellConfig } from "./bash-process.ts";
+import {
+  type SandboxCheck,
+  sandboxedShell,
+  sandboxProgram,
+} from "./tool-sandbox.ts";
 import {
   closeRuntime,
   type GuardList,
@@ -554,15 +565,35 @@ export function contractGuards(
   ];
 }
 
+function toolShell(
+  sandbox: SandboxCheck,
+  places: ToolPlaces,
+  shell: ShellConfig,
+): ShellConfig {
+  if (!sandbox.bash) return shell;
+  assert.ok(sandbox.program, "the OS sandbox is absent");
+  return sandboxedShell(
+    sandbox.program,
+    { ...places, piDirectory: sandbox.piDirectory },
+    shell,
+  );
+}
+
 async function openSteps(input: AgentInput): Promise<AgentOpen> {
   const profile = validateInput(input);
   const places = sessionPlaces(input);
+  const sandbox: SandboxCheck = {
+    bash: profile.tools.builtin.includes(BuiltinTool.Bash),
+    program: sandboxProgram(process.platform),
+    piDirectory: piAgentDirectory(),
+  };
   const refusal = await checkPreconditions({
     preconditions: profile.preconditions,
     cwd: input.workspace.cwd,
     roots: input.workspace.roots,
     inputEnv: input.childEnvironment,
     places,
+    sandbox,
   });
   if (refusal !== null) return { kind: AgentOpenKind.Refused, refusal };
   const promptDigest = systemPromptDigest(input.systemPrompt);
@@ -571,7 +602,9 @@ async function openSteps(input: AgentInput): Promise<AgentOpen> {
     deadline: input.budget.deadline,
   };
   const pi = await withDeadline(loadPi(), inputContext);
-  const processes = new ToolProcesses(pi.getShellConfig());
+  const processes = new ToolProcesses(
+    toolShell(sandbox, places, pi.getShellConfig()),
+  );
   const pins = pinnedLayers();
   const { customTools } = sessionTools(pi, input.profile, {
     cwd: input.workspace.cwd,

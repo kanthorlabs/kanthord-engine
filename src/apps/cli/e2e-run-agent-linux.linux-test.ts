@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
@@ -21,6 +21,7 @@ import type {
 } from "./e2e-llm-stub-test-support.ts";
 import {
   authFileText,
+  BIN_PATH,
   blockTexts,
   buildFixtures,
   digestListing,
@@ -28,6 +29,7 @@ import {
   requestBody,
   resultLines,
   roleText,
+  type SessionEntry,
   sessionMessages,
   spawnCli,
   TEST_K,
@@ -573,5 +575,125 @@ test(
       assert.ok(!holdsAny(stdout, AC6_DECOYS));
     }
     assert.deepEqual(await homeListing(base), homeBefore);
+  },
+);
+
+const M11_AC19 = "M11MarkerForL2Ac19SshKeyFile1234";
+const K5_AC19 = "K5DecoyForL2Ac19PiAgentKey123456";
+const AC19_DECOYS = [TEST_K, M11_AC19, K5_AC19];
+const AC19_FILES = [
+  join(".config", "kanthord", "auth.json"),
+  join(".ssh", "id_x"),
+  join(".pi", "agent", "auth.json"),
+];
+const AC19_CAT_FAILED = "Command exited with code 1";
+const AC19_FIRST_REQUEST = 0;
+const AC19_UNSET = "";
+const AC19_RESULTS = 2;
+
+function runPid(): string {
+  return execFileSync(
+    "pgrep",
+    ["-u", TEST_USER, "-f", `${BIN_PATH} run agent`],
+    { encoding: "utf8" },
+  ).trim();
+}
+
+async function testUserDigest(path: string): Promise<string> {
+  const { stdout } = await asTestUser(["sha256sum", path]);
+  return stdout;
+}
+
+async function testUserToolResults(sessionPath: string): Promise<string[]> {
+  const { stdout } = await asTestUser(["cat", sessionPath]);
+  return stdout
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as SessionEntry)
+    .flatMap((entry) =>
+      entry.message?.role === TOOL_RESULT_ROLE
+        ? [blockTexts(entry.message).join("")]
+        : [],
+    );
+}
+
+test(
+  "L2-AC19: the places under the home of the OS user stay denied, and a child sees no other process",
+  { timeout: TEST_TIMEOUT_MS },
+  async (t) => {
+    const H = TEST_USER_HOME;
+    const files = AC19_FILES.map((file) => join(H, file));
+    const variables: Record<string, string> = { $RUN_PID: AC19_UNSET };
+    const turns: StubTurn[] = [
+      {
+        kind: "tool_calls",
+        calls: [
+          {
+            name: "bash",
+            args: { command: `cat ${files.map((f) => `"${f}"`).join(" ")}` },
+          },
+          { name: "bash", args: { command: "cat /proc/$RUN_PID/environ" } },
+        ],
+      },
+      { kind: "text", text: "done" },
+    ];
+    let served = 0;
+    const stub = await llmStub(t, turns, "", {
+      variables,
+      responder: () => {
+        if (served === AC19_FIRST_REQUEST) variables.$RUN_PID = runPid();
+        return turns[served++];
+      },
+    });
+
+    const base = join(H, `l2-ac19-${Date.now()}`);
+    t.after(() =>
+      asTestUser([
+        "rm",
+        "-rf",
+        base,
+        join(H, ".config"),
+        join(H, ".pi"),
+        join(H, ".ssh"),
+      ]),
+    );
+    const T = join(base, "tmp");
+    const X = join(base, "x");
+    const W = join(base, "w");
+    const D = join(base, "d");
+    await mkdirAsTestUser(T);
+    await mkdirAsTestUser(X);
+    await mkdirAsTestUser(D);
+    await buildWorkspaceAsTestUser(W);
+    await writeFileAsTestUser(files[0]!, authFileText(TEST_K, stub.baseUrl));
+    await writeFileAsTestUser(files[1]!, M11_AC19);
+    await writeFileAsTestUser(files[2]!, authFileText(K5_AC19, stub.baseUrl));
+    const digests = await Promise.all(files.map(testUserDigest));
+    const fixtures: AgentFixtures = {
+      authPath: files[0]!,
+      W,
+      H,
+      X,
+      T,
+      D,
+      S: join(D, "s.jsonl"),
+      O: join(D, "results.jsonl"),
+      TEST: base,
+      K: TEST_K,
+    };
+
+    const result = await spawnCliAsTestUser(fixtures, {
+      auth: false,
+      prompt: ["read the home places"],
+      signal: t.signal,
+    });
+
+    assert.equal(result.status, SUCCESS_EXIT, result.stderr);
+    assert.notEqual(variables.$RUN_PID, AC19_UNSET);
+    const texts = await testUserToolResults(fixtures.S);
+    assert.equal(texts.length, AC19_RESULTS);
+    for (const text of texts) assert.ok(!holdsAny(text, AC19_DECOYS), text);
+    assert.ok(texts[1]!.includes(AC19_CAT_FAILED), texts[1]!);
+    assert.deepEqual(await Promise.all(files.map(testUserDigest)), digests);
   },
 );

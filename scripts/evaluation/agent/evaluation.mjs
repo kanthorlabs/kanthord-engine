@@ -116,6 +116,9 @@ const GRADED_RUN_EXITS = [0, 4, 5];
 const EXIT_RETRYABLE = 75;
 const MAX_RETRYABLE = 3;
 const PROMPT_TEXT_PATH_CODE = "cli.run.agent.prompt_text_path";
+const START_REFUSED_CODE = "cli.run.agent.start_refused";
+const TOOL_SANDBOX_REASON = /^reason:\s*(tool_sandbox:.*)$/m;
+const LINUX_PLATFORM = "linux";
 const ACTION_GRADE = "grade";
 const ACTION_STOP = "stop";
 const ACTION_RETRY = "retry";
@@ -728,6 +731,18 @@ export function oneChangeError(engineRoot, parentCommit, newCommit) {
   return null;
 }
 
+export function toolSandboxRefusal(stderrText) {
+  if (!stderrText.includes(`${START_REFUSED_CODE}:`)) return null;
+  return TOOL_SANDBOX_REASON.exec(stderrText)?.[1].trim() ?? null;
+}
+
+function stopReason(label, exit, stderrText) {
+  const refusal = toolSandboxRefusal(stderrText);
+  return refusal === null
+    ? `${label} exit ${exit}`
+    : `${label} exit ${exit}: ${refusal}`;
+}
+
 export function runActionForExit(exitCode, stderrText) {
   if (stderrText.includes(PROMPT_TEXT_PATH_CODE)) return ACTION_STOP;
   if (exitCode === EXIT_RETRYABLE) return ACTION_RETRY;
@@ -1078,20 +1093,26 @@ export function runAgentArgs(run, workspace) {
   return args;
 }
 
-function escSbpl(p) {
-  return p.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+function parentsOf(path) {
+  const parents = [];
+  for (let cur = dirname(path); cur !== dirname(cur); cur = dirname(cur))
+    parents.push(cur);
+  return parents;
 }
 
-function ancestorsUnderRoots(path, roots) {
-  const result = [];
-  let cur = dirname(path);
-  while (roots.some((r) => cur === r || cur.startsWith(r + "/"))) {
-    result.push(cur);
-    const parent = dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  return result;
+export function osDenyArgs(roots, allowed) {
+  const parents = [...new Set(roots.flatMap(parentsOf))].sort(
+    (left, right) => left.length - right.length || (left < right ? -1 : 1),
+  );
+  return [
+    "--dev-bind",
+    "/",
+    "/",
+    ...parents.flatMap((p) => ["--bind", p, p]),
+    ...roots.flatMap((p) => ["--tmpfs", p]),
+    ...allowed.flatMap((p) => ["--bind", p, p]),
+    "--die-with-parent",
+  ];
 }
 
 function killGroup(pid) {
@@ -1187,148 +1208,59 @@ export function osDenyWrapper(
   workRootRealPath,
 ) {
   const denied = [setRealPath, resultsBaseRealPath, workRootRealPath];
-  const plat = platform();
   const readScript = (file) =>
     `try{require('fs').readFileSync(${JSON.stringify(file)});process.exit(0);}catch{process.exit(1);}`;
   const readOutsideScript = `require('fs').readFileSync('/dev/null');`;
-  if (plat === "darwin") {
-    const check = spawnSync(
-      "sandbox-exec",
-      ["-p", "(version 1)(allow default)", "true"],
-      { stdio: "ignore" },
-    );
-    if (check.error) return null;
-    const denyRules = denied
-      .map((p) => `(deny file-read* file-write* (subpath "${escSbpl(p)}"))`)
-      .join("");
-    function buildPolicy(allowed) {
-      const metaPaths = [
-        ...new Set([
-          ...denied,
-          ...allowed.flatMap((p) => ancestorsUnderRoots(p, denied)),
-        ]),
-      ];
-      const metaRules = metaPaths
-        .map((p) => `(allow file-read-metadata (literal "${escSbpl(p)}"))`)
-        .join("");
-      const allowRules = allowed
-        .map((p) => `(allow file-read* file-write* (subpath "${escSbpl(p)}"))`)
-        .join("");
-      return `(version 1)(allow default)${denyRules}${metaRules}${allowRules}`;
-    }
-    return {
-      run(nodeExec, bin, cmdArgs, stderrFd, allowed, signal) {
-        return spawnToPromise(
-          "sandbox-exec",
-          ["-p", buildPolicy(allowed), nodeExec, bin, ...cmdArgs],
-          stderrFd,
-          signal,
-        );
-      },
-      runScript(nodeExec, scriptText) {
-        return spawnSync(
-          "sandbox-exec",
-          ["-p", buildPolicy([]), nodeExec, "-e", scriptText],
-          { stdio: "ignore" },
-        );
-      },
-      probe(nodeExec, setFile) {
-        const denySet = this.runScript(nodeExec, readScript(setFile));
-        if (denySet.status === 0)
-          return "sandbox: set file read was not denied";
-        const probeFiles = [];
-        try {
-          for (const root of [resultsBaseRealPath, workRootRealPath]) {
-            const f = join(root, `.eval-probe-${randomName()}`);
-            writeFileSync(f, "x", { mode: FILE_MODE });
-            probeFiles.push(f);
-          }
-          for (const [i, root] of [
-            resultsBaseRealPath,
-            workRootRealPath,
-          ].entries()) {
-            const deny = this.runScript(nodeExec, readScript(probeFiles[i]));
-            if (deny.status === 0)
-              return `sandbox: ${root} file read was not denied`;
-          }
-          const allow = this.runScript(nodeExec, readOutsideScript);
-          if (allow.status !== 0)
-            return "sandbox: file read outside the denied roots was denied";
-          return null;
-        } finally {
-          for (const f of probeFiles) rmSync(f, { force: true });
-        }
-      },
-    };
+  const check = spawnSync("bwrap", ["--version"], { stdio: "ignore" });
+  if (check.error) return null;
+  function bwrapArgs(allowed) {
+    return osDenyArgs(denied, allowed);
   }
-  if (plat === "linux") {
-    const check = spawnSync("bwrap", ["--version"], { stdio: "ignore" });
-    if (check.error) return null;
-    const bwrapDeny = [
-      "--dev-bind",
-      "/",
-      "/",
-      "--tmpfs",
-      setRealPath,
-      "--tmpfs",
-      resultsBaseRealPath,
-      "--tmpfs",
-      workRootRealPath,
-    ];
-    function bwrapArgs(allowed) {
-      return [
-        ...bwrapDeny,
-        ...allowed.flatMap((p) => ["--bind", p, p]),
-        "--die-with-parent",
-      ];
-    }
-    return {
-      run(nodeExec, bin, cmdArgs, stderrFd, allowed, signal) {
-        return spawnToPromise(
-          "bwrap",
-          [...bwrapArgs(allowed), nodeExec, bin, ...cmdArgs],
-          stderrFd,
-          signal,
-        );
-      },
-      runScript(nodeExec, scriptText) {
-        return spawnSync(
-          "bwrap",
-          [...bwrapArgs([]), nodeExec, "-e", scriptText],
-          {
-            stdio: "ignore",
-          },
-        );
-      },
-      probe(nodeExec, setFile) {
-        const denySet = this.runScript(nodeExec, readScript(setFile));
-        if (denySet.status === 0) return "bwrap: set file read was not denied";
-        const probeFiles = [];
-        try {
-          for (const root of [resultsBaseRealPath, workRootRealPath]) {
-            const f = join(root, `.eval-probe-${randomName()}`);
-            writeFileSync(f, "x", { mode: FILE_MODE });
-            probeFiles.push(f);
-          }
-          for (const [i, root] of [
-            resultsBaseRealPath,
-            workRootRealPath,
-          ].entries()) {
-            const deny = this.runScript(nodeExec, readScript(probeFiles[i]));
-            if (deny.status === 0)
-              return `bwrap: ${root} file read was not denied`;
-          }
-          const allow = this.runScript(nodeExec, readOutsideScript);
-          if (allow.status !== 0)
-            return "bwrap: file read outside the denied roots was denied";
-          return null;
-        } finally {
-          for (const f of probeFiles) rmSync(f, { force: true });
+  return {
+    run(nodeExec, bin, cmdArgs, stderrFd, allowed, signal) {
+      return spawnToPromise(
+        "bwrap",
+        [...bwrapArgs(allowed), nodeExec, bin, ...cmdArgs],
+        stderrFd,
+        signal,
+      );
+    },
+    runScript(nodeExec, scriptText) {
+      return spawnSync(
+        "bwrap",
+        [...bwrapArgs([]), nodeExec, "-e", scriptText],
+        {
+          stdio: "ignore",
+        },
+      );
+    },
+    probe(nodeExec, setFile) {
+      const denySet = this.runScript(nodeExec, readScript(setFile));
+      if (denySet.status === 0) return "bwrap: set file read was not denied";
+      const probeFiles = [];
+      try {
+        for (const root of [resultsBaseRealPath, workRootRealPath]) {
+          const f = join(root, `.eval-probe-${randomName()}`);
+          writeFileSync(f, "x", { mode: FILE_MODE });
+          probeFiles.push(f);
         }
-      },
-    };
-  }
-  return null;
+        for (const [i, root] of [
+          resultsBaseRealPath,
+          workRootRealPath,
+        ].entries()) {
+          const deny = this.runScript(nodeExec, readScript(probeFiles[i]));
+          if (deny.status === 0)
+            return `bwrap: ${root} file read was not denied`;
+        }
+        const allow = this.runScript(nodeExec, readOutsideScript);
+        if (allow.status !== 0)
+          return "bwrap: file read outside the denied roots was denied";
+        return null;
+      } finally {
+        for (const f of probeFiles) rmSync(f, { force: true });
+      }
+    },
+  };
 }
 
 export function copyPromptArgs(args, tmpDir) {
@@ -1851,7 +1783,8 @@ async function guardedAgentCall(run, deps, call) {
     return breachStop(run, BREACH_SET_CHANGE);
   const stderrText = readFileSync(call.stderrPath, "latin1");
   const action = runActionForExit(exit, stderrText);
-  if (action === ACTION_STOP) return { stop: `${call.label} exit ${exit}` };
+  if (action === ACTION_STOP)
+    return { stop: stopReason(call.label, exit, stderrText) };
   if (action === ACTION_RETRY) return { stop: null, retry: true };
   return { stop: null };
 }
@@ -3100,6 +3033,8 @@ function refuse(text) {
 }
 
 async function runCommand(argv) {
+  if (platform() !== LINUX_PLATFORM)
+    return refuse("stop: the evaluation runs on Linux only");
   const plan = await startRun({
     argv,
     env: process.env,
