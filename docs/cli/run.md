@@ -267,11 +267,11 @@ and no variable turns the sandbox off.
 
 The `tool_sandbox` check refuses the start with one of three reasons:
 
-| Reason                                                | Cause                                                                                                                                                            |
-| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tool_sandbox: the OS sandbox is absent`              | The platform is not macOS or Linux, or the sandbox program does not exist at its fixed path.                                                                     |
-| `tool_sandbox: an open place overlaps a denied place` | The workspace lies inside a denied place or holds one, or a `--deny` place lies inside the workspace.                                                            |
-| `tool_sandbox: the sandbox probe failed`              | The probe command under the sandbox did not read its file in `TMPDIR`, or it read its file in the pi directory. The probe removes both files before the refusal. |
+| Reason                                                | Cause                                                                                                                                                                                                      |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tool_sandbox: the OS sandbox is absent`              | The profile declares `bash`, and the platform is not macOS or Linux, or the sandbox program does not exist at its fixed path.                                                                              |
+| `tool_sandbox: an open place overlaps a denied place` | The workspace lies inside a denied place or holds one, or a `--deny` place lies inside the workspace.                                                                                                      |
+| `tool_sandbox: the sandbox probe failed`              | The child environment has no `TMPDIR`, or the probe command under the sandbox did not read its file in `TMPDIR`, or it read its file in the pi directory. The probe removes both files before the refusal. |
 
 - Each refusal gives `cli.run.agent.start_refused`, exit `1` and the class
   `terminal`. No provider request leaves.
