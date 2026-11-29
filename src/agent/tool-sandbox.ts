@@ -297,14 +297,20 @@ function commandOutput(
       stdio: shellStdio(shell),
     });
     sendDescriptorArgs(child, shell);
-    let output = "";
-    child.stdout?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => {
-      output += chunk;
-      if (output.length > PROBE_OUTPUT_LIMIT) child.kill();
+    const chunks: Buffer[] = [];
+    let size = 0;
+    child.stderr?.resume();
+    child.stdout?.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+      size += chunk.length;
+      if (size > PROBE_OUTPUT_LIMIT) child.kill();
     });
     child.on("error", () => resolve(NO_OUTPUT));
-    child.on("close", () => resolve(child.killed ? NO_OUTPUT : output));
+    child.on("close", () =>
+      resolve(
+        child.killed ? NO_OUTPUT : Buffer.concat(chunks).toString("utf8"),
+      ),
+    );
   });
 }
 

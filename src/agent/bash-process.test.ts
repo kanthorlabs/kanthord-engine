@@ -65,3 +65,18 @@ test("a shell with descriptor arguments receives them on descriptor 3 and not in
   assert.equal(result.exitCode, SUCCESS);
   assert.equal(text, DESCRIPTOR_OUTPUT);
 });
+
+test("a missing shell with descriptor arguments rejects the call", async () => {
+  const shell = {
+    shell: "/nonexistent/shell",
+    args: ["-c"],
+    descriptorArgs: ["first arg"],
+  };
+  await assert.rejects(
+    processBashOperations(shell, () => {}, { killGroupAtEnd: true }).exec(
+      "true",
+      process.cwd(),
+      { onData: () => {} },
+    ),
+  );
+});

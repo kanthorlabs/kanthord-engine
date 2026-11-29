@@ -348,6 +348,33 @@ test("L3-U15 step 3: the probe passes under the OS sandbox of the host, and crea
   assert.deepEqual(listing(fixture.root), before);
 });
 
+function sandboxedOutput(
+  places: SandboxPlaces,
+  program: SandboxProgram,
+  command: string,
+): Promise<string> {
+  const shell = sandboxedShell(program, places, PI_SHELL);
+  return new Promise<string>((resolve) => {
+    let text = "";
+    processBashOperations(shell, () => {}, { killGroupAtEnd: true })
+      .exec(command, tmpdir(), {
+        onData: (data: Buffer) => {
+          text += data.toString("utf8");
+        },
+      })
+      .then(
+        () => resolve(text),
+        () => resolve(text),
+      );
+  });
+}
+
+function assertNoDeniedPlace(output: string, places: SandboxPlaces): void {
+  assert.match(output, /done/);
+  for (const place of [...places.addedPlaces, ...places.credentialPlaces])
+    assert.equal(output.includes(place), false, place);
+}
+
 test(
   "L3-U14: a sandboxed child reads no denied place in the command line of PID 1",
   { skip: process.platform !== SandboxPlatform.Linux },
@@ -355,22 +382,28 @@ test(
     const program = sandboxProgram(process.platform);
     assert.ok(program, "the host has no OS sandbox");
     const { places } = goldenFixture(t);
-    const shell = sandboxedShell(program, places, PI_SHELL);
-    const output = await new Promise<string>((resolve) => {
-      let text = "";
-      processBashOperations(shell, () => {}, { killGroupAtEnd: true })
-        .exec("tr '\\0' ' ' < /proc/1/cmdline; echo; echo done", tmpdir(), {
-          onData: (data: Buffer) => {
-            text += data.toString("utf8");
-          },
-        })
-        .then(
-          () => resolve(text),
-          () => resolve(text),
-        );
-    });
-    assert.match(output, /done/);
-    for (const place of [...places.addedPlaces, ...places.credentialPlaces])
-      assert.equal(output.includes(place), false, place);
+    const output = await sandboxedOutput(
+      places,
+      program,
+      "tr '\\0' ' ' < /proc/1/cmdline; echo; echo done",
+    );
+    assert.match(output, /bwrap --args 3 /);
+    assertNoDeniedPlace(output, places);
+  },
+);
+
+test(
+  "L3-U14: a sandboxed child reads no denied place on descriptor 3",
+  { skip: process.platform !== SandboxPlatform.Linux },
+  async (t) => {
+    const program = sandboxProgram(process.platform);
+    assert.ok(program, "the host has no OS sandbox");
+    const { places } = goldenFixture(t);
+    const output = await sandboxedOutput(
+      places,
+      program,
+      "cat <&3 2>&1; echo done",
+    );
+    assertNoDeniedPlace(output, places);
   },
 );
