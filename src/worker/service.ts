@@ -63,7 +63,6 @@ import {
   type RepositoryBindingIdsOf,
   type RepositoryPolicyOf,
   type SchedulerClaims,
-  type SeedSources,
   type SessionRead,
   SessionRemoval,
   type SshHostKeysOf,
@@ -95,7 +94,6 @@ import {
 } from "../custody/contract.ts";
 import type { Store, Transaction } from "../kernel/store.ts";
 import { ActionPerformer } from "./action-performer.ts";
-import { executionSeed } from "./execution-seed.ts";
 import { executionSetup } from "./execution-setup.ts";
 import { deleteNodeUnitRecords, putUnitRecord } from "./unit-records.ts";
 import { clearedChangeRequests } from "./change-request.ts";
@@ -211,6 +209,51 @@ function orderUnknown(): OperationError {
   );
 }
 
+interface WorkerAgentPrompt {
+  compose(agentName: string, context: Context): Promise<PromptPartAnswer[]>;
+  templates(context: Context): Promise<PromptTemplates>;
+  framing(context: Context): Promise<PromptPartAnswer>;
+}
+
+interface WorkerPromptTelemetry {
+  agentPrompted(executionId: string, facts: AgentPromptFacts): void;
+  promptRecordOf(
+    executionId: string,
+    agentName: string,
+  ): AgentPromptFacts | null;
+}
+
+interface BoundEnvironment {
+  source: EnvironmentSource;
+  document: Environment;
+}
+
+interface InstanceCopies {
+  archiveHeld(tx: Transaction, holder: string, now: number): void;
+  heldCopies(tx: Transaction, holder: string): HeldCopy[];
+  usedCopies(tx: Transaction, instanceName: string): HeldCopy[];
+}
+
+interface WorkerPoolDependencies {
+  host: PoolHost;
+  workerBindingsOf: WorkerBindingsOf;
+  logger: Logger;
+}
+
+interface NamedInstance {
+  name: string;
+  worker: string;
+  placement: InstancePlacement;
+}
+
+interface InstanceState {
+  archived: boolean;
+}
+
+interface QueuedSessionDelete {
+  queued: true;
+}
+
 export interface Dependencies {
   footprint?: FootprintCollaborations;
   executionEndTimes?: ExecutionEndTimes;
@@ -232,18 +275,8 @@ export interface Dependencies {
   evidenceRequests: EvidenceRequests;
   custodyHandover: CustodyHandover;
   config: WorkerConfig;
-  agentPrompt: {
-    compose(agentName: string, context: Context): Promise<PromptPartAnswer[]>;
-    templates(context: Context): Promise<PromptTemplates>;
-    framing(context: Context): Promise<PromptPartAnswer>;
-  };
-  promptTelemetry: {
-    agentPrompted(executionId: string, facts: AgentPromptFacts): void;
-    promptRecordOf(
-      executionId: string,
-      agentName: string,
-    ): AgentPromptFacts | null;
-  };
+  agentPrompt: WorkerAgentPrompt;
+  promptTelemetry: WorkerPromptTelemetry;
   store: Store;
   workerBindingOf: WorkerBindingOf;
   workerBindingsOf: WorkerBindingsOf;
@@ -255,7 +288,7 @@ export interface Dependencies {
   environmentOf(
     projectId: string,
     resourceIdentity: string,
-  ): { source: EnvironmentSource; document: Environment } | null;
+  ): BoundEnvironment | null;
   instanceIssuer: InstanceIssuer;
   workerBindingRowOf: WorkerBindingRowOf;
   repositoryPolicyOf: RepositoryPolicyOf;
@@ -267,23 +300,14 @@ export interface Dependencies {
   sshHostKeysOf: SshHostKeysOf;
   monotonicNow?: () => number;
   schedulerClaims: SchedulerClaims;
-  seeds?: SeedSources;
   agentConfiguration: AgentConfiguration;
-  instanceCopies?: {
-    archiveHeld(tx: Transaction, holder: string, now: number): void;
-    heldCopies(tx: Transaction, holder: string): HeldCopy[];
-    usedCopies(tx: Transaction, instanceName: string): HeldCopy[];
-  };
+  instanceCopies?: InstanceCopies;
   loginSessionsOf?: (holder: string) => LoginSessionEntry[];
   credentialVersionOf?: (holder: string) => number;
   copyHealthOf?: (holder: string, copy: HeldCopy) => CopyHealth;
   health?: HealthRegistry;
   registrations?: WorkerRegistrations;
-  pool?: {
-    host: PoolHost;
-    workerBindingsOf: WorkerBindingsOf;
-    logger: Logger;
-  };
+  pool?: WorkerPoolDependencies;
 }
 function poolInstanceOf(instance: {
   id: string;
@@ -1066,10 +1090,7 @@ export class WorkerService implements Service {
     };
   }
 
-  instanceOf(
-    tx: Transaction,
-    name: string,
-  ): { name: string; worker: string; placement: InstancePlacement } | null {
+  instanceOf(tx: Transaction, name: string): NamedInstance | null {
     assert.ok(tx.database.isTransaction);
     const instance = readLiveInstance(tx, name);
     return instance
@@ -1362,7 +1383,7 @@ export class WorkerService implements Service {
     });
   }
 
-  instanceStateOf(tx: Transaction, name: string): { archived: boolean } | null {
+  instanceStateOf(tx: Transaction, name: string): InstanceState | null {
     const latest = readLatestInstance(tx, name);
     return latest === null ? null : { archived: latest.ended_at !== null };
   }
@@ -1413,7 +1434,7 @@ export class WorkerService implements Service {
     executionIds: readonly string[],
     requestedBy: HumanActor,
     signal: AbortSignal,
-  ): Promise<SessionDeleteResult | { queued: true }> {
+  ): Promise<SessionDeleteResult | QueuedSessionDelete> {
     const operation = workerOperations["instance.session.delete"].id;
     const instance = this.liveInstanceNamed(instanceName);
     if (instance.placement === InstancePlacement.Worker)
@@ -1613,14 +1634,6 @@ export class WorkerService implements Service {
     registry.register(
       workerOperations["execution.setup.get"],
       (_input, caller) => executionSetup(this.dependencies, this, caller),
-    );
-    registry.register(
-      workerOperations["execution.seed.get"],
-      ({ params }, caller) =>
-        executionSeed(this.dependencies, this, {
-          executionId: params.execution_id,
-          caller,
-        }),
     );
     registry.register(
       workerOperations["execution.unit_record.put"],

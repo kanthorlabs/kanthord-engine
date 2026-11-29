@@ -62,7 +62,6 @@ const FORWARDED_ENVIRONMENT = {
   GIT_AUTHOR_EMAIL: "author@example.invalid",
   GIT_COMMITTER_NAME: "Committer Name",
   GIT_COMMITTER_EMAIL: "committer@example.invalid",
-  KANTHORD_CAPTURE_TASKS: "capture-on-value",
 };
 const HOST_ENVIRONMENT = {
   ...FORWARDED_ENVIRONMENT,
@@ -80,6 +79,7 @@ const HOST_ENVIRONMENT = {
   NODE_OPTIONS: "--inspect",
   SSH_AUTH_SOCK: "/tmp/ssh-agent.sock",
   CLIENT_SECRET: SECRET,
+  KANTHORD_CAPTURE_TASKS: "capture-on-value",
 };
 const GOLDEN_RUN = [
   "run",
@@ -135,8 +135,6 @@ const GOLDEN_RUN = [
   "GIT_COMMITTER_NAME",
   "--env",
   "GIT_COMMITTER_EMAIL",
-  "--env",
-  "KANTHORD_CAPTURE_TASKS",
   "--entrypoint",
   "/usr/bin/tini",
   IMAGE,
@@ -253,6 +251,7 @@ for (const runtime of Object.values(ContainerRuntime))
       "NODE_OPTIONS",
       "SSH_AUTH_SOCK",
       "CLIENT_SECRET",
+      "KANTHORD_CAPTURE_TASKS",
     ])
       assert.ok(!args.includes(name) && !text.includes(`${name}=`), name);
     assert.ok(!args.includes("-t") && !args.includes("--tty"));

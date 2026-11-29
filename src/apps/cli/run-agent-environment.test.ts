@@ -1,8 +1,5 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import ts from "typescript";
 import {
   AMBIENT_CREDENTIAL_NAMES,
   PROXY_NAMES,
@@ -12,7 +9,55 @@ import {
   withoutAmbientCredentials,
 } from "./run-agent-environment.ts";
 
-const AMBIENT_LIST_NAME = "AMBIENT_CREDENTIAL_NAMES";
+const AMBIENT_NAMES = [
+  "AWS_PROFILE",
+  "AWS_DEFAULT_PROFILE",
+  "AWS_ACCESS_KEY_ID",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+  "AWS_BEARER_TOKEN_BEDROCK",
+  "AWS_ROLE_ARN",
+  "AWS_ROLE_SESSION_NAME",
+  "AWS_WEB_IDENTITY_TOKEN_FILE",
+  "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+  "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+  "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+  "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+  "AWS_SDK_LOAD_CONFIG",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GOOGLE_API_KEY",
+  "GOOGLE_CLOUD_PROJECT",
+  "GCLOUD_PROJECT",
+  "CLOUDSDK_CONFIG",
+  "AZURE_CLIENT_ID",
+  "AZURE_CLIENT_SECRET",
+  "AZURE_TENANT_ID",
+  "AZURE_CLIENT_CERTIFICATE_PATH",
+  "AZURE_CLIENT_CERTIFICATE_PASSWORD",
+  "AZURE_FEDERATED_TOKEN_FILE",
+  "AZURE_USERNAME",
+  "AZURE_PASSWORD",
+  "AZURE_OPENAI_API_KEY",
+  "XDG_CONFIG_HOME",
+  "AWS_REGION",
+  "AWS_DEFAULT_REGION",
+  "AWS_ENDPOINT_URL",
+  "AWS_ENDPOINT_URL_BEDROCK",
+  "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
+  "AWS_BEDROCK_SKIP_AUTH",
+  "AZURE_OPENAI_BASE_URL",
+  "AZURE_OPENAI_RESOURCE_NAME",
+  "AZURE_OPENAI_API_VERSION",
+  "AZURE_OPENAI_DEPLOYMENT_NAME_MAP",
+  "GOOGLE_CLOUD_LOCATION",
+  "CLOUDFLARE_ACCOUNT_ID",
+  "CLOUDFLARE_GATEWAY_ID",
+  "ANTHROPIC_FEDERATION_RULE_ID",
+  "ANTHROPIC_ORGANIZATION_ID",
+  "ANTHROPIC_SERVICE_ACCOUNT_ID",
+  "ANTHROPIC_IDENTITY_TOKEN_FILE",
+  "ANTHROPIC_WORKSPACE_ID",
+];
 const EIGHT_PROXY_NAMES = [
   "HTTP_PROXY",
   "http_proxy",
@@ -41,40 +86,11 @@ const METADATA_DETECTION_VALUE = "none";
 const PATH_VALUE = "/usr/bin:/usr/local/bin";
 const LANG_VALUE = "en_US.UTF-8";
 
-function taskSeedAmbientNames(): string[] {
-  const path = fileURLToPath(
-    new URL("../../worker/unit/tasks-seed.ts", import.meta.url),
-  );
-  const source = ts.createSourceFile(
-    path,
-    readFileSync(path, "utf8"),
-    ts.ScriptTarget.Latest,
-    true,
-  );
-  const names: string[] = [];
-  const visit = (node: ts.Node): void => {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.name.text === AMBIENT_LIST_NAME &&
-      node.initializer &&
-      ts.isArrayLiteralExpression(node.initializer)
-    )
-      for (const element of node.initializer.elements)
-        if (ts.isStringLiteral(element)) names.push(element.text);
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
-  return names;
-}
-
 describe("removal list", () => {
-  it("equals AMBIENT_CREDENTIAL_NAMES of tasks run plus the eight proxy names", () => {
-    const seedNames = taskSeedAmbientNames();
-    assert.ok(seedNames.length);
+  it("equals the ambient credential names plus the eight proxy names", () => {
     assert.deepEqual(
       [...AMBIENT_CREDENTIAL_NAMES, ...PROXY_NAMES].sort(),
-      [...seedNames, ...EIGHT_PROXY_NAMES].sort(),
+      [...AMBIENT_NAMES, ...EIGHT_PROXY_NAMES].sort(),
     );
   });
 });

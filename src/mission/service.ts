@@ -160,7 +160,6 @@ import {
   type ObjectPutInput,
 } from "./authorization.ts";
 import { repositoryBindingIdsOf } from "./evidence-content.ts";
-import { seedNodeOf } from "./seed-read.ts";
 import {
   listAttempts,
   pinPromptCommits,
@@ -1641,10 +1640,6 @@ export class MissionService
   unitIdsOf(tx: Transaction, nodeId: string, nodeRevision: number): string[] {
     const { tasks } = getRevision(tx, nodeId, nodeRevision);
     return [nodeId, ...tasks.map((task) => task.id)];
-  }
-
-  seedNodeOf(...args: Parameters<typeof seedNodeOf>) {
-    return seedNodeOf(...args);
   }
 
   start(): Promise<Error | null> {

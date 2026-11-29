@@ -32,8 +32,8 @@ import type { LlmStub } from "../cli/e2e-llm-stub-test-support.ts";
 import { PODMAN_MIN_VERSION } from "./container-runtime.ts";
 
 const ENGINE_ROOT = new URL("../../../", import.meta.url).pathname;
-const BIN_PATH = join(ENGINE_ROOT, "bin", "kanthord.mjs");
-const DIST_MAIN = join(ENGINE_ROOT, "dist", "main.js");
+export const BIN_PATH = join(ENGINE_ROOT, "bin", "kanthord.mjs");
+export const DIST_MAIN = join(ENGINE_ROOT, "dist", "main.js");
 
 export const TEST_TIMEOUT_MS = 180000;
 export const K = "QwErTyUiOpAsDfGhJkLzXcVbNmQwErTyUiOpAsDf";
@@ -44,9 +44,9 @@ export const STUB_MODEL = "stub-1";
 const PLATFORM_HOST = "gitlab.com";
 const REPOSITORY_PATH = "owner/repo.git";
 const ADDRESS = `git@${PLATFORM_HOST}:${REPOSITORY_PATH}`;
-const LOOPBACK = "127.0.0.1";
+export const LOOPBACK = "127.0.0.1";
 const SUCCESS_EXIT = 0;
-const PRIVATE_MODE = 0o700;
+export const PRIVATE_MODE = 0o700;
 const SECRET_FILE_MODE = 0o600;
 const EXECUTABLE_MODE = 0o755;
 const MASTER_KEY_BYTES = 32;
@@ -93,7 +93,7 @@ export interface AgentServer {
   cliOutputs: string[];
 }
 
-function freePort(): Promise<number> {
+export function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer();
     server.once("error", reject);
@@ -227,7 +227,7 @@ async function addPackageFile(t: TestContext, bare: string): Promise<void> {
   await origin.addConfig("uploadpack.allowAnySHA1InWant", "true");
 }
 
-function serverConfigFile(path: string, port: number): void {
+export function serverConfigFile(path: string, port: number): void {
   const config = configuration({
     version: CONFIG_VERSION,
     master_key: randomBytes(MASTER_KEY_BYTES).toString("base64"),
@@ -236,7 +236,7 @@ function serverConfigFile(path: string, port: number): void {
   writePrivate(path, stringify(config));
 }
 
-function kanthordProcess(
+export function kanthordProcess(
   args: string[],
   env: NodeJS.ProcessEnv,
 ): Promise<CliResult> {
@@ -253,7 +253,7 @@ function kanthordProcess(
   });
 }
 
-function startServe(
+export function startServe(
   t: TestContext,
   env: NodeJS.ProcessEnv,
 ): {
@@ -289,7 +289,7 @@ function startServe(
   return { child, output };
 }
 
-async function untilStarted(
+export async function untilStarted(
   t: TestContext,
   child: ChildProcessWithoutNullStreams,
   output: { stderr: string },

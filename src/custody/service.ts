@@ -1671,15 +1671,6 @@ export class CustodyComponent implements Service, CredentialRecords {
     return pinnedMetadataOf(row);
   }
 
-  pinnedMetadata(
-    tx: Transaction,
-    credentials: readonly string[],
-    credentialName: string,
-  ): CredentialMetadata | null {
-    const row = livePinnedRowOf(tx, credentials, credentialName);
-    return row ? pinnedMetadataOf(row) : null;
-  }
-
   credentialMetadata(
     tx: Transaction,
     credentialName: string,

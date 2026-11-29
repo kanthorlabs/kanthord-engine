@@ -431,10 +431,10 @@ test("the thread environment holds the allowlist and the slot directories only",
     OPENAI_API_KEY: "secret",
   };
   const env = threadEnvironment(source, SLOT_ROOT);
+  assert.equal(env.KANTHORD_CAPTURE_TASKS, undefined);
   assert.deepEqual(Object.keys(env).sort(), [
     "GIT_AUTHOR_NAME",
     "HOME",
-    "KANTHORD_CAPTURE_TASKS",
     "PATH",
     "USER",
     "XDG_CACHE_HOME",
