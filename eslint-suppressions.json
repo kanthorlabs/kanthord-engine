@@ -1389,7 +1389,7 @@
   },
   "src/worker/unit/local-git.ts": {
     "@typescript-eslint/max-params": {
-      "count": 37
+      "count": 36
     }
   },
   "src/worker/unit/method-telemetry.ts": {

@@ -45,7 +45,6 @@ export interface HostExecutionInput {
   stop?: Context;
   revocation?: CancellationContext;
   sessionRoot?: string;
-  capture?: NativeExecutionInput["capture"];
   log(record: Record<string, unknown>): void;
 }
 
@@ -71,9 +70,12 @@ function handoverRefusalOf(error: unknown): Diagnostic | null {
   return error instanceof Diagnostic ? error : null;
 }
 
-function stopOf(
-  result: ExecutionEnd,
-): { reason: string; detail?: string } | undefined {
+interface StopSummary {
+  reason: string;
+  detail?: string;
+}
+
+function stopOf(result: ExecutionEnd): StopSummary | undefined {
   if (result.kind === ExecutionEndKind.Ended) return result;
   if (result.kind === ExecutionEndKind.Released) return result.stop;
   return undefined;
