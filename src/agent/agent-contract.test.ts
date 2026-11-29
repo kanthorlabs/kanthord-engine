@@ -29,7 +29,11 @@ import {
   temporaryDirectory,
 } from "../kernel/test-support.ts";
 import { loadPi, usePiDirectory } from "./pi.ts";
-import { scriptedProvider, survivingProcesses } from "./test-support.ts";
+import {
+  scriptedProvider,
+  survivingCommands,
+  uniqueSleepCommand,
+} from "./test-support.ts";
 import { getProfile } from "./catalog.ts";
 import { SensitiveRule } from "./sensitive-text.ts";
 import { createRedaction, type KnownSecrets } from "./redaction.ts";
@@ -428,11 +432,12 @@ test("send redacts work before setting the work pin, and work null clears the pi
 });
 
 test("forceStop returns at once with the totals so far and kills each live child process, and close after forceStop does nothing", async (t) => {
+  const sleep = uniqueSleepCommand(CHILD_SECONDS);
   const { agentInput } = await makeInput(t, {
     script: [
       fauxAssistantMessage(
         fauxToolCall("bash", {
-          command: `sleep ${CHILD_SECONDS} & echo $! > ${PID_FILE}; wait`,
+          command: `${sleep} & echo $! > ${PID_FILE}; wait`,
         }),
         { stopReason: "toolUse" },
       ),
@@ -446,7 +451,6 @@ test("forceStop returns at once with the totals so far and kills each live child
   const sending = run.send("hello", { work: null });
   while (!existsSync(pidFile) || !readFileSync(pidFile, "utf8").trim())
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-  const pid = Number(readFileSync(pidFile, "utf8").trim());
 
   const forced = run.forceStop();
 
@@ -454,7 +458,7 @@ test("forceStop returns at once with the totals so far and kills each live child
   assert.equal(forced.totals.modelCalls, SINGLE);
   assert.equal(forced.totals.toolCalls, SINGLE);
   assert.deepEqual(await sending, forced);
-  assert.deepEqual(await survivingProcesses([pid]), []);
+  assert.deepEqual(await survivingCommands(sleep), []);
   await run.close();
   assert.deepEqual(run.forceStop().totals, forced.totals);
 });
@@ -481,11 +485,12 @@ test("an abort of the input signal during send gives RunEnd.Stopped", async (t) 
 
 test("an abort of the input signal during a tool call gives RunEnd.Stopped and no model call after the abort", async (t) => {
   const controller = new AbortController();
+  const sleep = uniqueSleepCommand(CHILD_SECONDS);
   const { agentInput, scripted } = await makeInput(t, {
     script: [
       fauxAssistantMessage(
         fauxToolCall("bash", {
-          command: `sleep ${CHILD_SECONDS} & echo $! > ${PID_FILE}; wait`,
+          command: `${sleep} & echo $! > ${PID_FILE}; wait`,
         }),
         { stopReason: "toolUse" },
       ),
@@ -501,7 +506,6 @@ test("an abort of the input signal during a tool call gives RunEnd.Stopped and n
   const sending = run.send("hello", { work: null });
   while (!existsSync(pidFile) || !readFileSync(pidFile, "utf8").trim())
     await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-  const pid = Number(readFileSync(pidFile, "utf8").trim());
 
   controller.abort();
   const result = await sending;
@@ -510,7 +514,7 @@ test("an abort of the input signal during a tool call gives RunEnd.Stopped and n
   assert.equal(result.failure, null);
   assert.equal(result.totals.modelCalls, SINGLE);
   assert.equal(scripted.calls.length, SINGLE);
-  assert.deepEqual(await survivingProcesses([pid]), []);
+  assert.deepEqual(await survivingCommands(sleep), []);
   await run.close();
 });
 
