@@ -16,7 +16,7 @@ chain implement
     [PAR] start.inputs
       step env.setup(live)                  on the merged heads; node failure -> setup instruction of the first unit; budget end; restore on a stop or a budget end; stop environment_failed/setup_failed
       step units.plan                       verdict rule, unit records, pending units
-  phase tasks                               one call: foundryImplement(input, host)
+  phase tasks                               one call: runImplementTasks(input, host)
     loop release_rounds                     until the release gate passes; a routed failure gives the next round
       step budget.check                     budget end at the start of a round
       loop units                            one frame per unit of the round; span worker.task
@@ -58,7 +58,7 @@ chain evaluation
         step env.setup(review)              node failure -> criterion-not-met; budget end; stop environment_failed/setup_failed
       branch assets
         step assets.place                   support assets and round patches for the reviewer; at most 4 downloads at a time; stop operation_failed
-  phase tasks                               one call: foundryEvaluation(input, host)
+  phase tasks                               one call: runEvaluationTasks(input, host)
     loop evaluation                         one frame; span worker.evaluation
       step verify.all(evaluation)           every node and task command; the stop class goes to judgement
       step evidence.publish(verification)   port: evidence.submit
@@ -82,7 +82,7 @@ chain examine
         step workspace.review(base)         one tree per binding at its base head; stop operation_failed/repository.connector.git_failed
         step setup.entries(examine)         stop environment_failed/setup_failed
         step env.setup(examine)             budget end; stop environment_failed/setup_failed
-  phase tasks                               one call: foundryExamine(input, host)
+  phase tasks                               one call: runExamineTasks(input, host)
     [PAR] tasks.inputs
       step agent.open                       port: agent.open; budget end after the open; stop operation_failed
       step verify.node                      node commands at the base heads; skipped with no checkout

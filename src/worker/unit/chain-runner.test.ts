@@ -136,7 +136,6 @@ function harness(t: TestContext, stop?: CancellationContext): Harness {
         ...claim,
         resource_budget: { wall_time_ms: WALL_TIME_MS },
       }),
-      capabilities: [],
       resources,
       host: { env: {} } as unknown as ChainIo["host"],
       ports: { telemetry: run.spans } as ChainIo["ports"],
@@ -823,7 +822,7 @@ test("a tasks walk with until ends with completed on entering the named loop", a
       until: UNTIL_LOOP,
       env: {},
     },
-    { capabilities: [], ports: { telemetry: h.io.run.spans } as CommonPorts },
+    { ports: { telemetry: h.io.run.spans } as CommonPorts },
   );
   assert.equal(end.kind, FoundryEndKind.Completed);
   assert.deepEqual(h.trace, ["unit"]);
@@ -958,7 +957,7 @@ test("a budget end of one parallel branch merges the patch of each branch that e
       until: null,
       env: {},
     },
-    { capabilities: [], ports: { telemetry: h.io.run.spans } as CommonPorts },
+    { ports: { telemetry: h.io.run.spans } as CommonPorts },
   );
   assert.equal(end.kind, FoundryEndKind.BudgetEnd);
   assert.equal(end.result.setupPending, true);
@@ -1016,7 +1015,7 @@ test("a step that a budget end cancels writes the outcome budget_end with no err
       until: null,
       env: {},
     },
-    { capabilities: [], ports: { telemetry: h.io.run.spans } as CommonPorts },
+    { ports: { telemetry: h.io.run.spans } as CommonPorts },
   );
   assert.equal(end.kind, FoundryEndKind.BudgetEnd);
   assert.deepEqual(stepSpanOutcomes(h.records), [

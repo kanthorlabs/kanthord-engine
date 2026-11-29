@@ -39,7 +39,7 @@ export function evaluationPrepareNodes(): ChainNode[] {
 function evaluationTasks(): ChainTasks<EvaluationPorts> {
   const nodes = evaluationTasksNodes();
   return {
-    name: "foundryEvaluation",
+    name: "runEvaluationTasks",
     ports: EVALUATION_PORTS,
     nodes,
     async run(ctx, control, host) {
