@@ -313,6 +313,7 @@ export interface RunOptions {
   auth?: string | false;
   cwd?: string;
   extraEnv?: Record<string, string | undefined>;
+  outer?: readonly string[];
   signal: AbortSignal;
 }
 
@@ -392,10 +393,15 @@ export async function spawnCli(
   fixtures: AgentFixtures,
   options: RunOptions,
 ): Promise<CliResult> {
-  const args = [BIN_PATH, ...runAgentArguments(fixtures, options)];
+  const [program, ...outerArgs] = [...(options.outer ?? []), process.execPath];
+  const args = [
+    ...outerArgs,
+    BIN_PATH,
+    ...runAgentArguments(fixtures, options),
+  ];
   const env = cliEnvironment(fixtures, options);
 
-  const child = spawn(process.execPath, args, {
+  const child = spawn(program!, args, {
     env,
     signal: options.signal,
     cwd: options.cwd,
@@ -424,10 +430,15 @@ export async function spawnCliAndSignal(
   waitForCondition: () => Promise<void>,
   signalName: NodeJS.Signals,
 ): Promise<SignaledCliResult> {
-  const args = [BIN_PATH, ...runAgentArguments(fixtures, options)];
+  const [program, ...outerArgs] = [...(options.outer ?? []), process.execPath];
+  const args = [
+    ...outerArgs,
+    BIN_PATH,
+    ...runAgentArguments(fixtures, options),
+  ];
   const env = cliEnvironment(fixtures, options);
 
-  const child = spawn(process.execPath, args, {
+  const child = spawn(program!, args, {
     env,
     signal: options.signal,
     cwd: options.cwd,

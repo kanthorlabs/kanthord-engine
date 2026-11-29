@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import { test, type TestContext } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { simpleGit } from "simple-git";
 import {
   contentText,
@@ -20,8 +26,9 @@ import {
   overrideEnvironment,
   stopAfter,
   temporary,
+  temporaryDirectory,
 } from "../kernel/test-support.ts";
-import { loadPi } from "./pi.ts";
+import { loadPi, usePiDirectory } from "./pi.ts";
 import { scriptedProvider, survivingProcesses } from "./test-support.ts";
 import { getProfile } from "./catalog.ts";
 import { SensitiveRule } from "./sensitive-text.ts";
@@ -64,6 +71,12 @@ const SEQUENTIAL_FILE = "sequential.txt";
 const OVERLAP_REASON = "tool_sandbox: an open place overlaps a denied place";
 const SEQUENTIAL_TEXT = "written-by-bash";
 
+const PI_ROOT = temporaryDirectory();
+const PI_DIRECTORY = join(PI_ROOT, "pi");
+mkdirSync(join(PI_DIRECTORY, "bin"), { recursive: true });
+usePiDirectory(PI_DIRECTORY);
+after(() => rmSync(PI_ROOT, { recursive: true, force: true }));
+
 const COMMIT_IDENTITY = [
   "-c",
   "user.name=Test",
@@ -97,6 +110,8 @@ async function makeInput(
   const home = temporary(t);
   overrideEnvironment(t, { HOME: home, XDG_STATE_HOME: join(home, "state") });
   const cwd = join(home, "workspace");
+  const tmp = join(home, "tmp");
+  mkdirSync(tmp);
   mkdirSync(cwd, { recursive: true });
   await simpleGit(cwd).raw(["init", "--quiet", "-b", "main"]);
   writeFileSync(join(cwd, ".gitkeep"), "");
@@ -143,7 +158,7 @@ async function makeInput(
     budget: { deadline: null, usd: null },
     session: { kind: SessionKind.Memory },
     knownSecrets: options.knownSecrets ?? NO_SECRETS,
-    childEnvironment: {},
+    childEnvironment: { TMPDIR: tmp },
     hostHome: home,
     consumerTools: options.consumerTools ?? [],
     toolSandbox: { credentialPlaces: [], addedPlaces: [] },

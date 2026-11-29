@@ -24,6 +24,7 @@ const EMPTY_LENGTH = 0;
 const SECRET_ENV_NAME = "__KANTHORD_TEST_UNIQUE_SECRET__";
 const ISOLATION_ENV_NAME = "GIT_CONFIG_COUNT";
 const NO_PLACES = { credentialPlaces: [], addedPlaces: [], openPlaces: [] };
+const NO_SANDBOX = { bash: false, program: null, piDirectory: "/absent/pi" };
 const OVERLAP_REASON = "tool_sandbox: an open place overlaps a denied place";
 const EXPORT_LINE = /^(?:export|declare -x) ([A-Za-z_][A-Za-z0-9_]*)/;
 
@@ -91,6 +92,7 @@ test("L3-U4: workspace_directory passes when cwd and all roots are directories",
     roots: [W],
     inputEnv: {},
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   assert.equal(result, null);
 });
@@ -105,6 +107,7 @@ test("L3-U4: workspace_directory fails when cwd is not a directory", async (t) =
     roots: [root],
     inputEnv: {},
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   assert.ok(result !== null);
   assert.equal(result.precondition, SP.WorkspaceDirectory);
@@ -119,6 +122,7 @@ test("L3-U4: workspace_directory fails when a root does not exist", async (t) =>
     roots: [missing],
     inputEnv: {},
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   assert.ok(result !== null);
   assert.equal(result.precondition, SP.WorkspaceDirectory);
@@ -133,6 +137,7 @@ test("L3-U4: git_worktree passes when root is the top level of a git worktree", 
     roots: [W],
     inputEnv: { PATH: process.env["PATH"] ?? "" },
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   assert.equal(result, null);
 });
@@ -148,6 +153,7 @@ test("L3-U4: git_worktree fails when root is a subdirectory of a worktree", asyn
     roots: [sub],
     inputEnv: { PATH: process.env["PATH"] ?? "" },
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   assert.ok(result !== null);
   assert.equal(result.precondition, SP.GitWorktree);
@@ -162,6 +168,7 @@ test("L3-U4: git_clean passes when root has no uncommitted changes", async (t) =
     roots: [W],
     inputEnv: { PATH: process.env["PATH"] ?? "" },
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   assert.equal(result, null);
 });
@@ -176,6 +183,7 @@ test("L3-U4: git_clean fails when root has an uncommitted tracked change", async
     roots: [W],
     inputEnv: { PATH: process.env["PATH"] ?? "" },
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   assert.ok(result !== null);
   assert.equal(result.precondition, SP.GitClean);
@@ -191,6 +199,7 @@ test("L3-U4: git_clean fails when root has an untracked file that no ignore rule
     roots: [W],
     inputEnv: { PATH: process.env["PATH"] ?? "" },
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   assert.ok(result !== null);
   assert.equal(result.precondition, SP.GitClean);
@@ -210,6 +219,7 @@ test("L3-U4: git_clean passes when the only untracked file is an ignored file", 
     roots: [W],
     inputEnv: { PATH: process.env["PATH"] ?? "" },
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   assert.equal(result, null);
 });
@@ -224,6 +234,7 @@ test("L3-U4: the first failing precondition in the list is returned", async (t) 
     roots: [root],
     inputEnv: { PATH: process.env["PATH"] ?? "" },
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   assert.ok(resultWD !== null);
   assert.equal(resultWD.precondition, SP.WorkspaceDirectory);
@@ -234,6 +245,7 @@ test("L3-U4: the first failing precondition in the list is returned", async (t) 
     roots: [file],
     inputEnv: { PATH: process.env["PATH"] ?? "" },
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   assert.ok(resultGT !== null);
   assert.equal(resultGT.precondition, SP.GitWorktree);
@@ -249,6 +261,7 @@ test("L3-U4: the reason starts with the precondition id and holds no path", asyn
     roots: [W],
     inputEnv: { PATH: process.env["PATH"] ?? "" },
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   assert.ok(result !== null);
   assert.ok(result.reason.startsWith(`${SP.GitClean}:`));
@@ -267,6 +280,7 @@ test("L3-U4: git_clean command includes --no-optional-locks", async (t) => {
     roots: [workspace],
     inputEnv: { PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` },
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   const args = readFileSync(fake.argsFile, "utf8");
   assert.ok(args.includes("--no-optional-locks"));
@@ -285,6 +299,7 @@ test("L3-U4: a name of process.env not in inputEnv is absent from the git comman
     roots: [workspace],
     inputEnv: { PATH: `${fake.binDir}:${process.env["PATH"] ?? ""}` },
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   const envNames = exportedNames(fake.envNamesFile);
   assert.ok(envNames.includes(ISOLATION_ENV_NAME));
@@ -303,6 +318,7 @@ test("L3-U4: PATH from inputEnv is used for git commands", async (t) => {
     roots: [workspace],
     inputEnv: { PATH: fake.binDir },
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   assert.equal(result, null);
   assert.equal(readdirSync(workspace).length, EMPTY_LENGTH);
@@ -320,6 +336,7 @@ test("L3-U4: PATH of the runtime process is used when inputEnv holds no PATH", a
     roots: [workspace],
     inputEnv: {},
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
   });
   assert.equal(result, null);
 });
@@ -335,6 +352,7 @@ test("L3-U4: a timeout fails the precondition", async (t) => {
     roots: [workspace],
     inputEnv: { PATH: `${slowBinDir}:${process.env["PATH"] ?? ""}` },
     places: NO_PLACES,
+    sandbox: NO_SANDBOX,
     timeoutMs: 1,
   });
   assert.ok(result !== null);
@@ -348,6 +366,7 @@ function overlapCheck(root: string, places: ToolPlaces) {
     roots: [root],
     inputEnv: {},
     places,
+    sandbox: NO_SANDBOX,
   });
 }
 

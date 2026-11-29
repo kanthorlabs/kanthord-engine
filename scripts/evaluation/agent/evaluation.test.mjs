@@ -56,6 +56,7 @@ import {
   modelBlend,
   nextRunAttempt,
   oneChangeError,
+  osDenyArgs,
   osDenyWrapper,
   parseDiagnosis,
   parseModelSelection,
@@ -76,6 +77,7 @@ import {
   scaleUsdCents,
   spawnToPromise,
   startRun,
+  toolSandboxRefusal,
   validateCase,
   validateCaseFolder,
   validateConfig,
@@ -1157,17 +1159,65 @@ for (const [name, work] of Object.entries(HIDDEN_SET_ENTRIES))
   });
 
 function realWrapper(t, setRealPath, resultsBaseRealPath, workRootRealPath) {
+  if (platform() !== "linux") {
+    t.skip();
+    return null;
+  }
   const wrapper = osDenyWrapper(
     setRealPath,
     resultsBaseRealPath,
     workRootRealPath,
   );
   if (wrapper !== null) return wrapper;
-  assert.notEqual(platform(), "darwin");
   assert.equal(process.env.CI, undefined);
   t.skip();
   return null;
 }
+
+test("L4-U5: the wrapper binds each parent of each root shortest first, then the roots, then the allowed paths", () => {
+  const roots = ["/h/u/.local/share/k/agent", "/h/u/.local/state/k/runs"];
+  const args = osDenyArgs(roots, ["/h/u/.local/state/k/runs/e/1"]);
+  const parents = [
+    "/h",
+    "/h/u",
+    "/h/u/.local",
+    "/h/u/.local/share",
+    "/h/u/.local/state",
+    "/h/u/.local/share/k",
+    "/h/u/.local/state/k",
+  ];
+  assert.deepEqual(args, [
+    "--dev-bind",
+    "/",
+    "/",
+    ...parents.flatMap((p) => ["--bind", p, p]),
+    "--tmpfs",
+    roots[0],
+    "--tmpfs",
+    roots[1],
+    "--bind",
+    "/h/u/.local/state/k/runs/e/1",
+    "/h/u/.local/state/k/runs/e/1",
+    "--die-with-parent",
+  ]);
+  assert.ok(!args.includes("--disable-userns"));
+});
+
+test("L4-U5: under the wrapper on Linux, a rename of each parent of each root fails", (t) => {
+  const root = tempDir(t);
+  const roots = ["set", "runs", "work"].map((name) => {
+    mkdirSync(join(root, "p", name), { recursive: true });
+    return realpathSync(join(root, "p", name));
+  });
+  const wrapper = realWrapper(t, ...roots);
+  if (wrapper === null) return;
+  const parent = dirname(roots[0]);
+  for (const path of [parent, dirname(parent)]) {
+    const script = `try{require('fs').renameSync(${JSON.stringify(path)},${JSON.stringify(`${path}.moved`)});process.exit(0);}catch{process.exit(1);}`;
+    assert.notEqual(wrapper.runScript(process.execPath, script).status, 0);
+    assert.equal(existsSync(`${path}.moved`), false);
+  }
+});
 
 test("L4-U5: the OS deny wrapper denies a read of a set file", (t) => {
   const fixture = makeFixture(t);
@@ -2602,9 +2652,17 @@ function fakeDevAgent(options = {}) {
     judgeCalls++;
     return options.judgeExits?.[judgeCalls - 1] ?? options.judgeExit ?? 0;
   };
-  const deps = { refresh: async () => {}, runAgent };
-  if (options.makeWrapper) deps.makeWrapper = options.makeWrapper;
-  return { calls, wrappers, deps };
+  const makeWrapper =
+    options.makeWrapper ??
+    (() => ({
+      run: () => ({ status: 0 }),
+      probe: () => null,
+    }));
+  return {
+    calls,
+    wrappers,
+    deps: { refresh: async () => {}, runAgent, makeWrapper },
+  };
 }
 
 async function runDev(t, agentOptions, overrides = {}) {
@@ -5408,4 +5466,74 @@ test("L4-U29: spawnToPromise kills the child group on abort", async (t) => {
     }
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   }
+});
+
+const TOOL_SANDBOX_STDERR = [
+  '{"code":"cli.run.agent.start_refused"}',
+  "cli.run.agent.start_refused: the start is refused",
+  "reason: tool_sandbox: the sandbox probe failed",
+  "",
+].join("\n");
+
+test("L4-U5: toolSandboxRefusal reads the tool_sandbox reason of a refused start only", () => {
+  assert.equal(
+    toolSandboxRefusal(TOOL_SANDBOX_STDERR),
+    "tool_sandbox: the sandbox probe failed",
+  );
+  assert.equal(
+    toolSandboxRefusal(
+      "cli.run.agent.start_refused: x\nreason: git_clean: a root holds an uncommitted change\n",
+    ),
+    null,
+  );
+  assert.equal(toolSandboxRefusal("reason: tool_sandbox: x\n"), null);
+});
+
+test("L4-U5: a tool_sandbox refusal stops the evaluation with no new call and no result line", async (t) => {
+  const run = await runHeldOut(t, "e", {
+    exit: 1,
+    stderr: TOOL_SANDBOX_STDERR,
+    noSession: true,
+    noResult: true,
+  });
+  assert.equal(run.value, 1);
+  assert.equal(run.agent.calls.length, 1);
+  assert.ok(
+    run.stderr.includes("tool_sandbox: the sandbox probe failed"),
+    run.stderr,
+  );
+  assert.deepEqual(jsonLines(join(run.results, "results.jsonl")), []);
+});
+
+test("L4-U13: run refuses each platform other than linux before startRun, and creates no directory", (t) => {
+  const fixture = makeFixture(t);
+  const before = readdirSync(fixture.root).sort();
+  for (const name of ["darwin", "win32", "freebsd"]) {
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        `data:text/javascript,Object.defineProperty(process,"platform",{value:${JSON.stringify(name)}})`,
+        EVAL_SCRIPT,
+        "run",
+        ...heldOut("e"),
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...isolatedGitEnvironment(process.env),
+          XDG_DATA_HOME: join(fixture.root, "xd"),
+          XDG_STATE_HOME: join(fixture.root, "xs"),
+        },
+      },
+    );
+    assert.equal(result.status, 1, result.stderr);
+    assert.equal(
+      result.stderr,
+      "evaluation: stop: the evaluation runs on Linux only\n",
+    );
+  }
+  assert.deepEqual(readdirSync(fixture.root).sort(), before);
+  assert.equal(existsSync(fixture.runs), false);
+  assert.deepEqual(workRoots(fixture), []);
 });

@@ -7,6 +7,7 @@ import { RUNTIME_SETUP_DEADLINE_MS } from "./agent-session.ts";
 import { StartPrecondition as SP, type StartPrecondition } from "./catalog.ts";
 import type { ToolPlaces } from "./hooks/denied-places.ts";
 import { inside, realPlace } from "./path-resolution.ts";
+import { probeSandbox, type SandboxCheck } from "./tool-sandbox.ts";
 
 export interface StartRefusal {
   precondition: StartPrecondition;
@@ -19,6 +20,7 @@ export interface PreconditionInput {
   roots: readonly string[];
   inputEnv: Readonly<Record<string, string>>;
   places: ToolPlaces;
+  sandbox: SandboxCheck;
   timeoutMs?: number;
 }
 
@@ -27,6 +29,8 @@ const REASON_WORKSPACE_DIRECTORY =
 const REASON_GIT_WORKTREE = "a root is not the top level of a git worktree";
 const REASON_GIT_CLEAN = "a root holds an uncommitted change";
 const REASON_PLACES_OVERLAP = "an open place overlaps a denied place";
+const REASON_SANDBOX_ABSENT = "the OS sandbox is absent";
+const REASON_SANDBOX_PROBE = "the sandbox probe failed";
 const EMPTY_OUTPUT = "";
 const execFileAsync = promisify(execFile);
 
@@ -128,16 +132,42 @@ function overlaps(left: string, right: string): boolean {
   return inside(left, right) || inside(right, left);
 }
 
-function checkToolSandbox(places: ToolPlaces): StartRefusal | null {
+function placesOverlap(places: ToolPlaces): boolean {
   const open = places.openPlaces.map(realPlace);
   const credential = places.credentialPlaces.map(realPlace);
   const added = places.addedPlaces.map(realPlace);
-  const overlap = open.some(
+  return open.some(
     (openPlace) =>
       credential.some((place) => overlaps(place, openPlace)) ||
       added.some((place) => inside(openPlace, place)),
   );
-  return overlap ? refusal(SP.ToolSandbox, REASON_PLACES_OVERLAP) : null;
+}
+
+interface ToolSandboxInput {
+  places: ToolPlaces;
+  sandbox: SandboxCheck;
+  inputEnv: Readonly<Record<string, string>>;
+  env: NodeJS.ProcessEnv;
+  timeoutMs: number;
+}
+
+async function checkToolSandbox(
+  input: ToolSandboxInput,
+): Promise<StartRefusal | null> {
+  const { places, sandbox } = input;
+  if (sandbox.bash && sandbox.program === null)
+    return refusal(SP.ToolSandbox, REASON_SANDBOX_ABSENT);
+  if (placesOverlap(places))
+    return refusal(SP.ToolSandbox, REASON_PLACES_OVERLAP);
+  if (!sandbox.bash || sandbox.program === null) return null;
+  const probed = await probeSandbox({
+    program: sandbox.program,
+    places: { ...places, piDirectory: sandbox.piDirectory },
+    tmpDirectory: input.inputEnv["TMPDIR"],
+    env: input.env,
+    timeoutMs: input.timeoutMs,
+  });
+  return probed ? null : refusal(SP.ToolSandbox, REASON_SANDBOX_PROBE);
 }
 
 export async function checkPreconditions(
@@ -154,7 +184,13 @@ export async function checkPreconditions(
     } else if (precondition === SP.GitClean) {
       failure = await checkGitClean(input.roots, env, timeoutMs);
     } else if (precondition === SP.ToolSandbox) {
-      failure = checkToolSandbox(input.places);
+      failure = await checkToolSandbox({
+        places: input.places,
+        sandbox: input.sandbox,
+        inputEnv: input.inputEnv,
+        env,
+        timeoutMs,
+      });
     }
     if (failure !== null) return failure;
   }

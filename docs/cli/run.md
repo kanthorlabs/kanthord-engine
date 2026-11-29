@@ -67,6 +67,7 @@ file and reports one result.
 | `--session <path>`                   | Required. The path of the new session file.                                                                    |
 | `--auth <path>`                      | Optional. A file in the pi `auth.json` format. Default: `.config/kanthord/auth.json` in the OS user home.      |
 | `--output <stdout\|path>`            | Optional. Default `stdout`: a text result. A path: one JSON line per run, appended to that file.               |
+| `--deny <path>`                      | Optional and repeatable. One more denied place of the tool sandbox. The path must name an entry.               |
 
 - The run checks the operand and the required options itself and refuses an
   absent one with `cli.run.agent.option_invalid` and the `option` row.
@@ -216,8 +217,10 @@ starts with the precondition id.
 | `workspace_directory` | The working directory and each root are directories that exist.                                                       |
 | `git_worktree`        | For each root, `git rev-parse --show-toplevel` exits `0` and prints the real path of the root.                        |
 | `git_clean`           | For each root, `git --no-optional-locks status --porcelain=v1 --untracked-files=normal` exits `0` and prints nothing. |
+| `tool_sandbox`        | The steps of the start probe of [Tool sandbox](#tool-sandbox) pass.                                                   |
 
-- `swe@1` checks all three. `re@1` and `env@1` check only `workspace_directory`.
+- `swe@1` checks all four. `re@1` and `env@1` check `workspace_directory` and
+  `tool_sandbox`. `tool_sandbox` is the last check of each profile.
 - `git_worktree` requires the root to be the top level of its worktree. A
   subdirectory of a worktree fails.
 - `git_clean` checks for uncommitted changes and untracked files. Any output
@@ -235,6 +238,53 @@ starts with the precondition id.
 - Each `git` command has a deadline of 30 seconds. A timeout fails the
   precondition.
 - The `reason` row holds no path.
+
+### Tool sandbox
+
+Each `bash` command of the session runs under an OS sandbox:
+`/usr/bin/sandbox-exec` on macOS and `/usr/bin/bwrap` on Linux. The run reads
+no `PATH` for the program. A file tool call that reaches a denied place gets
+the block text `The path <path> is a denied place of this session.` No option
+and no variable turns the sandbox off.
+
+- **Denied places.** The run denies the KanthorD configuration and data
+  directories, the KanthorD state places that hold workers, projects,
+  environments and `kanthord.log`, the file of `KANTHORD_CONFIG`, the `--auth`
+  file and the pi directory. It also denies `.config/kanthord`, `.pi/agent`,
+  `.ssh`, `.gnupg`, `.aws`, `.azure` and `.config/gcloud` in the OS user home.
+  A `bash` command cannot read, write or rename a denied place, or rename a
+  directory that holds one.
+- **`--deny <path>`.** The run resolves each value against the current
+  directory and denies its real path. It refuses a path that names no entry
+  with `cli.run.agent.option_invalid` and the row `option: --deny`. The
+  workspace stays open inside a `--deny` place.
+- **Programs of the pi directory.** A `bash` command can read and run the
+  programs in `bin` of the pi directory, for example `rg`. It cannot change
+  them.
+- **Processes.** On Linux, a `bash` command sees no process outside its own
+  command. On macOS, a `bash` command gets no task port of a process outside its
+  sandbox.
+
+The `tool_sandbox` check refuses the start with one of three reasons:
+
+| Reason                                                | Cause                                                                                                                                                            |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tool_sandbox: the OS sandbox is absent`              | The platform is not macOS or Linux, or the sandbox program does not exist at its fixed path.                                                                     |
+| `tool_sandbox: an open place overlaps a denied place` | The workspace lies inside a denied place or holds one, or a `--deny` place lies inside the workspace.                                                            |
+| `tool_sandbox: the sandbox probe failed`              | The probe command under the sandbox did not read its file in `TMPDIR`, or it read its file in the pi directory. The probe removes both files before the refusal. |
+
+- Each refusal gives `cli.run.agent.start_refused`, exit `1` and the class
+  `terminal`. No provider request leaves.
+- **A run inside a Seatbelt sandbox.** On macOS, `sandbox-exec` cannot start
+  inside another Seatbelt sandbox that has a rule other than `(allow default)`.
+  A run inside such a sandbox, for example the sandbox of an agent harness,
+  gets `tool_sandbox: the sandbox probe failed`. Run `run agent` outside such a
+  sandbox.
+- **Set-user-ID programs on macOS.** A `bash` command cannot start a
+  set-user-ID program, for example `/bin/ps` or `sudo`.
+- **Linux host setup.** The host needs the package `bubblewrap` and
+  unprivileged user namespaces. On Ubuntu 24.04, set
+  `kernel.apparmor_restrict_unprivileged_userns=0`.
 
 ### Directories and environment
 
