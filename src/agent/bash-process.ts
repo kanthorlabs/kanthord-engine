@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
+import {
+  type ChildProcess,
+  spawn,
+  type StdioOptions,
+} from "node:child_process";
+import type { Writable } from "node:stream";
 import { access } from "node:fs/promises";
 import { constants as osConstants } from "node:os";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
@@ -13,11 +18,16 @@ const SIGNAL_EXIT_BASE = 128;
 const FAILED_EXIT = 1;
 const ABORTED = "aborted";
 const ARGV_TRANSPORT = "argv";
+export const ARGS_DESCRIPTOR = 3;
+const ARGUMENT_END = "\0";
+const PLAIN_STDIO: StdioOptions = ["ignore", "pipe", "pipe"];
+const DESCRIPTOR_STDIO: StdioOptions = ["ignore", "pipe", "pipe", "pipe"];
 
 export interface ShellConfig {
   shell: string;
   args: string[];
   commandTransport?: "argv" | "stdin";
+  descriptorArgs?: string[];
 }
 
 export interface BashProcess {
@@ -44,6 +54,20 @@ export function processBashOperations(
   };
 }
 
+export function shellStdio(shell: ShellConfig): StdioOptions {
+  return shell.descriptorArgs === undefined ? PLAIN_STDIO : DESCRIPTOR_STDIO;
+}
+
+export function sendDescriptorArgs(
+  child: ChildProcess,
+  shell: ShellConfig,
+): void {
+  if (shell.descriptorArgs === undefined) return;
+  const input = child.stdio[ARGS_DESCRIPTOR] as Writable;
+  input.on("error", () => {});
+  input.end(shell.descriptorArgs.map((arg) => arg + ARGUMENT_END).join(""));
+}
+
 async function runBash(
   shell: ShellConfig,
   command: string,
@@ -60,8 +84,9 @@ async function runBash(
     cwd,
     detached: true,
     env,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: shellStdio(shell),
   });
+  sendDescriptorArgs(child, shell);
   const killer = childKiller(child);
   const timer = armKillTimer(killer.kill, timeoutMs);
   signal?.addEventListener("abort", killer.kill, { once: true });

@@ -8,6 +8,7 @@ const SHELL = { shell: "/bin/bash", args: ["-c"] };
 const ABORT_BOUND_MS = 2000;
 const BACKGROUND_CHILD = "sleep 30 >/dev/null 2>&1 & echo $!";
 const SUCCESS = 0;
+const DESCRIPTOR_OUTPUT = "first arg,second,\n0\n";
 const ONE_CHILD = 1;
 
 test("an abort during the directory check kills the command", async (t) => {
@@ -45,4 +46,37 @@ test("a background child of a worker bash call is dead when the call ends", asyn
   const spawned = spawnedPids(t, [{ type: "text", text: output }]);
   assert.equal(spawned.length, ONE_CHILD);
   assert.deepEqual(await survivingProcesses(spawned), []);
+});
+
+test("a shell with descriptor arguments receives them on descriptor 3 and not in its argument list", async () => {
+  const shell = {
+    shell: "/bin/sh",
+    args: ["-c"],
+    descriptorArgs: ["first arg", "second"],
+  };
+  let text = "";
+  const result = await processBashOperations(shell, () => {}, {
+    killGroupAtEnd: true,
+  }).exec("tr '\\0' ',' <&3; echo; echo \"$#\"", process.cwd(), {
+    onData: (data: Buffer) => {
+      text += data.toString("utf8");
+    },
+  });
+  assert.equal(result.exitCode, SUCCESS);
+  assert.equal(text, DESCRIPTOR_OUTPUT);
+});
+
+test("a missing shell with descriptor arguments rejects the call", async () => {
+  const shell = {
+    shell: "/nonexistent/shell",
+    args: ["-c"],
+    descriptorArgs: ["first arg"],
+  };
+  await assert.rejects(
+    processBashOperations(shell, () => {}, { killGroupAtEnd: true }).exec(
+      "true",
+      process.cwd(),
+      { onData: () => {} },
+    ),
+  );
 });
