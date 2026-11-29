@@ -53,6 +53,7 @@ const MASTER_KEY_BYTES = 32;
 const FIRST_VERSION = 1;
 const FIRST_REVISION = 1;
 const POLL_MS = 200;
+const STOP_GRACE_MS = 10000;
 const NO_REQUESTS = 0;
 const SSH_KEY = "repo-ssh";
 const LLM_CREDENTIAL = "llm";
@@ -120,7 +121,7 @@ function writeFakeSsh(directory: string, sshd: TestSshd, bare: string): void {
   writeExecutable(
     join(directory, "bin", "ssh"),
     join(directory, "ssh.mjs"),
-    `import { spawnSync } from "node:child_process";
+    `import { spawn } from "node:child_process";
 const input = process.argv.slice(2);
 const output = [];
 for (let index = 0; index < input.length; index++) {
@@ -134,8 +135,9 @@ for (let index = 0; index < input.length; index++) {
     output.push(value.replace(${JSON.stringify(`'${REPOSITORY_PATH}'`)}, ${JSON.stringify(`'${bare}'`)}));
   }
 }
-const result = spawnSync(${JSON.stringify(systemSsh)}, output, { stdio: "inherit" });
-process.exit(result.status ?? 1);
+const child = spawn(${JSON.stringify(systemSsh)}, output, { stdio: "inherit" });
+for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => child.kill(signal));
+child.on("exit", (code) => process.exit(code ?? 1));
 `,
   );
 }
@@ -273,10 +275,16 @@ function startServe(
   });
   const closed = new Promise<void>((resolve) => child.once("close", resolve));
   stopAfter(t, async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGTERM");
-      await closed;
-    }
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const grace = new AbortController();
+    const kill = delay(STOP_GRACE_MS, undefined, { signal: grace.signal }).then(
+      () => child.kill("SIGKILL"),
+      () => false,
+    );
+    child.kill("SIGTERM");
+    await closed;
+    grace.abort();
+    await kill;
   });
   return { child, output };
 }
@@ -359,6 +367,8 @@ export async function startAgentServer(
     "config/kanthord",
     "data/kanthord",
     "state/kanthord",
+    "cache",
+    "home",
   ])
     mkdirSync(join(root, directory), { recursive: true, mode: PRIVATE_MODE });
   const bare = await createBareRepository(t);
@@ -377,6 +387,8 @@ export async function startAgentServer(
     XDG_CONFIG_HOME: join(root, "config"),
     XDG_DATA_HOME: join(root, "data"),
     XDG_STATE_HOME: join(root, "state"),
+    XDG_CACHE_HOME: join(root, "cache"),
+    HOME: join(root, "home"),
     KANTHORD_ENDPOINT: undefined,
     KANTHORD_TOKEN: undefined,
   };
