@@ -105,6 +105,7 @@ const KIND_FRONTEND = "frontend";
 const KIND_VALUES = ["backend", KIND_FRONTEND];
 const END_COMPLETED = "completed";
 const END_ABSENT = "failed";
+const END_STOPPED = "stopped";
 const EVAL_ID_RE = /^[a-zA-Z0-9_-]+$/;
 const HEX_COMMIT_RE = /^[0-9a-f]{40}$/;
 const EXIT_OK = 0;
@@ -1891,6 +1892,7 @@ function priorInvalidDiagnoses(run) {
       line.agent === PROFILE_RE &&
       line.session?.startsWith(judgePrefix) &&
       line.class !== CLASS_RETRYABLE &&
+      line.end !== END_STOPPED &&
       !parseDiagnosis(line.text, line.end).valid,
   ).length;
 }

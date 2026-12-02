@@ -3275,6 +3275,27 @@ test("L4-U12: a resume after an invalid diagnosis runs one more attempt only", a
   );
 });
 
+test("L4-U12: a resume after a stopped diagnosis attempt keeps both attempts of the diagnosis", async (t) => {
+  const run = await runDev(t, {
+    judgeExits: [2],
+    judgeLines: [{ end: "stopped", text: "" }],
+  });
+  assert.equal(run.value, 1);
+  assert.deepEqual(run.diagnoses, []);
+  const agent = fakeDevAgent({ judgeLines: [{ text: "not json" }] });
+  assert.equal((await resume(run, devArgs("e"), agent)).value, 0);
+  assert.deepEqual(
+    jsonLines(join(run.results, "diagnoses.jsonl")).map((line) => [
+      line.session,
+      line.valid,
+    ]),
+    [
+      [join(run.runDir, "judge-3.jsonl"), true],
+      [join(run.results, "d1", "2-1", "judge-1.jsonl"), true],
+    ],
+  );
+});
+
 test("L4-U12: an exit 1 of a diagnosis run stops the evaluation with no diagnosis line", async (t) => {
   const run = await runDev(t, { judgeExit: 1 });
   assert.equal(run.value, 1);
