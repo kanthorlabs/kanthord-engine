@@ -115,6 +115,7 @@ const EXIT_CAP = 4;
 const GRADED_RUN_EXITS = [0, 4, 5];
 const EXIT_RETRYABLE = 75;
 const MAX_RETRYABLE = 3;
+const MAX_INVALID_DIAGNOSES = 2;
 const PROMPT_TEXT_PATH_CODE = "cli.run.agent.prompt_text_path";
 const START_REFUSED_CODE = "cli.run.agent.start_refused";
 const TOOL_SANDBOX_REASON = /^reason:\s*(tool_sandbox:.*)$/m;
@@ -1888,43 +1889,52 @@ async function runDiagnosis(run, gradingRoot, deps) {
   const judgeWorkspace = join(gradingRoot, JUDGE_DIR);
   const inputPaths = writeJudgeWorkspace(run, judgeWorkspace);
   let exit75Count = 0;
-  let judgeSessionPath;
+  let invalidCount = 0;
   for (;;) {
-    const attempt = nextJudgeAttempt(run.runDir);
-    judgeSessionPath = join(run.runDir, `judge-${attempt}.jsonl`);
-    const judgeOutputPath = join(run.runDir, `judge-${attempt}-result.jsonl`);
-    const called = await guardedAgentCall(run, deps, {
-      label: "judge",
-      model: run.config.judge_model,
-      wall: JUDGE_WALL,
-      args: runAgentArgsJudge(
-        run,
-        judgeWorkspace,
-        judgeSessionPath,
-        judgeOutputPath,
-      ),
-      inputPaths,
-      sessionPath: judgeSessionPath,
-      stderrPath: join(run.runDir, `judge-${attempt}-stderr.txt`),
-      outputPath: judgeOutputPath,
-      allowedPaths: [judgeWorkspace, run.runDir],
-      protectedPathSearch: false,
-    });
-    if (called.stop) return called;
-    if (!called.retry) break;
-    exit75Count++;
-    if (exit75Count >= MAX_RETRYABLE) return { stop: "third exit 75" };
+    let judgeSessionPath;
+    for (;;) {
+      const attempt = nextJudgeAttempt(run.runDir);
+      judgeSessionPath = join(run.runDir, `judge-${attempt}.jsonl`);
+      const judgeOutputPath = join(run.runDir, `judge-${attempt}-result.jsonl`);
+      const called = await guardedAgentCall(run, deps, {
+        label: "judge",
+        model: run.config.judge_model,
+        wall: JUDGE_WALL,
+        args: runAgentArgsJudge(
+          run,
+          judgeWorkspace,
+          judgeSessionPath,
+          judgeOutputPath,
+        ),
+        inputPaths,
+        sessionPath: judgeSessionPath,
+        stderrPath: join(run.runDir, `judge-${attempt}-stderr.txt`),
+        outputPath: judgeOutputPath,
+        allowedPaths: [judgeWorkspace, run.runDir],
+        protectedPathSearch: false,
+      });
+      if (called.stop) return called;
+      if (!called.retry) break;
+      exit75Count++;
+      if (exit75Count >= MAX_RETRYABLE) return { stop: "third exit 75" };
+      if (!startGateOpen(run, run.config.judge_usd, deps.inFlightReserveSum))
+        return { stop: STOP_CAP };
+    }
+    const resultLine = readJsonLines(run.resultsPath).findLast(
+      (line) => line.agent === PROFILE_RE && line.session === judgeSessionPath,
+    );
+    const diagnosis = parseDiagnosis(resultLine?.text, resultLine?.end);
+    invalidCount += diagnosis.valid ? 0 : 1;
+    if (diagnosis.valid || invalidCount >= MAX_INVALID_DIAGNOSES) {
+      appendJsonLine(run.diagnosesPath, {
+        session: judgeSessionPath,
+        ...diagnosis,
+      });
+      return { stop: null };
+    }
     if (!startGateOpen(run, run.config.judge_usd, deps.inFlightReserveSum))
       return { stop: STOP_CAP };
   }
-  const resultLine = readJsonLines(run.resultsPath).findLast(
-    (line) => line.agent === PROFILE_RE && line.session === judgeSessionPath,
-  );
-  appendJsonLine(run.diagnosesPath, {
-    session: judgeSessionPath,
-    ...parseDiagnosis(resultLine?.text, resultLine?.end),
-  });
-  return { stop: null };
 }
 
 async function evaluateInRoots(run, deps, roots) {

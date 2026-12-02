@@ -2647,7 +2647,10 @@ function fakeDevAgent(options = {}) {
     }
     if (options.judgeWork) options.judgeWork(args);
     writeFileSync(session, options.judgeSession ?? "{}\n");
-    const line = judgeLine(args, options.judgeLine);
+    const line = judgeLine(
+      args,
+      options.judgeLines?.[judgeCalls] ?? options.judgeLine,
+    );
     appendFileSync(output, `${JSON.stringify(line)}\n`);
     judgeCalls++;
     return options.judgeExits?.[judgeCalls - 1] ?? options.judgeExit ?? 0;
@@ -3172,6 +3175,35 @@ test("L4-U12: a diagnosis run that ends budget_end with exit 5 gives an invalid 
   assert.deepEqual(
     run.checks.map((line) => line.pass),
     [true, true],
+  );
+});
+
+test("L4-U12: an invalid diagnosis starts one more attempt, and the valid second attempt is the diagnosis of the run", async (t) => {
+  const noSeverity = '{"findings":[{"aspect":"A7","evidence":"task.md: x"}]}';
+  const run = await runDev(t, { judgeLines: [{ text: noSeverity }] });
+  assert.equal(run.value, 0);
+  assert.deepEqual(
+    run.diagnoses.map((line) => [line.session, line.valid]),
+    [
+      [join(run.runDir, "judge-2.jsonl"), true],
+      [join(run.results, "d1", "2-1", "judge-1.jsonl"), true],
+    ],
+  );
+});
+
+test("L4-U12: a second invalid diagnosis of one run gives the invalid diagnosis line and no third attempt", async (t) => {
+  const run = await runDev(t, { judgeLine: { text: "not json" } });
+  assert.equal(run.value, 0);
+  assert.deepEqual(
+    run.agent.calls.map((args) => args[2]),
+    ["swe@1", "re@1", "re@1", "swe@1", "re@1", "re@1"],
+  );
+  assert.deepEqual(
+    run.diagnoses.map((line) => [line.session, line.valid]),
+    [
+      [join(run.runDir, "judge-2.jsonl"), false],
+      [join(run.results, "d1", "2-1", "judge-2.jsonl"), false],
+    ],
   );
 });
 
