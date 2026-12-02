@@ -116,6 +116,7 @@ const GRADED_RUN_EXITS = [0, 4, 5];
 const EXIT_RETRYABLE = 75;
 const MAX_RETRYABLE = 3;
 const MAX_INVALID_DIAGNOSES = 2;
+const CLASS_RETRYABLE = "retryable";
 const PROMPT_TEXT_PATH_CODE = "cli.run.agent.prompt_text_path";
 const START_REFUSED_CODE = "cli.run.agent.start_refused";
 const TOOL_SANDBOX_REASON = /^reason:\s*(tool_sandbox:.*)$/m;
@@ -1883,13 +1884,24 @@ function startGateOpen(run, usd, inFlightReserveSum = 0) {
   return checkStartGate(sum + inFlightReserveSum, reserve, run.config.cap_usd);
 }
 
+function priorInvalidDiagnoses(run) {
+  const judgePrefix = join(run.runDir, "judge-");
+  return readJsonLines(run.resultsPath).filter(
+    (line) =>
+      line.agent === PROFILE_RE &&
+      line.session?.startsWith(judgePrefix) &&
+      line.class !== CLASS_RETRYABLE &&
+      !parseDiagnosis(line.text, line.end).valid,
+  ).length;
+}
+
 async function runDiagnosis(run, gradingRoot, deps) {
   if (!startGateOpen(run, run.config.judge_usd, deps.inFlightReserveSum))
     return { stop: STOP_CAP };
   const judgeWorkspace = join(gradingRoot, JUDGE_DIR);
   const inputPaths = writeJudgeWorkspace(run, judgeWorkspace);
   let exit75Count = 0;
-  let invalidCount = 0;
+  let invalidCount = priorInvalidDiagnoses(run);
   for (;;) {
     let judgeSessionPath;
     for (;;) {
