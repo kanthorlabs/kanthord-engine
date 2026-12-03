@@ -103,6 +103,11 @@ interface SessionParts {
   resourceLoader: ResourceLoader;
 }
 
+type RuntimeParts = Pick<
+  SessionParts,
+  "pi" | "settingsManager" | "sessionManager" | "resourceLoader"
+>;
+
 function openPathGuards(input: OpenSessionInput): GuardList {
   return (redaction) => [
     homeRelativeCwd(input.hostHome),
@@ -198,7 +203,7 @@ export interface OpenedRuntime {
 
 function runtimeFactory(
   input: SessionPartsInput,
-  parts: SessionParts,
+  parts: RuntimeParts,
 ): CreateAgentSessionRuntimeFactory {
   return async (options) => {
     const services = {
@@ -256,12 +261,66 @@ export async function openSessionRuntime(
   return guardedRuntime(input, openPathGuards(input), {});
 }
 
+async function contractParts(
+  input: SessionPartsInput,
+  extensions: InlineExtension[],
+): Promise<RuntimeParts> {
+  assert.ok(input.cwd);
+  assert.ok(input.systemPrompt);
+  input.context.signal.throwIfAborted();
+  const pi = await withDeadline(loadPi(), input.context);
+  const settingsManager = pi.SettingsManager.inMemory({
+    enableInstallTelemetry: false,
+    enableAnalytics: false,
+  });
+  const sessionManager =
+    input.sessionManager ?? pi.SessionManager.inMemory(input.cwd);
+  const resourceLoader = new pi.DefaultResourceLoader({
+    cwd: input.cwd,
+    agentDir: piAgentDirectory(),
+    settingsManager,
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+    systemPrompt: input.systemPrompt,
+    extensionFactories: extensions,
+  });
+  await withDeadline(resourceLoader.reload(), input.context);
+  const [loadError] = resourceLoader.getExtensions().errors;
+  if (loadError !== undefined)
+    throw new Error(
+      `the extension ${loadError.path} failed to load: ${loadError.error}`,
+    );
+  return { pi, settingsManager, sessionManager, resourceLoader };
+}
+
 export async function openContractRuntime(
-  input: SessionPartsInput & FreshRedaction,
-  guards: GuardList,
+  input: SessionPartsInput,
+  extensions: InlineExtension[],
   onError: ExtensionErrorListener,
-): Promise<OpenedRuntime> {
-  return guardedRuntime(input, guards, { onError });
+): Promise<AgentSessionRuntime> {
+  const parts = await contractParts(input, extensions);
+  const runtime = await withDeadline(
+    parts.pi.createAgentSessionRuntime(runtimeFactory(input, parts), {
+      cwd: input.cwd,
+      agentDir: piAgentDirectory(),
+      sessionManager: parts.sessionManager,
+    }),
+    input.context,
+    (late) => void closeRuntime(late, setupCleanup(input.context)),
+  );
+  try {
+    await withDeadline(
+      runtime.session.bindExtensions({ onError }),
+      input.context,
+    );
+  } catch (error) {
+    await closeRuntime(runtime, setupCleanup(input.context));
+    throw error;
+  }
+  return runtime;
 }
 
 async function guardedRuntime(

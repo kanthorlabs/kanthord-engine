@@ -86,10 +86,19 @@ const STUB_MODEL = "stub-1";
 const LEVEL_OFF = "off";
 
 const AC4_TEXT = `api key ${TEST_K} exposed`;
-const AC4_REDACTED = /^api key <redacted:llm_credential:[^>]+> exposed$/;
 const SECRET_EXPOSED_CODE = "cli.run.agent.secret_exposed";
 const SECRET_RULE = "llm_credential";
 const WARN_COUNT_AC4 = 1;
+const AC24_CONTEXT = `context line\nkey ${TEST_K}\n`;
+const AC24_PROMPT = `use the key ${TEST_K}`;
+const START_REFUSED_CODE = "cli.run.agent.start_refused";
+const MESSAGE_REFUSED_CODE = "cli.run.agent.message_refused";
+const SECRET_FREE_TEXT = "secret_free_text";
+const END_REFUSED = "refused";
+const CLASS_TERMINAL = "terminal";
+const REFUSED_EXIT = 1;
+const NO_CALLS = 0;
+const NO_REQUESTS = 0;
 
 const M3_TEXT = "task prompt text for m3 unique";
 const M5_TEXT = "extra prompt part m5 unique";
@@ -245,7 +254,7 @@ test(
 );
 
 test(
-  "L2-AC4: LLM output stays unchanged, result is redacted, stderr holds rotate warning",
+  "L2-AC4: LLM output stays unchanged in the session file and the result, and stderr holds the rotate warning",
   {
     timeout: TEST_TIMEOUT_MS,
   },
@@ -268,10 +277,7 @@ test(
     assert.equal(warnings1[0]!["rule"], SECRET_RULE);
     assert.equal(warnings1[0]!["count"], WARN_COUNT_AC4);
 
-    const oText1 = readFileSync(fixtures1.O, "utf8");
-    assert.match(String(resultLines(fixtures1.O)[0]!["text"]), AC4_REDACTED);
-    assert.ok(!oText1.includes(TEST_K));
-    assert.ok(!result1.stdout.includes(TEST_K));
+    assert.equal(resultLines(fixtures1.O)[0]!["text"], AC4_TEXT);
     assert.ok(!result1.stderr.includes(TEST_K));
 
     const stub2 = await llmStub(t, [{ kind: "text", text: AC4_TEXT }], "");
@@ -293,8 +299,7 @@ test(
     assert.equal(warnings2[0]!["rule"], SECRET_RULE);
     assert.equal(warnings2[0]!["count"], WARN_COUNT_AC4);
 
-    assert.match(result2.stdout.trimEnd().split("\n").at(-1)!, AC4_REDACTED);
-    assert.ok(!result2.stdout.includes(TEST_K));
+    assert.equal(result2.stdout.trimEnd().split("\n").at(-1), AC4_TEXT);
     assert.ok(!result2.stderr.includes(TEST_K));
   },
 );
@@ -453,5 +458,79 @@ test(
     assert.equal(r["end"], END_COMPLETED);
 
     assert.deepEqual(readdirSync(fixtures.T), []);
+  },
+);
+
+test(
+  "L2-AC24: a system prompt or a message with a secret starts no model call",
+  {
+    timeout: TEST_TIMEOUT_MS,
+  },
+  async (t) => {
+    const variants = [
+      { systemPrompt: true, output: true },
+      { systemPrompt: false, output: true },
+      { systemPrompt: false, output: false },
+    ];
+    for (const variant of variants) {
+      const stub = await llmStub(t, [{ kind: "text", text: "ok" }], "");
+      const fixtures = await buildFixtures(t, stub.baseUrl);
+      const contextPath = join(fixtures.TEST, "context.md");
+      writeFileSync(contextPath, AC24_CONTEXT);
+
+      const result = await spawnCli(fixtures, {
+        prompt: [variant.systemPrompt ? "run task" : AC24_PROMPT],
+        systemPrompt: variant.systemPrompt ? [contextPath] : [],
+        output: variant.output ? undefined : false,
+        signal: t.signal,
+      });
+
+      if (variant.systemPrompt) {
+        assertRefused(result, START_REFUSED_CODE);
+        const reason = result.stderr
+          .split("\n")
+          .find((line) => line.startsWith("reason:"));
+        assert.ok(reason?.includes(SECRET_FREE_TEXT), result.stderr);
+        assert.ok(reason?.includes(SECRET_RULE), result.stderr);
+        assert.deepEqual(resultLines(fixtures.O), []);
+      } else if (variant.output) {
+        assert.equal(result.status, REFUSED_EXIT);
+        const lines = resultLines(fixtures.O);
+        assert.equal(lines.length, ONE_LINE);
+        const line = lines[0]!;
+        assert.equal(line["end"], END_REFUSED);
+        assert.equal(line["class"], CLASS_TERMINAL);
+        assert.equal(line["failure"], null);
+        assert.equal(line["model_calls"], NO_CALLS);
+        assert.equal(line["tool_calls"], NO_CALLS);
+        assert.equal(line["text"], null);
+        const first = result.stderr
+          .split("\n")
+          .find((entry) => entry.length && !entry.startsWith("{"));
+        assert.ok(first?.startsWith(`${MESSAGE_REFUSED_CODE}:`), result.stderr);
+        const reason = result.stderr
+          .split("\n")
+          .find((entry) => entry.startsWith("reason:"));
+        assert.ok(reason?.includes(SECRET_RULE), result.stderr);
+        assert.ok(!readFileSync(fixtures.O, "utf8").includes(TEST_K));
+      } else {
+        assert.equal(result.status, REFUSED_EXIT);
+        const stdoutLines = result.stdout.split("\n");
+        assert.equal(stdoutLines[0], `${SWE_PROFILE} ${END_REFUSED}`);
+        assert.ok(
+          stdoutLines.some(
+            (line) =>
+              line.trim().split(/\s+/).join(" ") === `exit ${REFUSED_EXIT}`,
+          ),
+          result.stdout,
+        );
+      }
+
+      assert.equal(stub.requests.length, NO_REQUESTS);
+      assert.equal(existsSync(fixtures.S), false);
+      assert.ok(!result.stdout.includes(TEST_K));
+      assert.ok(!result.stderr.includes(TEST_K));
+      assert.deepEqual(readdirSync(fixtures.T), []);
+    }
   },
 );

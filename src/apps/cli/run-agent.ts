@@ -77,6 +77,7 @@ import {
   agentExitCode,
   CLASS_NONE,
   handleOpenFailed,
+  printMessageRefused,
   printPostResultDiagnostic,
   printSecretWarnings,
   RunExitCode,
@@ -279,6 +280,7 @@ function emitRunResult(ctx: ResultContext, turnEnd: TurnEnd): void {
 
   printSecretWarnings(turnEnd.warnings);
   if (turnEnd.failure !== null) printPostResultDiagnostic(turnEnd.failure);
+  if (turnEnd.refusal !== null) printMessageRefused(turnEnd.refusal);
 
   if (exitCode !== ExitCode.Success) {
     throw new CommanderError(

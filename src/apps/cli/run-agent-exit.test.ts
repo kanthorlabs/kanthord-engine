@@ -8,6 +8,7 @@ import {
   CLASS_RETRYABLE,
   CLASS_TERMINAL,
   handleOpenFailed,
+  printMessageRefused,
   printOpenFailed,
   printPostResultDiagnostic,
   RunExitCode,
@@ -76,6 +77,35 @@ test("agentExitCode returns 75 for retryable failed", () => {
   assert.equal(
     agentExitCode(RunEnd.Failed, retryableFailure()),
     RunExitCode.Retryable,
+  );
+});
+
+test("L2 unit rule 10: the end refused gives exit 1, the class terminal and cli.run.agent.message_refused", () => {
+  assert.equal(agentExitCode(RunEnd.Refused, null), ExitCode.Failure);
+  assert.equal(agentClassValue(RunEnd.Refused, null), CLASS_TERMINAL);
+  const lines: string[] = [];
+  const original = process.stderr.write.bind(process.stderr);
+  process.stderr.write = (chunk: unknown) => {
+    lines.push(String(chunk));
+    return true;
+  };
+  try {
+    printMessageRefused({
+      rule: "llm_credential",
+      reason: "the message contains possible sensitive data: llm_credential",
+    });
+  } finally {
+    process.stderr.write = original;
+  }
+  const text = lines.join("");
+  assert.ok(text.startsWith("cli.run.agent.message_refused:"), text);
+  assert.ok(
+    text
+      .split("\n")
+      .some(
+        (line) => line.startsWith("reason:") && line.includes("llm_credential"),
+      ),
+    text,
   );
 });
 

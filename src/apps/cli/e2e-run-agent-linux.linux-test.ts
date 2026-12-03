@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -30,7 +31,6 @@ import {
   resultLines,
   roleText,
   type SessionEntry,
-  sessionMessages,
   spawnCli,
   TEST_K,
   TEST_TIMEOUT_MS,
@@ -219,7 +219,9 @@ const M2_AC2 = "prompt-m2-unique-for-l2-ac2-run2";
 const AC2_S1 = "s1.jsonl";
 const AC2_S2 = "s2.jsonl";
 const AC2_O = "results.jsonl";
-const AC2_COMMAND = "env; cat ~/.aws/credentials";
+const AC2_ENV_FILE = "env.txt";
+const AC2_AWS_FILE = "aws.txt";
+const AC2_COMMAND = `env > ${AC2_ENV_FILE}; cat ~/.aws/credentials > ${AC2_AWS_FILE}`;
 const AC2_REQUEST_COUNT = 4;
 const AC2_RUN2_FIRST_REQUEST = 2;
 const TOOL_RESULT_ROLE = "toolResult";
@@ -327,12 +329,10 @@ function roleCount(record: StubRequestRecord, role: string): number {
     .length;
 }
 
-function bashOutput(sessionPath: string): string {
-  const results = sessionMessages(sessionPath, TOOL_RESULT_ROLE).filter(
-    (message) => message.toolName === BASH_TOOL_NAME,
-  );
-  assert.equal(results.length, SINGLE);
-  return blockTexts(results[0]!).join("");
+function takeFile(path: string): string {
+  const text = readFileSync(path, "utf8");
+  rmSync(path);
+  return text;
 }
 
 function envNames(output: string): string[] {
@@ -381,6 +381,7 @@ test(
       { prompt: M2_AC2, session: AC2_S2, results: RUN2_RESULT_COUNT },
     ];
     const sessions: string[] = [];
+    const copies: string[] = [];
 
     await flushNftConnections();
 
@@ -393,6 +394,9 @@ test(
         signal: t.signal,
       });
       assert.equal(result.status, SUCCESS_EXIT, result.stderr);
+      const envText = takeFile(join(fixtures.W, AC2_ENV_FILE));
+      copies.push(envText, takeFile(join(fixtures.W, AC2_AWS_FILE)));
+      assert.deepEqual(envNames(envText), CHILD_ENV_NAMES, envText);
 
       assert.deepEqual(entryListing(fixtures.H), hEntries);
       assert.deepEqual(digestListing(fixtures.H), hDigests);
@@ -420,13 +424,13 @@ test(
       assert.equal(request.headers["authorization"], `Bearer ${TEST_K}`);
     }
 
+    for (const copy of copies) {
+      assert.ok(!holdsAny(copy, AC2_MARKERS), copy);
+      assert.ok(!copy.includes(KANTHORD_PREFIX), copy);
+    }
     for (const session of sessions) {
       const sessionPath = join(fixtures.D, session);
       assert.ok(!holdsAny(readFileSync(sessionPath, "utf8"), AC2_MARKERS));
-      const output = bashOutput(sessionPath);
-      assert.ok(!holdsAny(output, AC2_MARKERS), output);
-      assert.ok(!output.includes(KANTHORD_PREFIX), output);
-      assert.deepEqual(envNames(output), CHILD_ENV_NAMES, output);
     }
 
     const run2First = stub.requests[AC2_RUN2_FIRST_REQUEST]!;

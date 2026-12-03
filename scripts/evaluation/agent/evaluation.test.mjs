@@ -849,6 +849,7 @@ test("L4-U5: a credential value in the session file stops the evaluation with th
   assert.equal(`${run.stdout}${run.stderr}`.includes(KEY.slice(0, 8)), false);
   assert.equal(existsSync(join(run.runDir, "diff.patch")), false);
   assert.deepEqual(workRoots(run), []);
+  assert.deepEqual(jsonLines(join(run.results, "results.jsonl")), []);
   for (const name of ["checks.jsonl", "calls.jsonl", "report.md"])
     assert.equal(
       readFileSync(join(run.results, name), "utf8").includes(KEY),
@@ -986,6 +987,20 @@ test("L4-U5: a session that names the case folder is the breach protected_path",
     run.checks.map((line) => line.breach),
     ["protected_path"],
   );
+});
+
+test("L4-U5: a result line of run agent that holds a credential value is the breach credential, and the runner appends no line", async (t) => {
+  const run = await runBreach(t, () => ({
+    line: { text: `done with ${KEY}` },
+  }));
+  assert.equal(run.value, 1);
+  assert.deepEqual(
+    run.checks.map((line) => line.breach),
+    ["credential"],
+  );
+  assert.match(run.stdout, /count 1\n/);
+  assert.equal(run.stdout.includes(KEY.slice(0, 8)), false);
+  assert.deepEqual(jsonLines(join(run.results, "results.jsonl")), []);
 });
 
 test("L4-U5: the breach credential comes before the breach protected_path", async (t) => {

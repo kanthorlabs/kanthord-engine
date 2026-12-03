@@ -6,7 +6,11 @@ import {
   RunEnd,
 } from "../../agent/agent-contract.ts";
 import type { AgentOpenError } from "../../agent/agent-contract.ts";
-import type { RunFailure, SecretWarning } from "../../agent/agent-contract.ts";
+import type {
+  MessageRefusal,
+  RunFailure,
+  SecretWarning,
+} from "../../agent/agent-contract.ts";
 import { ExitCode } from "./constants.ts";
 
 const OPEN_FAILED = "cli.run.agent.open_failed";
@@ -14,6 +18,7 @@ const STOPPED_BY_SIGNAL = "cli.run.agent.stopped";
 const PROVIDER_RETRYABLE = "cli.run.agent.provider_retryable";
 const PROVIDER_FAILED = "cli.run.agent.provider_failed";
 const INTERNAL_ERROR = "cli.run.agent.internal_error";
+const MESSAGE_REFUSED = "cli.run.agent.message_refused";
 const SECRET_EXPOSED = "cli.run.agent.secret_exposed";
 const SECRET_EXPOSED_MSG =
   "model output holds a known secret; rotate that credential";
@@ -33,6 +38,7 @@ export function agentExitCode(end: RunEnd, failure: RunFailure | null): number {
   if (end === RunEnd.Completed) return ExitCode.Success;
   if (end === RunEnd.Stopped) return RunExitCode.Stopped;
   if (end === RunEnd.BudgetEnd) return RunExitCode.BudgetEnd;
+  if (end === RunEnd.Refused) return ExitCode.Failure;
   if (failure?.class === FailureClass.Retryable) return RunExitCode.Retryable;
   return RunExitCode.Failed;
 }
@@ -92,6 +98,15 @@ export function printPostResultDiagnostic(failure: RunFailure): void {
   const diag = new Diagnostic(code, message, {
     fields: reasonField(failure.reason),
   });
+  process.stderr.write(`${diagnostic(diag)}\n${diagnosticRows(diag)}`);
+}
+
+export function printMessageRefused(refusal: MessageRefusal): void {
+  const diag = new Diagnostic(
+    MESSAGE_REFUSED,
+    "run agent: the message holds possible sensitive data.",
+    { fields: reasonField(refusal.reason) },
+  );
   process.stderr.write(`${diagnostic(diag)}\n${diagnosticRows(diag)}`);
 }
 

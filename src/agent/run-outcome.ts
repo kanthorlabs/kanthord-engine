@@ -6,6 +6,7 @@ import {
   providerFailureOf,
 } from "../scheduler/contract.ts";
 import type { SecretWarning } from "./secret-scan.ts";
+import type { SCAN_FAILED, SensitiveRule } from "./sensitive-text.ts";
 
 const TOOL_CALL_PART = "toolCall";
 
@@ -14,6 +15,7 @@ export const RunEnd = {
   BudgetEnd: "budget_end",
   Stopped: "stopped",
   Failed: "failed",
+  Refused: "refused",
 } as const;
 export type RunEnd = (typeof RunEnd)[keyof typeof RunEnd];
 
@@ -37,9 +39,15 @@ export interface TurnEnd {
   end: RunEnd;
   budgetReached: BudgetLimit | null;
   failure: RunFailure | null;
+  refusal: MessageRefusal | null;
   text: string | null;
   totals: RunTotals;
   warnings: readonly SecretWarning[];
+}
+
+export interface MessageRefusal {
+  rule: SensitiveRule | typeof SCAN_FAILED;
+  reason: string;
 }
 
 export interface RunFailure {
@@ -71,6 +79,7 @@ export interface TurnEndInput {
   budgetReached: BudgetLimit | null;
   stopped: boolean;
   failure: FailureInput | null;
+  refusal: MessageRefusal | null;
   text: string | null;
   totals: RunTotals;
   warnings: readonly SecretWarning[];
@@ -118,12 +127,25 @@ export function addMessageTotals(
 }
 
 export function buildTurnEnd(input: TurnEndInput): TurnEnd {
-  const { budgetReached, stopped, failure, text, totals, warnings } = input;
+  const { budgetReached, stopped, failure, refusal, text, totals, warnings } =
+    input;
+  if (refusal !== null) {
+    return {
+      end: RunEnd.Refused,
+      budgetReached: null,
+      failure: null,
+      refusal,
+      text,
+      totals,
+      warnings,
+    };
+  }
   if (budgetReached !== null) {
     return {
       end: RunEnd.BudgetEnd,
       budgetReached,
       failure: null,
+      refusal: null,
       text,
       totals,
       warnings,
@@ -134,6 +156,7 @@ export function buildTurnEnd(input: TurnEndInput): TurnEnd {
       end: RunEnd.Stopped,
       budgetReached: null,
       failure: null,
+      refusal: null,
       text,
       totals,
       warnings,
@@ -147,6 +170,7 @@ export function buildTurnEnd(input: TurnEndInput): TurnEnd {
       end: RunEnd.Failed,
       budgetReached: null,
       failure: { kind, class: FailureClass.Terminal, reason: failure.reason },
+      refusal: null,
       text,
       totals,
       warnings,
@@ -156,6 +180,7 @@ export function buildTurnEnd(input: TurnEndInput): TurnEnd {
     end: RunEnd.Completed,
     budgetReached: null,
     failure: null,
+    refusal: null,
     text,
     totals,
     warnings,

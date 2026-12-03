@@ -198,13 +198,33 @@ checks run before the session opens.
 | `cli.run.agent.session_directory_mode`    | The parent directory has a group or other write bit.   |
 | `cli.run.agent.session_place`             | The path is inside the workspace or the pi directory.  |
 
-- No input entry of the session file holds a known secret. The redaction marker
-  takes its place.
+- No input entry of the session file holds a secret that the secret guard
+  finds. A secret is a known secret of the run or a text that a pattern rule
+  matches. The guard blocks the text that holds a secret. It never replaces the
+  secret in the text.
+- A value under the exact name `PWD` or `OLDPWD` at a line start gives no
+  finding. A line start is the start of the text or the point after a real line
+  break. Inside a JSON text, a line break is the escape `\n`, so this rule does
+  not apply there. A `PWD=<path>` line inside a JSON text thus can block the
+  text.
+- The run blocks a tool call whose input holds a known secret. The tool result
+  is the input text below.
+- A tool result with a secret reaches the model and the session file as the
+  result text below.
+- A provider error text with a secret becomes the failure text below. The
+  `reason` row of a failure holds the same text.
 - The session file keeps LLM output unchanged. When LLM output holds a known
   secret, stderr gets one JSON line with the code
   `cli.run.agent.secret_exposed`, the `rule` and the `count`. Rotate that
   credential.
-- The run blocks a tool call whose input holds a known secret.
+
+The blocked texts, with `<rule>` as the rule of the finding:
+
+```text
+input:   blocked: the input holds a value of a known credential: <rule>. No tool receives this value.
+result:  blocked: the tool ran, and its output contains possible sensitive data: <rule>. Do not read this content again.
+failure: blocked: the failure reason contains possible sensitive data: <rule>.
+```
 
 ### Start preconditions
 
@@ -219,8 +239,12 @@ starts with the precondition id.
 | `git_worktree`        | For each root, `git rev-parse --show-toplevel` exits `0` and prints the real path of the root.                        |
 | `git_clean`           | For each root, `git --no-optional-locks status --porcelain=v1 --untracked-files=normal` exits `0` and prints nothing. |
 | `tool_sandbox`        | The steps of the start probe of [Tool sandbox](#tool-sandbox) pass.                                                   |
+| `secret_free_text`    | The system prompt holds no secret that the secret guard finds, and the scan does not fail.                            |
 
-- `swe@1` checks all four. `re@1` and `env@1` check `workspace_directory` and
+- The run checks `secret_free_text` first, for each profile. Its `reason` row
+  names the rule of the finding. A failed scan gives the rule `scan_failed`.
+- Then `swe@1` checks `workspace_directory`, `git_worktree`, `git_clean` and
+  `tool_sandbox`. `re@1` and `env@1` check `workspace_directory` and
   `tool_sandbox`. `tool_sandbox` is the last check of each profile.
 - `git_worktree` requires the root to be the top level of its worktree. A
   subdirectory of a worktree fails.
@@ -347,16 +371,18 @@ With `--output <path>`, the run appends one JSON line with these fields:
 `session`, `end`, `class`, `failure`, `duration_ms`, `model_calls`,
 `tool_calls`, `usage`, `list_price_usd` and `text`.
 
-- `end` is `completed`, `budget_end`, `stopped` or `failed`.
-- `class` is `null` for `completed`, `retryable` for a failure that pi retries,
-  and `terminal` for each other end.
+- `end` is `completed`, `budget_end`, `stopped`, `failed` or `refused`. The end
+  `refused` means that the message holds a secret. The model gets no request.
+  The end `refused` creates no session file. `session` names the path only.
+- `class` is `null` for `completed`, `retryable` for a failure that pi
+  classifies as retryable, and `terminal` for each other end.
 - `failure` is the failure kind for the end `failed`, for example
   `bad_request`, `unauthorized` or `internal`. Else it is `null`.
 - `budget` is `{ "wall_ms", "usd" }`, and `usd` is the cost budget or `null`.
 - `input_digest` covers the prompt part texts, the context part texts, the
   model selection and the budget. It holds no path.
-- `text` is the last assistant text. A known secret shows as the redaction
-  marker.
+- `text` is the last assistant text as the model gave it, a known secret
+  included. It is `null` when the run has no assistant text.
 
 The run refuses an output file with a wrong parent directory, owner, mode or
 type with `cli.run.agent.output_invalid`. It refuses an output path inside the
@@ -384,21 +410,26 @@ A later try also needs a workspace that passes the start preconditions.
 - `run agent` retries nothing by itself. pi retries a retryable error up to 3
   times inside the session, with a base delay of 2 seconds.
 - The class applies to the error after the last pi retry.
+- pi does not retry a provider error whose text holds a secret. The class
+  still comes from the raw error text.
 - The wait of each pi retry counts against the wall budget. The first budget
   limit (wall or usd) that fires during a retry gives `budget_end` and exit `4`.
 
 ### Exit codes
 
-| Exit | Cause                                                                     |
-| ---- | ------------------------------------------------------------------------- |
-| `0`  | The end `completed`.                                                      |
-| `1`  | A refusal, a failed open (`cli.run.agent.open_failed`) or a syntax error. |
-| `2`  | The end `stopped`: one SIGINT or SIGTERM stops the turn.                  |
-| `4`  | The end `budget_end`: the first budget limit (wall or usd) fired.         |
-| `5`  | The end `failed` with a terminal failure.                                 |
-| `75` | The end `failed` with a retryable failure.                                |
+| Exit | Cause                                                             |
+| ---- | ----------------------------------------------------------------- |
+| `0`  | The end `completed`.                                              |
+| `1`  | A refusal, the end `refused`, a failed open or a syntax error.    |
+| `2`  | The end `stopped`: one SIGINT or SIGTERM stops the turn.          |
+| `4`  | The end `budget_end`: the first budget limit (wall or usd) fired. |
+| `5`  | The end `failed` with a terminal failure.                         |
+| `75` | The end `failed` with a retryable failure.                        |
 
-- A refusal writes no result.
+- A refusal writes no result. A failed open writes `cli.run.agent.open_failed`
+  and no result.
+- The end `refused` writes the result, then `cli.run.agent.message_refused`
+  with the `reason` row. The row names the text and the rule, never the value.
 - The end `failed` writes one diagnostic after the result:
   `cli.run.agent.provider_retryable`, `cli.run.agent.provider_failed` or
   `cli.run.agent.internal_error`, with the `reason` row.

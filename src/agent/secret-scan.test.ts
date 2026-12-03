@@ -80,7 +80,7 @@ test("L3-U19: sessionSecrets keeps a value that the source no longer gives", asy
   await assert.rejects(findSecret("no secret", secrets));
 });
 
-test("L3-U19: PWD and OLDPWD give no env_assignment finding and a longer name gives one", async () => {
+test("L3-U19: PWD and OLDPWD give no env_assignment finding and DB_PWD gives one", async () => {
   const directories = [
     j("PWD=", HOME),
     j("OLDPWD=", HOME),
