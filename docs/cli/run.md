@@ -201,8 +201,12 @@ checks run before the session opens.
 - No input entry of the session file holds a secret that the secret guard
   finds. A secret is a known secret of the run or a text that a pattern rule
   matches. The guard blocks the text that holds a secret. It never replaces the
-  secret in the text. A value under the exact name `PWD` or `OLDPWD` at a line
-  start gives no finding.
+  secret in the text.
+- A value under the exact name `PWD` or `OLDPWD` at a line start gives no
+  finding. A line start is the start of the text or the point after a real line
+  break. Inside a JSON text, a line break is the escape `\n`, so this rule does
+  not apply there. A `PWD=<path>` line inside a JSON text thus can block the
+  text.
 - The run blocks a tool call whose input holds a known secret. The tool result
   is the input text below.
 - A tool result with a secret reaches the model and the session file as the

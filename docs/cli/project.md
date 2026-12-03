@@ -877,7 +877,7 @@ The environment state shows the repair with two fields. `repairs` is the number 
 
 A session that fails logs `project.onboarding.session_failed` with the binding and the digest. The error does not stop the server.
 
-The first message of `env@1` holds the failure of the proof. When that message holds a known secret or a text that a pattern rule matches, the agent refuses the send. The session ends with no model call, and the failure stays for the human. A system prompt of `env@1` with a secret refuses the open with the precondition `secret_free_text`.
+The first message of `env@1` holds the failure of the proof. When that message holds a known secret or a text that a pattern rule matches, the agent refuses the send. The message is a JSON text, so each line break of the tail is the escape `\n`. The guard skips a `PWD` or `OLDPWD` value only at the start of a text or after a real line break, so a `PWD=<path>` line of the tail can refuse the send. A tool result that is a JSON text with such a line is blocked the same way. The session ends with no model call, and the failure stays for the human. A system prompt of `env@1` with a secret refuses the open with the precondition `secret_free_text`.
 
 ### Environment secrets
 
