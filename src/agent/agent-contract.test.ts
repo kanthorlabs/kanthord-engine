@@ -87,6 +87,7 @@ const SINGLE = 1;
 const PAIR = 2;
 const USD_LIMIT = 0.000001;
 const MSG_UNAUTHORIZED = "Unauthorized";
+const MSG_UNAUTHORIZED_STATUS = "401 Unauthorized";
 const TOOL_RESULT_ROLE = "toolResult";
 const SEQUENTIAL_FILE = "sequential.txt";
 const OVERLAP_REASON = "tool_sandbox: an open place overlaps a denied place";
@@ -386,6 +387,10 @@ test("L1 U18: a failure reason and an open error with K become the blocked text 
         stopReason: "error",
         errorMessage: `429 Too Many Requests: ${K}`,
       }),
+      fauxAssistantMessage("", {
+        stopReason: "error",
+        errorMessage: MSG_UNAUTHORIZED_STATUS,
+      }),
     ],
     knownSecrets: WITH_SECRET,
   });
@@ -397,6 +402,12 @@ test("L1 U18: a failure reason and an open error with K become the blocked text 
     reason: blocked,
   });
   assert.equal(provider.scripted.calls.length, SINGLE);
+  const raw = await provider.run.send("again", { work: null });
+  assert.deepEqual(raw.failure, {
+    kind: ProviderFailure.Unauthorized,
+    class: FailureClass.Terminal,
+    reason: MSG_UNAUTHORIZED_STATUS,
+  });
 
   const { agentInput } = await makeInput(t, {
     script: [fauxAssistantMessage("done")],
