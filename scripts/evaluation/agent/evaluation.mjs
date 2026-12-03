@@ -39,7 +39,15 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { isolatedGitEnvironment } from "../../../dist/kernel/git-environment.js";
 import { directories } from "../../../dist/kernel/xdg.js";
-import { findPatternText } from "../../../dist/agent/sensitive-text.js";
+import {
+  findPatternText,
+  SCAN_FAILED,
+  SensitiveRule,
+} from "../../../dist/agent/sensitive-text.js";
+import {
+  TOOL_RESULT_BLOCKED_AFTER,
+  TOOL_RESULT_BLOCKED_BEFORE,
+} from "../../../dist/agent/hooks/secret-guard.js";
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const ENGINE_ROOT = resolve(dirname(SCRIPT_PATH), "../../..");
@@ -158,6 +166,7 @@ const TRANSCRIPT_TOOL_RESULT_LIMIT = 4000;
 const TRANSCRIPT_ENTRY_TYPE = "message";
 const TOOL_RESULT_ROLE = "toolResult";
 const TEXT_PART = "text";
+const BLOCKED_RULES = new Set([...Object.values(SensitiveRule), SCAN_FAILED]);
 const TOOL_CALL_PART = "toolCall";
 const SEVERITIES_NOT_GOOD = ["high", "medium"];
 const DIAGNOSED_ASPECTS = ["A5", "A6", "A7", "A9"];
@@ -798,6 +807,41 @@ function transcriptSection(raw) {
     messageText(message),
     "",
   ];
+}
+
+function blockedText(text) {
+  if (
+    !text.startsWith(TOOL_RESULT_BLOCKED_BEFORE) ||
+    !text.endsWith(TOOL_RESULT_BLOCKED_AFTER)
+  )
+    return false;
+  return BLOCKED_RULES.has(
+    text.slice(
+      TOOL_RESULT_BLOCKED_BEFORE.length,
+      text.length - TOOL_RESULT_BLOCKED_AFTER.length,
+    ),
+  );
+}
+
+function blockedEntry(raw) {
+  let entry;
+  try {
+    entry = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  if (entry?.type !== TRANSCRIPT_ENTRY_TYPE || !isObject(entry.message))
+    return false;
+  const { role, isError, content } = entry.message;
+  if (role !== TOOL_RESULT_ROLE || isError !== true) return false;
+  if (!Array.isArray(content)) return false;
+  const texts = content.filter((part) => part?.type === TEXT_PART);
+  return blockedText(texts.map((part) => part.text).join(""));
+}
+
+export function blockedResultCount(sessionPath) {
+  const text = existsSync(sessionPath) ? readFileSync(sessionPath, "utf8") : "";
+  return text.split("\n").filter(Boolean).filter(blockedEntry).length;
 }
 
 export function writeTranscript(sessionPath, transcriptPath) {
@@ -1937,12 +1981,16 @@ async function runDiagnosis(run, gradingRoot, deps) {
     const resultLine = readJsonLines(run.resultsPath).findLast(
       (line) => line.agent === PROFILE_RE && line.session === judgeSessionPath,
     );
-    const diagnosis = parseDiagnosis(resultLine?.text, resultLine?.end);
+    const blocked = blockedResultCount(judgeSessionPath);
+    const diagnosis = blocked
+      ? { valid: false, findings: [] }
+      : parseDiagnosis(resultLine?.text, resultLine?.end);
     invalidCount += diagnosis.valid ? 0 : 1;
-    if (diagnosis.valid || invalidCount >= MAX_INVALID_DIAGNOSES) {
+    if (diagnosis.valid || blocked || invalidCount >= MAX_INVALID_DIAGNOSES) {
       appendJsonLine(run.diagnosesPath, {
         session: judgeSessionPath,
         ...diagnosis,
+        blocked,
       });
       return { stop: null };
     }
@@ -2615,6 +2663,11 @@ function diagnosisLines(report) {
   }
   const invalid = report.diagnoses.filter((line) => !line.valid).length;
   lines.push(`invalid diagnoses: ${invalid}`);
+  const blocked = report.diagnoses.reduce(
+    (sum, line) => sum + (line.blocked ?? 0),
+    0,
+  );
+  lines.push(`blocked tool results: ${blocked}`);
   return lines;
 }
 

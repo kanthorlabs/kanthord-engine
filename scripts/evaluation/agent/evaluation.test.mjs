@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import {
   blend100,
+  blockedResultCount,
   breachCheckLine,
   budgetText,
   buildReport,
@@ -84,6 +85,10 @@ import {
   writeManifest,
   writeTranscript,
 } from "./evaluation.mjs";
+import {
+  TOOL_RESULT_BLOCKED_AFTER,
+  TOOL_RESULT_BLOCKED_BEFORE,
+} from "../../../dist/agent/hooks/secret-guard.js";
 
 const ENGINE_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const DIST_MAIN = join(ENGINE_ROOT, "dist", "main.js");
@@ -3122,11 +3127,13 @@ test("a dev evaluation diagnoses each run in the judge workspace of the grading 
       session: join(run.runDir, "judge-1.jsonl"),
       valid: true,
       findings: [FINDING],
+      blocked: 0,
     },
     {
       session: join(run.results, "d1", "2-1", "judge-1.jsonl"),
       valid: true,
       findings: [FINDING],
+      blocked: 0,
     },
   ]);
   assert.deepEqual(readdirSync(run.runDir).sort(), [
@@ -3209,6 +3216,75 @@ test("L4-U12: a second invalid diagnosis of one run gives the invalid diagnosis 
       [join(run.results, "d1", "2-1", "judge-2.jsonl"), false],
     ],
   );
+});
+
+function judgeEntry(text, isError) {
+  return JSON.stringify({
+    type: "message",
+    id: "e1",
+    message: {
+      role: "toolResult",
+      toolCallId: "c1",
+      toolName: "read",
+      content: [{ type: "text", text }],
+      isError,
+      timestamp: 1,
+    },
+  });
+}
+
+test("L4-U29: blocked read: a judge session with a blocked tool result gives valid false and the count", async (t) => {
+  const blockedOf = (rule) =>
+    `${TOOL_RESULT_BLOCKED_BEFORE}${rule}${TOOL_RESULT_BLOCKED_AFTER}`;
+  const blocked = blockedOf("saas_token");
+  const dir = tempDir(t);
+  const countOf = (lines) => {
+    const path = join(dir, "judge.jsonl");
+    writeFileSync(path, `${lines.join("\n")}\n`);
+    return blockedResultCount(path);
+  };
+  assert.equal(countOf([judgeEntry(blocked, true)]), 1);
+  assert.equal(countOf([judgeEntry(blockedOf("scan_failed"), true)]), 1);
+  assert.equal(countOf([judgeEntry(blocked, false)]), 0);
+  assert.equal(
+    countOf([judgeEntry(`${TOOL_RESULT_BLOCKED_BEFORE}saas_token.`, true)]),
+    0,
+  );
+  assert.equal(countOf([judgeEntry(blockedOf("not_a_rule"), true)]), 0);
+  assert.equal(countOf([judgeEntry("no secret", true), "{}"]), 0);
+  const run = await runDev(t, {
+    judgeSession: `${judgeEntry(blocked, true)}\n`,
+    judgeLine: { text: diagnosisText([FINDING]) },
+  });
+  assert.equal(run.value, 0);
+  assert.deepEqual(
+    run.agent.calls.map((args) => args[2]),
+    ["swe@1", "re@1", "swe@1", "re@1"],
+  );
+  assert.deepEqual(run.diagnoses, [
+    {
+      session: join(run.runDir, "judge-1.jsonl"),
+      valid: false,
+      findings: [],
+      blocked: 1,
+    },
+    {
+      session: join(run.results, "d1", "2-1", "judge-1.jsonl"),
+      valid: false,
+      findings: [],
+      blocked: 1,
+    },
+  ]);
+  await reportEvaluation(run.start(["--evaluation", "e"]));
+  const report = readFileSync(join(run.results, "report.md"), "utf8");
+  assert.match(report, /^blocked tool results: 2$/m);
+  assert.match(report, /^invalid diagnoses: 2$/m);
+  const quiet = devReport(
+    ["c1"],
+    [checkLine("c1", 1)],
+    [diagnosisLine("c1", 1, [])],
+  );
+  assert.match(quiet.text, /^blocked tool results: 0$/m);
 });
 
 test("L4-U12: a diagnosis that ends budget_end starts one more attempt, and the valid second attempt is the diagnosis of the run", async (t) => {
@@ -5550,7 +5626,7 @@ test("L4-U28: report.sh refuses a parent or an A/A pair with another jobs", asyn
   assert.equal(resumedOne.error, undefined);
 });
 
-test("L4-U29: spawnToPromise kills the child group on abort", async (t) => {
+test("L4-U26: spawnToPromise kills the child group on abort", async (t) => {
   const root = tempDir(t);
   const stderrPath = join(root, "stderr.txt");
   const fd = openSync(stderrPath, "w", 0o600);
