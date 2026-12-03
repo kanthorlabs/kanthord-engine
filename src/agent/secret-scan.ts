@@ -19,7 +19,7 @@ export interface SecretFinding {
 }
 
 const DIRECTORY_ASSIGNMENT =
-  /^[^\S\n]*(?:[^\s:;=]+:\d+:)?[^\S\n]*(?:-[^\S\n]+|export[^\S\n]+)?(?:OLD)?PWD(?:=|:[^\S\n]+)["']?$/;
+  /^[^\S\n]*(?:[^\s:;=]+:\d+:[^\S\n]*)?(?:-[^\S\n]+|export[^\S\n]+)?(?:OLD)?PWD(?:=|:[^\S\n]+)["']?$/;
 const LINE_BREAK = "\n";
 
 export function sessionSecrets(source: KnownSecrets): KnownSecrets {

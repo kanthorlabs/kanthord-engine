@@ -22,6 +22,7 @@ const JWT = j(
   ".dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
 );
 const NO_SECRETS: KnownSecrets = async () => [];
+const LINEAR_SCAN_LIMIT_MS = 5_000;
 
 function source(secrets: string[]) {
   const current = { secrets, fail: false };
@@ -112,10 +113,7 @@ test("regression: the PWD skip hides no finding of another rule in the value", a
       j("PWD=/home/user;password=", "Hb5tR8wQ2nM6"),
       SensitiveRule.ConnectionSecret,
     ],
-    [
-      j("x;PWD=y:1:API_TOKEN=", "Hb5tR8wQ2nM6vX9k"),
-      SensitiveRule.EnvAssignment,
-    ],
+    [j("PWD=API_TOKEN=", "Hb5tR8wQ2nM6vX9k"), SensitiveRule.EnvAssignment],
   ];
   for (const [text, rule] of cases)
     assert.deepEqual(await findSecret(text, NO_SECRETS), { rule }, text);
@@ -151,4 +149,13 @@ test("L3-U19: a short PWD or OLDPWD at the line start gives no finding and a mid
     j("echo $PWD; PWD=", HOME),
   ])
     assert.notEqual(await findSecret(text, NO_SECRETS), null, text);
+});
+
+test("regression: a long run of spaces before a finding gives the finding in linear time", async () => {
+  const text = j(" ".repeat(1_000_000), "API_TOKEN=", "Hb5tR8wQ2nM6vX9k");
+  const started = performance.now();
+  assert.deepEqual(await findSecret(text, NO_SECRETS), {
+    rule: SensitiveRule.EnvAssignment,
+  });
+  assert.ok(performance.now() - started < LINEAR_SCAN_LIMIT_MS);
 });
