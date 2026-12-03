@@ -373,6 +373,7 @@ With `--output <path>`, the run appends one JSON line with these fields:
 
 - `end` is `completed`, `budget_end`, `stopped`, `failed` or `refused`. The end
   `refused` means that the message holds a secret. The model gets no request.
+  The end `refused` creates no session file. `session` names the path only.
 - `class` is `null` for `completed`, `retryable` for a failure that pi
   classifies as retryable, and `terminal` for each other end.
 - `failure` is the failure kind for the end `failed`, for example
