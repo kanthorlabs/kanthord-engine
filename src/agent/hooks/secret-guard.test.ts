@@ -486,3 +486,55 @@ test("L1 U10: the guard gives one rotate warning with the count and changes no m
   for (const other of quiet) await fire("message_end", { message: other });
   assert.equal(state.warnings.length, ONE_WARNING);
 });
+
+test("regression: the guard drops the diagnostics of a provider error with a finding", async () => {
+  const state = freshState();
+  const fire = handlersOf(secretGuard(sourceOf([K]).read, state));
+  const bare = (errorMessage: string) => ({
+    role: ASSISTANT_ROLE,
+    content: [],
+    stopReason: "error",
+    errorMessage,
+    timestamp: 1,
+  });
+  const error = (errorMessage: string, message: string) => ({
+    ...bare(errorMessage),
+    diagnostics: [
+      {
+        type: "provider_transport_failure",
+        timestamp: 1,
+        error: { name: "Error", message },
+      },
+    ],
+  });
+  assert.deepEqual(
+    await fire("message_end", {
+      message: error(
+        j("429 rate limit reached for key ", K),
+        j("request with key ", K),
+      ),
+    }),
+    {
+      message: bare(FAILURE_REASON_BLOCKED(SensitiveRule.LlmCredential)),
+    },
+  );
+  assert.equal(state.failure?.kind, ProviderFailure.RateLimited);
+  assert.equal(state.failure?.class, FailureClass.Retryable);
+
+  state.failure = null;
+  for (const message of [
+    j("request with key ", K),
+    j("request with key ", AWS_KEY_ID),
+  ])
+    assert.deepEqual(
+      await fire("message_end", { message: error("503 unavailable", message) }),
+      { message: bare("503 unavailable") },
+    );
+  assert.equal(state.failure, null);
+  assert.equal(
+    await fire("message_end", {
+      message: error("503 unavailable", "connection reset"),
+    }),
+    undefined,
+  );
+});

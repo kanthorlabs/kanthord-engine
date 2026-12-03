@@ -128,6 +128,12 @@ async function recordWarning(
   if (count) state.warnings.push({ rule: SensitiveRule.LlmCredential, count });
 }
 
+function withoutDiagnostics(message: AssistantMessage): AssistantMessage {
+  const kept = { ...message };
+  delete kept.diagnostics;
+  return kept;
+}
+
 async function guardedAssistant(
   message: AssistantMessage,
   scan: EndScan,
@@ -135,15 +141,23 @@ async function guardedAssistant(
   const { secrets, state, contextWindow } = scan;
   await recordWarning(message, secrets, state);
   const raw = message.errorMessage;
-  if (!isString(raw)) return undefined;
-  const rule = await blockedRule(raw, secrets);
-  if (!rule) return undefined;
-  state.failure = {
-    message,
-    kind: providerFailureOf(raw),
-    class: providerFailureClass(message, contextWindow),
-  };
-  return { ...message, errorMessage: FAILURE_REASON_BLOCKED(rule) };
+  if (isString(raw)) {
+    const rule = await blockedRule(raw, secrets);
+    if (rule) {
+      state.failure = {
+        message,
+        kind: providerFailureOf(raw),
+        class: providerFailureClass(message, contextWindow),
+      };
+      return {
+        ...withoutDiagnostics(message),
+        errorMessage: FAILURE_REASON_BLOCKED(rule),
+      };
+    }
+  }
+  if (message.diagnostics === undefined) return undefined;
+  const rule = await blockedRule(message.diagnostics, secrets);
+  return rule ? withoutDiagnostics(message) : undefined;
 }
 
 async function guardedEnd(
@@ -161,9 +175,15 @@ async function guardedEnd(
 function failedEnd(message: AgentMessage): AgentMessage | undefined {
   if (message.role === TOOL_RESULT_ROLE)
     return blockedResult(message, SCAN_FAILED);
-  if (message.role !== ASSISTANT_ROLE || !isString(message.errorMessage))
-    return undefined;
-  return { ...message, errorMessage: FAILURE_REASON_BLOCKED(SCAN_FAILED) };
+  if (message.role !== ASSISTANT_ROLE) return undefined;
+  if (isString(message.errorMessage))
+    return {
+      ...withoutDiagnostics(message),
+      errorMessage: FAILURE_REASON_BLOCKED(SCAN_FAILED),
+    };
+  return message.diagnostics === undefined
+    ? undefined
+    : withoutDiagnostics(message);
 }
 
 export function secretGuard(
