@@ -20,6 +20,7 @@ import {
 import type {
   ExtensionAPI,
   InlineExtension,
+  ResourceLoader,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -35,15 +36,21 @@ import {
   survivingCommands,
   uniqueSleepCommand,
 } from "./test-support.ts";
-import { getProfile, WorkerTool } from "./catalog.ts";
-import { SensitiveRule } from "./sensitive-text.ts";
-import { createRedaction } from "./redaction.ts";
+import { getProfile, StartPrecondition, WorkerTool } from "./catalog.ts";
+import { SCAN_FAILED, SensitiveRule } from "./sensitive-text.ts";
 import type { KnownSecrets } from "./secret-scan.ts";
+import { ProviderFailure } from "../scheduler/contract.ts";
+import {
+  FAILURE_REASON_BLOCKED,
+  TOOL_RESULT_BLOCKED,
+} from "./hooks/secret-guard.ts";
+import { openContractRuntime } from "./agent-session.ts";
 import {
   AgentOpenError,
   AgentOpenKind,
   BudgetLimit,
   contractGuards,
+  FailureClass,
   InternalFailure,
   openAgent,
   RunEnd,
@@ -62,7 +69,15 @@ const CODE_TOOL_UNDECLARED = "agent.tool_undeclared";
 const CODE_LEVEL_UNSUPPORTED = "agent.level_unsupported";
 const CODE_OPEN_FAILED = "agent.open_failed";
 const MSG_ABORTED = "aborted";
-const MARKER_PREFIX = "<redacted:";
+const WORK_PIN = "work pin text";
+const UNDECLARED_TOOL = "undeclared-tool";
+const MESSAGE_REFUSED =
+  "the message contains possible sensitive data: llm_credential";
+const MESSAGE_SCAN_FAILED =
+  "the message contains possible sensitive data: scan_failed";
+const SECRET_FREE_TEXT_REASON =
+  "secret_free_text: the system prompt contains possible sensitive data: llm_credential";
+const LOAD_ERROR = { path: "<inline:7>", error: "factory failed" };
 const PID_FILE = "child.pid";
 const CHILD_SECONDS = 30;
 const POLL_MS = 10;
@@ -192,16 +207,16 @@ async function openAndRun(
   return { run, scripted };
 }
 
-test("an undeclared consumer tool throws agent.tool_undeclared, and the AgentOpenError message holds K zero times", async (t) => {
-  const { agentInput } = await makeInput(t, { knownSecrets: WITH_SECRET });
-  agentInput.consumerTools = [{ name: K } as unknown as ToolDefinition];
+test("an undeclared consumer tool throws agent.tool_undeclared", async (t) => {
+  const { agentInput } = await makeInput(t);
+  agentInput.consumerTools = [
+    { name: UNDECLARED_TOOL } as unknown as ToolDefinition,
+  ];
   await assert.rejects(
     () => openAgent(agentInput),
     (err: unknown) => {
       assert.ok(err instanceof AgentOpenError);
       assert.equal(err.code, CODE_TOOL_UNDECLARED);
-      assert.ok(err.message);
-      assert.ok(!err.message.includes(K));
       return true;
     },
   );
@@ -250,25 +265,21 @@ test("an abort during open throws agent.open_failed with the message aborted, an
   assert.equal(existsSync(path), false);
 });
 
-test("TurnEnd.text holds K zero times when the model returns K, and the run gives one rotate warning and its summary", async (t) => {
+test("TurnEnd.text is the model text with K as the model gave it, and the run gives one rotate warning", async (t) => {
   const { run } = await openAndRun(t, {
     script: [fauxAssistantMessage(`The key is ${K}`)],
     knownSecrets: WITH_SECRET,
   });
   const result = await run.send("hello", { work: null });
   assert.equal(result.end, RunEnd.Completed);
-  assert.ok(result.text !== null);
-  assert.ok(!result.text!.includes(K));
+  assert.equal(result.text, `The key is ${K}`);
   assert.deepEqual(result.warnings, [
     { rule: SensitiveRule.LlmCredential, count: SINGLE },
   ]);
-  const summary = run.redactionSummary();
-  assert.equal(summary.output_found_count, SINGLE);
-  assert.deepEqual(summary.output_found_rules, [SensitiveRule.LlmCredential]);
   await run.close();
 });
 
-test("TurnEnd.text holds K zero times when K is in a tool result that the model repeats", async (t) => {
+test("a tool result with K reaches the model as the blocked text, and no request holds K", async (t) => {
   const { agentInput, scripted } = await makeInput(t, {
     script: [
       fauxAssistantMessage(fauxToolCall("read", { path: "key.txt" }), {
@@ -292,8 +303,7 @@ test("TurnEnd.text holds K zero times when K is in a tool result that the model 
   stopAfter(t, () => run.close());
   const result = await run.send("read key.txt", { work: null });
   assert.equal(result.end, RunEnd.Completed);
-  assert.ok(result.text?.includes("key="));
-  assert.ok(!result.text!.includes(K));
+  assert.equal(result.text, TOOL_RESULT_BLOCKED(SensitiveRule.LlmCredential));
   assert.ok(!JSON.stringify(scripted.calls).includes(K));
 });
 
@@ -310,7 +320,7 @@ test("the open sends no request, and a declared consumer tool with no implementa
     assert.ok(!tools.includes(name), name);
 });
 
-test("the guard order is homeRelativeCwd, toolAllowlist, markerRestore, checkoutConfinement, deniedPlaces, pinnedLayersHook, inputRedaction, outputFinding", async (t) => {
+test("L3-U7: the guard order is homeRelativeCwd, toolAllowlist, checkoutConfinement, deniedPlaces, pinnedLayersHook, secretGuard", async (t) => {
   const { agentInput } = await makeInput(t);
   const pinHook: InlineExtension = (pi) => {
     pi.on("context", () => undefined);
@@ -319,7 +329,9 @@ test("the guard order is homeRelativeCwd, toolAllowlist, markerRestore, checkout
     contractGuards({ ...agentInput, profile }, getProfile(profile)!, {
       pinHook,
       places: { credentialPlaces: [], addedPlaces: [], openPlaces: [] },
-    })(createRedaction(NO_SECRETS, "guard-order")).map((guard) => {
+      secrets: NO_SECRETS,
+      guardState: { warnings: [], failure: null },
+    }).map((guard) => {
       const names: string[] = [];
       (guard as (pi: ExtensionAPI) => void)({
         on: (name: string) => names.push(name),
@@ -328,42 +340,34 @@ test("the guard order is homeRelativeCwd, toolAllowlist, markerRestore, checkout
     });
   const home = ["before_agent_start"];
   const allowlist = ["tool_call"];
-  const restore = ["agent_end", "tool_call"];
+  const confinement = ["tool_call"];
   const places = ["tool_call"];
   const pins = ["context"];
-  const input = ["context", "message_end", "turn_start"];
-  const output = ["message_end"];
-  assert.deepEqual(events("swe@1"), [
-    home,
-    allowlist,
-    restore,
-    places,
-    pins,
-    input,
-    output,
-  ]);
+  const secret = ["message_end", "tool_call", "tool_result"];
+  assert.deepEqual(events("swe@1"), [home, allowlist, places, pins, secret]);
   assert.deepEqual(events("re@1"), [
     home,
     allowlist,
-    restore,
-    ["tool_call"],
+    confinement,
     places,
     pins,
-    input,
-    output,
+    secret,
   ]);
 });
 
-test("an extension handler error ends the run with the failure internal, and its reason holds K zero times", async (t) => {
-  const { agentInput } = await makeInput(t, {
-    script: [fauxAssistantMessage("done")],
-    knownSecrets: WITH_SECRET,
-  });
-  agentInput.hostHome = {
+function throwingHome(text: string): string {
+  return {
     [Symbol.toPrimitive]: () => {
-      throw new Error(`home ${K}`);
+      throw new Error(text);
     },
   } as unknown as string;
+}
+
+test("an extension handler error ends the run with the failure internal", async (t) => {
+  const { agentInput } = await makeInput(t, {
+    script: [fauxAssistantMessage("done")],
+  });
+  agentInput.hostHome = throwingHome("home");
   const opened = await openAgent(agentInput);
   assert.equal(opened.kind, AgentOpenKind.Opened);
   const { run } = opened as AgentOpened;
@@ -372,7 +376,139 @@ test("an extension handler error ends the run with the failure internal, and its
   assert.equal(result.end, RunEnd.Failed);
   assert.equal(result.failure?.kind, InternalFailure.Internal);
   assert.ok(result.failure.reason.includes("home"));
-  assert.ok(!result.failure.reason.includes(K));
+});
+
+test("L1 U18: a failure reason and an open error with K become the blocked text with the raw kind and class", async (t) => {
+  const blocked = FAILURE_REASON_BLOCKED(SensitiveRule.LlmCredential);
+  const provider = await openAndRun(t, {
+    script: [
+      fauxAssistantMessage("", {
+        stopReason: "error",
+        errorMessage: `429 Too Many Requests: ${K}`,
+      }),
+    ],
+    knownSecrets: WITH_SECRET,
+  });
+  const failed = await provider.run.send("hello", { work: null });
+  assert.equal(failed.end, RunEnd.Failed);
+  assert.deepEqual(failed.failure, {
+    kind: ProviderFailure.RateLimited,
+    class: FailureClass.Retryable,
+    reason: blocked,
+  });
+  assert.equal(provider.scripted.calls.length, SINGLE);
+
+  const { agentInput } = await makeInput(t, {
+    script: [fauxAssistantMessage("done")],
+    knownSecrets: WITH_SECRET,
+  });
+  const internal = await openAgent({
+    ...agentInput,
+    hostHome: throwingHome(`home ${K}`),
+  });
+  assert.equal(internal.kind, AgentOpenKind.Opened);
+  const { run } = internal as AgentOpened;
+  stopAfter(t, () => run.close());
+  const internalEnd = await run.send("hello", { work: null });
+  assert.equal(internalEnd.end, RunEnd.Failed);
+  assert.deepEqual(internalEnd.failure, {
+    kind: InternalFailure.Internal,
+    class: FailureClass.Terminal,
+    reason: blocked,
+  });
+
+  await assert.rejects(
+    () =>
+      openAgent({
+        ...agentInput,
+        consumerTools: [{ name: K } as unknown as ToolDefinition],
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof AgentOpenError);
+      assert.equal(err.code, CODE_TOOL_UNDECLARED);
+      assert.equal(err.message, blocked);
+      return true;
+    },
+  );
+});
+
+test("L3-U7: a system prompt with K refuses the open with secret_free_text", async (t) => {
+  const { agentInput, scripted } = await makeInput(t, {
+    knownSecrets: WITH_SECRET,
+  });
+  const path = join(agentInput.workspace.cwd, "..", "session.jsonl");
+  writeFileSync(join(agentInput.workspace.cwd, "dirty.txt"), "dirty");
+  const opened = await openAgent({
+    ...agentInput,
+    systemPrompt: `context ${K}`,
+    session: { kind: SessionKind.NewFile, path },
+  });
+  assert.deepEqual(opened, {
+    kind: AgentOpenKind.Refused,
+    refusal: {
+      precondition: StartPrecondition.SecretFreeText,
+      reason: SECRET_FREE_TEXT_REASON,
+    },
+  });
+  assert.equal(existsSync(path), false);
+  assert.equal(scripted.calls.length, NO_CALLS);
+});
+
+test("L3-U7: an extension that fails to load fails the open with agent.open_failed", async (t) => {
+  const { agentInput, scripted } = await makeInput(t);
+  const path = join(agentInput.workspace.cwd, "..", "session.jsonl");
+  const pi = await loadPi();
+  const loader = pi.DefaultResourceLoader.prototype;
+  const loaded = loader.getExtensions;
+  t.mock.method(loader, "getExtensions", function (this: ResourceLoader) {
+    return { ...loaded.call(this), errors: [LOAD_ERROR] };
+  });
+  await assert.rejects(
+    () =>
+      openAgent({
+        ...agentInput,
+        session: { kind: SessionKind.NewFile, path },
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof AgentOpenError);
+      assert.equal(err.code, CODE_OPEN_FAILED);
+      return true;
+    },
+  );
+  assert.equal(existsSync(path), false);
+  assert.equal(scripted.calls.length, NO_CALLS);
+});
+
+test("L1 U19: a guard factory that throws fails the open", async (t) => {
+  const { agentInput, scripted } = await makeInput(t);
+  const profile = getProfile(agentInput.profile)!;
+  const guards = contractGuards(agentInput, profile, {
+    pinHook: () => undefined,
+    places: { credentialPlaces: [], addedPlaces: [], openPlaces: [] },
+    secrets: NO_SECRETS,
+    guardState: { warnings: [], failure: null },
+  });
+  const throwingGuard: InlineExtension = () => {
+    throw new Error("guard factory failed");
+  };
+  await assert.rejects(() =>
+    openContractRuntime(
+      {
+        cwd: agentInput.workspace.cwd,
+        modelRuntime: agentInput.model.runtime,
+        model: agentInput.model.model,
+        thinkingLevel: agentInput.model.thinkingLevel,
+        systemPrompt: agentInput.systemPrompt,
+        allowlist: [],
+        customTools: [],
+        hostHome: agentInput.hostHome,
+        context: { signal: agentInput.signal, deadline: null },
+      },
+      [...guards.slice(0, -1), throwingGuard],
+      () => undefined,
+    ),
+  );
+  assert.equal(scripted.calls.length, NO_CALLS);
 });
 
 test("a thrown session.prompt ends the run with the failure internal", async (t) => {
@@ -402,38 +538,55 @@ test("no runtime module writes to process.stdout or process.stderr", async (t) =
   assert.equal(stderr.mock.callCount(), NO_CALLS);
 });
 
-test("RunFailure.reason holds K zero times when the provider returns an error containing K", async (t) => {
-  const { run } = await openAndRun(t, {
-    script: [
-      fauxAssistantMessage("", {
-        stopReason: "error",
-        errorMessage: `error: ${K}`,
-      }),
-    ],
-    knownSecrets: WITH_SECRET,
-  });
-  const result = await run.send("hello", { work: null });
-  assert.equal(result.end, RunEnd.Failed);
-  assert.ok(result.failure !== null);
-  assert.ok(!result.failure!.reason.includes(K));
-  assert.deepEqual(result.warnings, []);
-  await run.close();
-});
-
-test("send redacts work before setting the work pin, and work null clears the pin", async (t) => {
+test("send sets the work pin, and work null clears the pin", async (t) => {
   const { run, scripted } = await openAndRun(t, {
     script: [fauxAssistantMessage("first"), fauxAssistantMessage("second")],
-    knownSecrets: WITH_SECRET,
   });
 
-  await run.send("hello", { work: K });
+  await run.send("hello", { work: WORK_PIN });
   await run.send("world", { work: null });
   const [pinned, cleared] = scripted.calls;
   assert.ok(pinned && cleared);
-  assert.ok(!JSON.stringify(scripted.calls).includes(K));
-  assert.ok(JSON.stringify(pinned.messages).includes(MARKER_PREFIX));
-  assert.ok(!JSON.stringify(cleared.messages).includes(MARKER_PREFIX));
+  assert.ok(JSON.stringify(pinned.messages).includes(WORK_PIN));
+  assert.ok(!JSON.stringify(cleared.messages).includes(WORK_PIN));
   await run.close();
+});
+
+test("L1 U17: send refuses a text or a work with K, and a later send runs", async (t) => {
+  const source = { fail: false };
+  const { run, scripted } = await openAndRun(t, {
+    script: [fauxAssistantMessage(DONE_TEXT)],
+    knownSecrets: async () => {
+      if (source.fail) throw new Error("holder unavailable");
+      return [K];
+    },
+  });
+  const refusals = [
+    await run.send(`use ${K}`, { work: null }),
+    await run.send("hello", { work: `task ${K}` }),
+  ];
+  source.fail = true;
+  const failed = await run.send("hello", { work: null });
+  source.fail = false;
+  for (const refused of refusals)
+    assert.deepEqual(refused.refusal, {
+      rule: SensitiveRule.LlmCredential,
+      reason: MESSAGE_REFUSED,
+    });
+  assert.deepEqual(failed.refusal, {
+    rule: SCAN_FAILED,
+    reason: MESSAGE_SCAN_FAILED,
+  });
+  for (const refused of [...refusals, failed]) {
+    assert.equal(refused.end, RunEnd.Refused);
+    assert.equal(refused.failure, null);
+    assert.equal(refused.totals.modelCalls, NO_CALLS);
+  }
+  assert.equal(scripted.calls.length, NO_CALLS);
+  const later = await run.send("hello", { work: null });
+  assert.equal(later.end, RunEnd.Completed);
+  assert.equal(later.text, DONE_TEXT);
+  assert.equal(scripted.calls.length, SINGLE);
 });
 
 test("forceStop returns at once with the totals so far and kills each live child process, and close after forceStop does nothing", async (t) => {

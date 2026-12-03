@@ -80,7 +80,7 @@ async function knownSpans(
   return everyString(value).flatMap((text) => findKnownText(text, matcher));
 }
 
-async function blockedRule(
+export async function blockedRule(
   value: unknown,
   secrets: KnownSecrets,
 ): Promise<BlockedRule | null> {

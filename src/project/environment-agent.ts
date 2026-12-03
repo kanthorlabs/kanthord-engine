@@ -19,16 +19,11 @@ import type { Store, Transaction } from "../kernel/store.ts";
 import { withDeadline } from "../agent/agent-session.ts";
 import {
   AgentOpenKind,
-  type AgentRedactionSummary,
   type AgentRun,
   openAgent,
   RunEnd,
   SessionKind,
 } from "../agent/agent-contract.ts";
-import {
-  REDACTION_LOG_MESSAGE,
-  redactionObserved,
-} from "../agent/redaction.ts";
 import { loadPi } from "../agent/pi.ts";
 import type {
   AgentView,
@@ -177,10 +172,7 @@ export class EnvironmentAgent {
       if (!input.context.signal.aborted) throw error;
     } finally {
       try {
-        if (run) {
-          this.logRedaction(sessionId, run.redactionSummary());
-          await run.close();
-        }
+        if (run) await run.close();
       } finally {
         lifetime.cancel();
         rmSync(directory, { recursive: true, force: true });
@@ -189,17 +181,6 @@ export class EnvironmentAgent {
     return input.context.signal.aborted
       ? EnvironmentSessionEnd.Aborted
       : EnvironmentSessionEnd.Ended;
-  }
-
-  private logRedaction(
-    sessionId: string,
-    summary: AgentRedactionSummary,
-  ): void {
-    if (redactionObserved(summary))
-      this.dependencies.logger.info(
-        { session_id: sessionId, ...summary },
-        REDACTION_LOG_MESSAGE,
-      );
   }
 
   private view(): AgentView | null {
@@ -335,6 +316,10 @@ export class EnvironmentAgent {
     if (end.end === RunEnd.Failed) {
       assert.ok(end.failure);
       throw new Error(end.failure.reason);
+    }
+    if (end.end === RunEnd.Refused) {
+      assert.ok(end.refusal);
+      throw new Error(end.refusal.reason);
     }
   }
 }
