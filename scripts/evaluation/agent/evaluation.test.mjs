@@ -849,6 +849,7 @@ test("L4-U5: a credential value in the session file stops the evaluation with th
   assert.equal(`${run.stdout}${run.stderr}`.includes(KEY.slice(0, 8)), false);
   assert.equal(existsSync(join(run.runDir, "diff.patch")), false);
   assert.deepEqual(workRoots(run), []);
+  assert.deepEqual(jsonLines(join(run.results, "results.jsonl")), []);
   for (const name of ["checks.jsonl", "calls.jsonl", "report.md"])
     assert.equal(
       readFileSync(join(run.results, name), "utf8").includes(KEY),
