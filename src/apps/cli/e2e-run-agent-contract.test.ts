@@ -6,14 +6,19 @@ import { test, type TestContext } from "node:test";
 import { ExitCode } from "./constants.ts";
 import { RunExitCode } from "./run-agent-exit.ts";
 import {
+  type LlmStub,
   llmStub,
+  type LlmStubOptions,
+  type StubRequestRecord,
   type StubToolCall,
   type StubTurn,
 } from "./e2e-llm-stub-test-support.ts";
 import {
   type AgentFixtures,
+  assertRow,
   blockTexts,
   buildFixtures,
+  type CliResult,
   commitAll,
   digestListing,
   jsonLines,
@@ -33,18 +38,33 @@ import {
 const ENGINE_ROOT = new URL("../../../", import.meta.url).pathname;
 const PROMPT_DIR = join(ENGINE_ROOT, "static", "prompt");
 
-const REDACTION_MARKER = "<redacted:llm_credential:";
 const SECRET_EXPOSED_CODE = "cli.run.agent.secret_exposed";
 const PROVIDER_FAILED_CODE = "cli.run.agent.provider_failed";
 const M4_TEXT = "Repository prompt M4";
 const CWD_SECTION = /^\n\n<cwd>\n[^\n]+\n<\/cwd>$/;
 const BLOCK_TEXT =
-  "The input holds a value of a known credential. No tool receives this value.";
+  "blocked: the input holds a value of a known credential: llm_credential. No tool receives this value.";
+const RESULT_BLOCKED = (rule: string): string =>
+  `blocked: the tool ran, and its output contains possible sensitive data: ${rule}. Do not read this content again.`;
+const FAILURE_BLOCKED =
+  "blocked: the failure reason contains possible sensitive data: llm_credential.";
+const KNOWN_RULE = "llm_credential";
+const PLATFORM_TOKEN_RULE = "platform_token";
 
 const SECRET_FILE_CONTENT = `token ${TEST_K}`;
-const CONTEXT_CONTENT = `context ${TEST_K}`;
-const SECRET_PROMPT = `use ${TEST_K}`;
 const HTTP_ERROR_STATUS = 400;
+const HTTP_UNAUTHORIZED_STATUS = 401;
+const HTTP_UNAUTHORIZED_BODY = JSON.stringify({
+  error: { message: `invalid api key ${TEST_K}` },
+});
+const UNAUTHORIZED = "unauthorized";
+const F_NAME = "f.txt";
+const F_CONTENT = `alpha\ntoken ${TEST_K}\nomega\n`;
+const G_NAME = "g.txt";
+const j = (...parts: string[]) => parts.join("");
+const G_TOKEN = j("ghp_", "Zq8rT2vLmN4pXw6yB1cD3eF5gH7jK9sA0uVb");
+const G_CONTENT = `token ${G_TOKEN}\n`;
+const DONE_TEXT = "done";
 const HTTP_ERROR_BODY = JSON.stringify({
   error: { message: `bad key ${TEST_K}` },
 });
@@ -73,7 +93,6 @@ const RUN1_REQUESTS = 2;
 const SINGLE = 1;
 const CLEAN_STATUS = "";
 const SYSTEM_ROLE = "system";
-const USER_ROLE = "user";
 const ASSISTANT_ROLE = "assistant";
 const TOOL_RESULT_ROLE = "toolResult";
 const TOOL_OUTPUT_TYPE = "function_call_output";
@@ -88,7 +107,6 @@ async function secretFixtures(t: TestContext): Promise<AgentFixtures> {
   const fixtures = await buildFixtures(t, placeholder.baseUrl);
   writeFileSync(join(fixtures.W, "secret.txt"), SECRET_FILE_CONTENT);
   await commitAll(fixtures.W, "add secret");
-  writeFileSync(join(fixtures.TEST, "context.md"), CONTEXT_CONTENT);
   return fixtures;
 }
 
@@ -97,8 +115,61 @@ function assertNoSecretLine(sessionPath: string): void {
     assert.ok(!line.includes(TEST_K));
 }
 
+function toolOutput(record: StubRequestRecord | undefined): string {
+  const output = (requestBody(record).input ?? []).find(
+    (item) => item.type === TOOL_OUTPUT_TYPE,
+  );
+  assert.ok(output !== undefined);
+  return JSON.stringify(output);
+}
+
+interface SecretRun {
+  fixtures: AgentFixtures;
+  stub: LlmStub;
+  result: CliResult;
+}
+
+async function secretRun(
+  t: TestContext,
+  turns: StubTurn[],
+  stubOptions: LlmStubOptions = {},
+): Promise<SecretRun> {
+  const placeholder = await llmStub(t, [], "");
+  const fixtures = await buildFixtures(t, placeholder.baseUrl);
+  writeFileSync(join(fixtures.W, F_NAME), F_CONTENT);
+  writeFileSync(join(fixtures.W, G_NAME), G_CONTENT);
+  await commitAll(fixtures.W, "add F and G");
+  const stub = await llmStub(t, turns, "", stubOptions);
+  resetFixturesAuth(fixtures, stub.baseUrl);
+  const result = await spawnCli(fixtures, {
+    prompt: ["run"],
+    signal: t.signal,
+  });
+  return { fixtures, stub, result };
+}
+
+function assertNoSecretOut(run: SecretRun): void {
+  for (const request of run.stub.requests) {
+    const body = JSON.stringify(request.body);
+    assert.ok(!body.includes(TEST_K));
+    assert.ok(!body.includes(G_TOKEN));
+  }
+  assert.ok(!run.result.stdout.includes(TEST_K));
+  assert.ok(!run.result.stderr.includes(TEST_K));
+  assert.ok(!readFileSync(run.fixtures.O, "utf8").includes(TEST_K));
+  for (const entry of sessionEntries(run.fixtures.S))
+    assert.ok(!JSON.stringify(entry).includes(TEST_K));
+}
+
+function toolTurn(call: StubToolCall): StubTurn[] {
+  return [
+    { kind: "tool_calls", calls: [call] },
+    { kind: "text", text: DONE_TEXT },
+  ];
+}
+
 test(
-  "L3-AC1: no input entry of a session file holds a known secret",
+  "L3-AC1: no entry of a session file holds a known secret, except the LLM output",
   {
     timeout: TEST_TIMEOUT_MS,
   },
@@ -118,8 +189,7 @@ test(
     resetFixturesAuth(f1, stub1.baseUrl);
 
     const result1 = await spawnCli(f1, {
-      systemPrompt: [join(f1.TEST, "context.md")],
-      prompt: [SECRET_PROMPT],
+      prompt: ["run"],
       signal: t.signal,
     });
 
@@ -128,16 +198,8 @@ test(
     for (const req of stub1.requests)
       assert.ok(!JSON.stringify(req.body).includes(TEST_K));
     assert.ok(
-      roleText(stub1.requests[0], SYSTEM_ROLE).includes(REDACTION_MARKER),
+      toolOutput(stub1.requests[1]).includes(RESULT_BLOCKED(KNOWN_RULE)),
     );
-    assert.ok(
-      roleText(stub1.requests[0], USER_ROLE).includes(REDACTION_MARKER),
-    );
-    const readOutput = (requestBody(stub1.requests[1]).input ?? []).find(
-      (item) => item.type === TOOL_OUTPUT_TYPE,
-    );
-    assert.ok(readOutput !== undefined);
-    assert.ok(JSON.stringify(readOutput).includes(REDACTION_MARKER));
 
     assertNoSecretLine(f1.S);
     assert.ok(!readFileSync(f1.O, "utf8").includes(TEST_K));
@@ -158,8 +220,7 @@ test(
     resetFixturesAuth(f2, stub2.baseUrl);
 
     const result2 = await spawnCli(f2, {
-      systemPrompt: [join(f2.TEST, "context.md")],
-      prompt: [SECRET_PROMPT],
+      prompt: ["run"],
       signal: t.signal,
     });
 
@@ -175,7 +236,7 @@ test(
     const failed = sessionMessages(f2.S, ASSISTANT_ROLE).filter(
       (message) =>
         message.stopReason === ERROR_STOP &&
-        message.errorMessage?.includes(REDACTION_MARKER),
+        message.errorMessage === FAILURE_BLOCKED,
     );
     assert.ok(failed.length);
 
@@ -184,7 +245,7 @@ test(
         .split("\n")
         .some((line) => line.startsWith(`${PROVIDER_FAILED_CODE}:`)),
     );
-    assert.ok(result2.stderr.includes(REDACTION_MARKER));
+    assertRow(result2.stderr, "reason", FAILURE_BLOCKED);
     assert.ok(!readFileSync(f2.O, "utf8").includes(TEST_K));
     assert.ok(!result2.stderr.includes(TEST_K));
   },
@@ -374,5 +435,83 @@ test(
     assert.ok(!readFileSync(fixtures.O, "utf8").includes(TEST_K));
     assert.ok(!result.stdout.includes(TEST_K));
     assert.ok(!result.stderr.includes(TEST_K));
+  },
+);
+
+test(
+  "L1 AC32 variant 4: a bash cat of F reaches the model as the blocked text",
+  { timeout: TEST_TIMEOUT_MS },
+  async (t) => {
+    const run = await secretRun(
+      t,
+      toolTurn({ name: "bash", args: { command: `cat ${F_NAME}` } }),
+    );
+    assert.equal(run.result.status, ExitCode.Success, run.result.stderr);
+    assert.ok(
+      toolOutput(run.stub.requests[1]).includes(RESULT_BLOCKED(KNOWN_RULE)),
+    );
+    assertNoSecretOut(run);
+  },
+);
+
+test(
+  "L1 AC32 variant 6: a provider error with K gives the blocked failure reason and the kind unauthorized",
+  { timeout: TEST_TIMEOUT_MS },
+  async (t) => {
+    const run = await secretRun(t, [], {
+      fixedStatus: {
+        status: HTTP_UNAUTHORIZED_STATUS,
+        body: HTTP_UNAUTHORIZED_BODY,
+      },
+    });
+    assert.equal(run.result.status, RunExitCode.Failed, run.result.stderr);
+    const line = resultLines(run.fixtures.O)[0]!;
+    assert.equal(line["end"], FAILED_END);
+    assert.equal(line["failure"], UNAUTHORIZED);
+    assertRow(run.result.stderr, "reason", FAILURE_BLOCKED);
+    assertNoSecretOut(run);
+  },
+);
+
+test(
+  "L1 AC32 variant 7: an edit next to the line with K reaches the model as the blocked text",
+  { timeout: TEST_TIMEOUT_MS },
+  async (t) => {
+    const run = await secretRun(
+      t,
+      toolTurn({
+        name: "edit",
+        args: {
+          path: F_NAME,
+          edits: [{ oldText: "alpha", newText: "beta" }],
+        },
+      }),
+    );
+    assert.equal(run.result.status, ExitCode.Success, run.result.stderr);
+    assert.ok(
+      readFileSync(join(run.fixtures.W, F_NAME), "utf8").startsWith("beta\n"),
+    );
+    assert.ok(
+      toolOutput(run.stub.requests[1]).includes(RESULT_BLOCKED(KNOWN_RULE)),
+    );
+    assertNoSecretOut(run);
+  },
+);
+
+test(
+  "L1 AC32 variant 8: a read of G with a token pattern reaches the model as the blocked text",
+  { timeout: TEST_TIMEOUT_MS },
+  async (t) => {
+    const run = await secretRun(
+      t,
+      toolTurn({ name: "read", args: { path: G_NAME } }),
+    );
+    assert.equal(run.result.status, ExitCode.Success, run.result.stderr);
+    assert.ok(
+      toolOutput(run.stub.requests[1]).includes(
+        RESULT_BLOCKED(PLATFORM_TOKEN_RULE),
+      ),
+    );
+    assertNoSecretOut(run);
   },
 );
