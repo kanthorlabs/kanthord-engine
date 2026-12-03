@@ -94,14 +94,16 @@ function freshState(): SecretGuardState {
   return { warnings: [], failure: null };
 }
 
-function handlersOf(extension: InlineExtension) {
+function handlersOf(
+  extension: InlineExtension,
+  context: unknown = { model: { contextWindow: CONTEXT_WINDOW } },
+) {
   const handlers = new Map<string, Handler>();
   const api = {
     on: (name: string, handler: Handler) => handlers.set(name, handler),
   } as unknown as ExtensionAPI;
   (extension as (pi: ExtensionAPI) => void)(api);
-  return (name: string, event: unknown) =>
-    handlers.get(name)!(event, { model: { contextWindow: CONTEXT_WINDOW } });
+  return (name: string, event: unknown) => handlers.get(name)!(event, context);
 }
 
 function lookupTool(execute: () => Message): ToolDefinition {
@@ -578,4 +580,72 @@ test("regression: the guard drops the nested calls and the structured content of
       durationMs: 2,
     },
   });
+});
+
+test("L1 U19: the guard fails closed when the message_end scan throws", async () => {
+  const context = {
+    get model(): never {
+      throw new Error("model unavailable");
+    },
+  };
+  const state = freshState();
+  const fire = handlersOf(secretGuard(sourceOf([K]).read, state), context);
+  const result = {
+    role: TOOL_RESULT_ROLE,
+    toolCallId: "c1",
+    toolName: LOOKUP_TOOL,
+    content: [{ type: "text", text: "ok" }],
+    details: { path: "a.txt" },
+    structuredContent: { value: "ok" },
+    nestedCalls: { calls: [], complete: true },
+    isError: false,
+    timestamp: 1,
+  };
+  assert.deepEqual(await fire("message_end", { message: result }), {
+    message: {
+      role: TOOL_RESULT_ROLE,
+      toolCallId: "c1",
+      toolName: LOOKUP_TOOL,
+      content: [{ type: "text", text: TOOL_RESULT_BLOCKED(SCAN_FAILED) }],
+      details: {},
+      isError: true,
+      timestamp: 1,
+    },
+  });
+  const bare = {
+    role: ASSISTANT_ROLE,
+    content: [],
+    stopReason: "error",
+    timestamp: 1,
+  };
+  const diagnostics = [
+    {
+      type: "provider_transport_failure",
+      timestamp: 1,
+      error: { name: "Error", message: "connection reset" },
+    },
+  ];
+  assert.deepEqual(
+    await fire("message_end", {
+      message: { ...bare, errorMessage: "503 unavailable", diagnostics },
+    }),
+    {
+      message: { ...bare, errorMessage: FAILURE_REASON_BLOCKED(SCAN_FAILED) },
+    },
+  );
+  assert.deepEqual(
+    await fire("message_end", { message: { ...bare, diagnostics } }),
+    { message: bare },
+  );
+  assert.equal(
+    await fire("message_end", {
+      message: {
+        ...bare,
+        stopReason: "stop",
+        content: [{ type: "text", text: "done" }],
+      },
+    }),
+    undefined,
+  );
+  assert.equal(state.failure, null);
 });
