@@ -38,6 +38,7 @@ export const StartPrecondition = {
   GitWorktree: "git_worktree",
   GitClean: "git_clean",
   ToolSandbox: "tool_sandbox",
+  SecretFreeText: "secret_free_text",
 } as const;
 export type StartPrecondition =
   (typeof StartPrecondition)[keyof typeof StartPrecondition];
