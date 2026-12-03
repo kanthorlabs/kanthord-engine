@@ -19,7 +19,6 @@ const RUNTIME_MODULES = [
   "src/agent/hooks/home-relative-cwd.ts",
   "src/agent/hooks/input-redaction.ts",
   "src/agent/hooks/marker-restore.ts",
-  "src/agent/hooks/output-finding.ts",
   "src/agent/hooks/pinned-layers.ts",
   "src/agent/hooks/secret-guard.ts",
   "src/agent/hooks/tool-allowlist.ts",
