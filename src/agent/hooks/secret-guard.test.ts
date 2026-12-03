@@ -538,3 +538,44 @@ test("regression: the guard drops the diagnostics of a provider error with a fin
     undefined,
   );
 });
+
+test("regression: the guard drops the nested calls and the structured content of a blocked tool result", async () => {
+  const fire = handlersOf(secretGuard(sourceOf([K]).read, freshState()));
+  const usage = { input: 1, output: 1 };
+  const result = {
+    role: TOOL_RESULT_ROLE,
+    toolCallId: "c1",
+    toolName: LOOKUP_TOOL,
+    content: [{ type: "text", text: j("value ", K) }],
+    details: { path: "a.txt" },
+    structuredContent: { value: j("value ", K) },
+    nestedCalls: {
+      calls: [
+        { id: "c1/1", name: "read", arguments: { path: K }, status: "ok" },
+      ],
+      complete: true,
+    },
+    usage,
+    isError: false,
+    timestamp: 1,
+    durationMs: 2,
+  };
+  assert.deepEqual(await fire("message_end", { message: result }), {
+    message: {
+      role: TOOL_RESULT_ROLE,
+      toolCallId: "c1",
+      toolName: LOOKUP_TOOL,
+      content: [
+        {
+          type: "text",
+          text: TOOL_RESULT_BLOCKED(SensitiveRule.LlmCredential),
+        },
+      ],
+      details: {},
+      usage,
+      isError: true,
+      timestamp: 1,
+      durationMs: 2,
+    },
+  });
+});

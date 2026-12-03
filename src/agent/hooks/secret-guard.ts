@@ -106,11 +106,17 @@ function blockedResult(
   message: ToolResultMessage,
   rule: BlockedRule,
 ): ToolResultMessage {
+  const { role, toolCallId, toolName, usage, durationMs, timestamp } = message;
   return {
-    ...message,
+    role,
+    toolCallId,
+    toolName,
     content: [{ type: TEXT_TYPE, text: TOOL_RESULT_BLOCKED(rule) }],
     details: {},
+    ...(usage === undefined ? {} : { usage }),
     isError: true,
+    timestamp,
+    ...(durationMs === undefined ? {} : { durationMs }),
   };
 }
 
