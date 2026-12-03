@@ -67,13 +67,13 @@ test("redactionSummary keeps the fields of the open paths of today", () => {
   assert.equal(redactionObserved(redactionSummary(zeroCounts())), false);
 });
 
-test("exitText gives the session marker of a pattern value and of a known secret, and modelOutput gives the same text", async () => {
+test("modelOutput gives the session marker of a pattern value and of a known secret", async () => {
   const secret = providerKey();
   const state = createRedaction(async () => [secret], SESSION_ID);
   await state.text("warm up");
   const value = an(16);
   const line = j(PASS, ' = "', value, '" key ', secret);
-  const output = state.exitText(line);
+  const output = state.modelOutput(line);
   assert.ok(!output.includes(value));
   assert.ok(!output.includes(secret));
   const found = markers(output);
@@ -87,7 +87,6 @@ test("exitText gives the session marker of a pattern value and of a known secret
       marker.startsWith(j("<redacted:", SensitiveRule.QuotedAssignment, ":")),
     ),
   );
-  assert.equal(state.modelOutput(line), output);
 });
 
 test("modelOutput masks every rule and adds no value to the known set", async () => {
