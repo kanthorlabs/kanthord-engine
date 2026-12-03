@@ -373,8 +373,8 @@ With `--output <path>`, the run appends one JSON line with these fields:
 
 - `end` is `completed`, `budget_end`, `stopped`, `failed` or `refused`. The end
   `refused` means that the message holds a secret. The model gets no request.
-- `class` is `null` for `completed`, `retryable` for a failure that pi retries,
-  and `terminal` for each other end.
+- `class` is `null` for `completed`, `retryable` for a failure that pi
+  classifies as retryable, and `terminal` for each other end.
 - `failure` is the failure kind for the end `failed`, for example
   `bad_request`, `unauthorized` or `internal`. Else it is `null`.
 - `budget` is `{ "wall_ms", "usd" }`, and `usd` is the cost budget or `null`.
@@ -409,6 +409,8 @@ A later try also needs a workspace that passes the start preconditions.
 - `run agent` retries nothing by itself. pi retries a retryable error up to 3
   times inside the session, with a base delay of 2 seconds.
 - The class applies to the error after the last pi retry.
+- pi does not retry a provider error whose text holds a secret. The class
+  still comes from the raw error text.
 - The wait of each pi retry counts against the wall budget. The first budget
   limit (wall or usd) that fires during a retry gives `budget_end` and exit `4`.
 
