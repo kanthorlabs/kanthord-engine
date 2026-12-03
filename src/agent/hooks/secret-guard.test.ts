@@ -61,6 +61,9 @@ const TOOL_RESULT_ROLE = "toolResult";
 const ASSISTANT_ROLE = "assistant";
 const MESSAGE_ENTRY = "message";
 const LOOKUP_TOOL = "lookup";
+const TOOL_END = "tool_execution_end";
+const ONE_TOOL_END = 1;
+const STRUCTURED_CONTENT = "structuredContent";
 
 type Handler = (event: unknown, context: unknown) => unknown;
 type Message = Record<string, unknown>;
@@ -648,4 +651,38 @@ test("L1 U19: the guard fails closed when the message_end scan throws", async ()
     undefined,
   );
   assert.equal(state.failure, null);
+});
+
+test("L1 U19: the guard blocks a tool result with K only in its structured content", async (t) => {
+  const { read } = sourceOf([K]);
+  const { session, scripted, entries } = await guardedSession(t, {
+    secrets: read,
+    customTools: [
+      lookupTool(() => ({
+        content: [{ type: "text", text: "ok" }],
+        details: {},
+        structuredContent: { value: j("value ", K) },
+      })),
+    ],
+    script: [
+      fauxAssistantMessage(
+        fauxToolCall(LOOKUP_TOOL, { key: "a" }, { id: "c1" }),
+      ),
+      fauxAssistantMessage("done"),
+    ],
+  });
+  const ends: Message[] = [];
+  session.subscribe((event) => {
+    if (event.type === TOOL_END) ends.push(event as unknown as Message);
+  });
+  await session.prompt("work");
+  assert.equal(ends.length, ONE_TOOL_END);
+  const result = ends[0]!.result as Message;
+  assert.equal(STRUCTURED_CONTENT in result, false);
+  assert.deepEqual(resultTexts(entries()), [
+    TOOL_RESULT_BLOCKED(SensitiveRule.LlmCredential),
+  ]);
+  assert.ok(!JSON.stringify(ends).includes(K));
+  assert.ok(!JSON.stringify(entries()).includes(K));
+  assert.ok(!JSON.stringify(scripted.calls).includes(K));
 });
