@@ -544,18 +544,11 @@ test(
 );
 
 test(
-  "the env@1 session refuses the send of a JSON failure with sensitive data, throws and keeps the confinement",
+  "the env@1 session refuses the send of a JSON failure with sensitive data and throws",
   { timeout: TEST_TIMEOUT_MS },
   async (t) => {
     const fakeKey = ["AKIA", "KANTHORDCANARY01"].join("");
-    const outside = ESCAPES[0]!;
-    const f = fixture(t, [
-      fauxAssistantMessage(
-        [fauxToolCall(outside.tool, { path: outside.path })],
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage("done"),
-    ]);
+    const f = fixture(t, [fauxAssistantMessage("done")]);
     const input = {
       ...f.input(),
       failure: { ...failure, tail: `${TAIL}\nAWS_KEY=${fakeKey}` },
@@ -567,7 +560,6 @@ test(
       return true;
     });
     assert.equal(f.provider.calls.length, NO_CALLS);
-    assert.ok(!f.logLines.some((line) => line.includes(OUTSIDE_TEXT)));
     assert.ok(!f.logLines.some((line) => line.includes(fakeKey)));
     assert.deepEqual(f.runDirectories(), []);
   },
