@@ -213,7 +213,6 @@ const noInlineObjectTypeFiles = [
   "src/agent/redaction.ts",
   "src/agent/hooks/marker-restore.ts",
   "src/agent/hooks/input-redaction.ts",
-  "src/agent/hooks/output-finding.ts",
   "src/agent/hooks/assistant-redaction.ts",
   "src/agent/secret-scan.ts",
   "src/agent/hooks/secret-guard.ts",
