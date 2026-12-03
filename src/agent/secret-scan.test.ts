@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  findSecret,
+  type KnownSecrets,
+  sessionSecrets,
+} from "./secret-scan.ts";
+import {
+  findPatternText,
+  SENSITIVE_SCAN_MAX_CHARACTERS,
+  SensitiveRule,
+} from "./sensitive-text.ts";
+
+const j = (...parts: string[]) => parts.join("");
+const FIRST = j("Zq8vN3xK", "7pL2mW9rT4yB6cHd");
+const SECOND = j("Hb5tR8wQ", "2nM6vX9kL3pJ7sZf");
+const AWS_KEY_ID = j("AKIA", "Q3ZT7N2K5W8R4M6P");
+const HOME = "/home/builder/projects/engine";
+const NO_SECRETS: KnownSecrets = async () => [];
+
+function source(secrets: string[]) {
+  const current = { secrets, fail: false };
+  const read: KnownSecrets = async () => {
+    if (current.fail) throw new Error("holder unavailable");
+    return current.secrets;
+  };
+  return { current, read };
+}
+
+test("L3-U19: findSecret reads the source before each scan and throws above the scan limit", async () => {
+  const { current, read } = source([]);
+  assert.equal(await findSecret(j("value ", FIRST), read), null);
+  current.secrets = [FIRST];
+  assert.deepEqual(
+    await findSecret(
+      { content: [{ type: "text", text: j("value ", FIRST) }] },
+      read,
+    ),
+    { rule: SensitiveRule.LlmCredential },
+  );
+  assert.deepEqual(
+    await findSecret([j("key ", AWS_KEY_ID), j("value ", FIRST)], read),
+    { rule: SensitiveRule.LlmCredential },
+  );
+  assert.deepEqual(await findSecret(j("key ", AWS_KEY_ID), read), {
+    rule: SensitiveRule.AwsAccessKeyId,
+  });
+  assert.deepEqual(await findSecret(j("DB_PASSWORD=", "Hb5tR8wQ2nM6"), read), {
+    rule: SensitiveRule.EnvAssignment,
+  });
+  assert.equal(
+    await findSecret(j("DB_PASSWORD=test_", "Hb5tR8wQ2nM6"), read),
+    null,
+  );
+  await assert.rejects(
+    findSecret("a".repeat(SENSITIVE_SCAN_MAX_CHARACTERS + 1), read),
+    RangeError,
+  );
+  current.fail = true;
+  await assert.rejects(findSecret("no secret", read));
+});
+
+test("L3-U19: sessionSecrets keeps a value that the source no longer gives", async () => {
+  const { current, read } = source([FIRST]);
+  const secrets = sessionSecrets(read);
+  const found = { rule: SensitiveRule.LlmCredential };
+  assert.deepEqual(await findSecret(j("value ", FIRST), secrets), found);
+  current.secrets = [SECOND];
+  assert.equal(await findSecret(j("value ", FIRST), read), null);
+  assert.deepEqual(await findSecret(j("value ", FIRST), secrets), found);
+  assert.deepEqual(await findSecret(j("value ", SECOND), secrets), found);
+  current.fail = true;
+  await assert.rejects(secrets());
+  await assert.rejects(findSecret("no secret", secrets));
+});
+
+test("L3-U19: PWD and OLDPWD give no env_assignment finding and DB_PWD gives one", async () => {
+  const directories = [
+    j("PWD=", HOME),
+    j("OLDPWD=", HOME),
+    j("export PWD=", HOME),
+    j("env.txt:3:OLDPWD=", HOME),
+    j("PWD: ", HOME),
+    j("PATH=/usr/bin\nPWD=", HOME, "\nOLDPWD=", HOME, "/src\n"),
+  ];
+  for (const text of directories) {
+    assert.equal(findPatternText(text)[0]?.rule, SensitiveRule.EnvAssignment);
+    assert.equal(await findSecret(text, NO_SECRETS), null, text);
+  }
+  const finding = { rule: SensitiveRule.EnvAssignment };
+  assert.deepEqual(await findSecret(j("DB_PWD=", SECOND), NO_SECRETS), finding);
+  assert.deepEqual(
+    await findSecret(j("PWD=", HOME, "\nDB_PWD=", SECOND), NO_SECRETS),
+    finding,
+  );
+});

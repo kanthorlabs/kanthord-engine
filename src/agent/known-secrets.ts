@@ -1,6 +1,6 @@
 import type { CredentialStore } from "@earendil-works/pi-ai";
 import { SecretShape } from "../custody/contract.ts";
-import type { KnownSecrets } from "./redaction.ts";
+import type { KnownSecrets } from "./secret-scan.ts";
 
 export function credentialSecrets(
   store: CredentialStore,
