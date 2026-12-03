@@ -1805,13 +1805,18 @@ async function guardedAgentCall(run, deps, call) {
       deps.signal,
     );
     if (deps.signal?.aborted) return { stop: "killed" };
+    const sessionCount = countCredentialInFile(
+      call.sessionPath,
+      run.credValues,
+    );
+    if (sessionCount > 0) return credentialStop(run, sessionCount);
+    const outputCount = countCredentialInFile(call.outputPath, run.credValues);
+    if (outputCount > 0) return credentialStop(run, outputCount);
     if (existsSync(call.outputPath)) {
       const content = readFileSync(call.outputPath);
       if (content.length > 0)
         appendFileSync(run.resultsPath, content, { mode: FILE_MODE });
     }
-    const count = countCredentialInFile(call.sessionPath, run.credValues);
-    if (count > 0) return credentialStop(run, count);
     if (checkAuthFileBreach(run.authPath, refreshed))
       return breachStop(run, BREACH_AUTH_FILE);
   } finally {

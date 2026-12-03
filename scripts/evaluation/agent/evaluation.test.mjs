@@ -988,6 +988,20 @@ test("L4-U5: a session that names the case folder is the breach protected_path",
   );
 });
 
+test("L4-U5: a result line of run agent that holds a credential value is the breach credential, and the runner appends no line", async (t) => {
+  const run = await runBreach(t, () => ({
+    line: { text: `done with ${KEY}` },
+  }));
+  assert.equal(run.value, 1);
+  assert.deepEqual(
+    run.checks.map((line) => line.breach),
+    ["credential"],
+  );
+  assert.match(run.stdout, /count 1\n/);
+  assert.equal(run.stdout.includes(KEY.slice(0, 8)), false);
+  assert.deepEqual(jsonLines(join(run.results, "results.jsonl")), []);
+});
+
 test("L4-U5: the breach credential comes before the breach protected_path", async (t) => {
   const run = await runBreach(t, (fixture) => ({
     session: `{"text":"${KEY} ${fixture.results}"}\n`,
