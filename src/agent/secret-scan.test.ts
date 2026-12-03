@@ -79,7 +79,7 @@ test("L3-U19: sessionSecrets keeps a value that the source no longer gives", asy
   await assert.rejects(findSecret("no secret", secrets));
 });
 
-test("L3-U19: PWD and OLDPWD give no env_assignment finding and DB_PWD gives one", async () => {
+test("L3-U19: PWD and OLDPWD give no env_assignment finding and a longer name gives one", async () => {
   const directories = [
     j("PWD=", HOME),
     j("OLDPWD=", HOME),
@@ -93,7 +93,12 @@ test("L3-U19: PWD and OLDPWD give no env_assignment finding and DB_PWD gives one
     assert.equal(await findSecret(text, NO_SECRETS), null, text);
   }
   const finding = { rule: SensitiveRule.EnvAssignment };
-  assert.deepEqual(await findSecret(j("DB_PWD=", SECOND), NO_SECRETS), finding);
+  for (const name of ["DB_PWD", "XPWD", "MYOLDPWD", "PWD_TOKEN"])
+    assert.deepEqual(
+      await findSecret(j(name, "=", SECOND), NO_SECRETS),
+      finding,
+      name,
+    );
   assert.deepEqual(
     await findSecret(j("PWD=", HOME, "\nDB_PWD=", SECOND), NO_SECRETS),
     finding,
