@@ -22,11 +22,8 @@ import { openSession } from "./agent-session.ts";
 import { inputRedaction } from "./hooks/input-redaction.ts";
 import { markerRestore } from "./hooks/marker-restore.ts";
 import { loadPi } from "./pi.ts";
-import {
-  createRedaction,
-  type KnownSecrets,
-  type SessionRedaction,
-} from "./redaction.ts";
+import { createRedaction, type SessionRedaction } from "./redaction.ts";
+import type { KnownSecrets } from "./secret-scan.ts";
 import { SESSION_MARKER_PATTERN } from "./sensitive-text.ts";
 import { seededText } from "./sensitive-text-test-support.ts";
 import { scriptedProvider } from "./test-support.ts";

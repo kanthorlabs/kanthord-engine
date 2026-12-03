@@ -5,7 +5,7 @@ import {
   type ProviderFailure,
   providerFailureOf,
 } from "../scheduler/contract.ts";
-import type { SecretWarning } from "./redaction.ts";
+import type { SecretWarning } from "./secret-scan.ts";
 
 const TOOL_CALL_PART = "toolCall";
 

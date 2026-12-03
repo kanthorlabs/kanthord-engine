@@ -231,6 +231,7 @@ const FREE_KEYS: ReadonlySet<string> = new Set([
   "details",
   "nestedCalls",
   "sections",
+  "structuredContent",
   "toolsAdded",
 ]);
 const IMAGE_TYPE = "image";

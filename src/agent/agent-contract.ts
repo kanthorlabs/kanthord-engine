@@ -48,9 +48,9 @@ import {
   type AgentRedactionSummary,
   agentRedactionSummary,
   createRedaction,
-  type KnownSecrets,
   type SessionRedaction,
 } from "./redaction.ts";
+import type { KnownSecrets } from "./secret-scan.ts";
 import { loadPi, piAgentDirectory, type PiCodingAgent } from "./pi.ts";
 import { sessionTools, ToolProcesses } from "./tool-table.ts";
 import type { ShellConfig } from "./bash-process.ts";
@@ -94,11 +94,8 @@ export {
   FailureClass,
   InternalFailure,
 } from "./run-outcome.ts";
-export type {
-  AgentRedactionSummary,
-  KnownSecrets,
-  SecretWarning,
-} from "./redaction.ts";
+export type { AgentRedactionSummary } from "./redaction.ts";
+export type { KnownSecrets, SecretWarning } from "./secret-scan.ts";
 export { getProfile } from "./catalog.ts";
 export { realPlace } from "./path-resolution.ts";
 export type { ProfileName } from "./catalog.ts";

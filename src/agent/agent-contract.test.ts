@@ -37,7 +37,8 @@ import {
 } from "./test-support.ts";
 import { getProfile, WorkerTool } from "./catalog.ts";
 import { SensitiveRule } from "./sensitive-text.ts";
-import { createRedaction, type KnownSecrets } from "./redaction.ts";
+import { createRedaction } from "./redaction.ts";
+import type { KnownSecrets } from "./secret-scan.ts";
 import {
   AgentOpenError,
   AgentOpenKind,

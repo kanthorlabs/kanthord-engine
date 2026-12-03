@@ -23,11 +23,8 @@ import { homeRelativeCwd } from "./hooks/home-relative-cwd.ts";
 import { markerRestore } from "./hooks/marker-restore.ts";
 import { inputRedaction } from "./hooks/input-redaction.ts";
 import { assistantRedaction } from "./hooks/assistant-redaction.ts";
-import {
-  createRedaction,
-  type KnownSecrets,
-  type SessionRedaction,
-} from "./redaction.ts";
+import { createRedaction, type SessionRedaction } from "./redaction.ts";
+import type { KnownSecrets } from "./secret-scan.ts";
 
 export const RUNTIME_SETUP_DEADLINE_MS = 30000;
 

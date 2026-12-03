@@ -66,7 +66,7 @@ document.
    other refusal case is a security case. Never cut a case whose lines hold a
    security token, also as a duplicate. The security tokens are the extended
    regular expression
-   `authorization\.refused|AuthorizationRefused|access\.service_refused|unauthori[sz]ed|unauthenticated|caller\.identity|redact|sealed_unopened|sealed\.invalid|HolderMismatch|holder_mismatch|holder_refused|holder_unknown|HolderRefusal|path_refused|host_not_allowed|_forbidden|token_required|token_lifetime|master_key_mismatch|lease_mismatch|sign_refused|placement_refused|key_refused`.
+   `authorization\.refused|AuthorizationRefused|access\.service_refused|unauthori[sz]ed|unauthenticated|caller\.identity|redact|sealed_unopened|sealed\.invalid|HolderMismatch|holder_mismatch|holder_refused|holder_unknown|HolderRefusal|path_refused|host_not_allowed|_forbidden|token_required|token_lifetime|master_key_mismatch|lease_mismatch|sign_refused|placement_refused|key_refused|secret_free_text|message_refused|sensitive data|known credential`.
    For example, `src/gateway/host-rule.test.ts` asserts the code
    `gateway.http.host_not_allowed`.
 3. **Invariant guards.** Give each write path one test for its rollback, for

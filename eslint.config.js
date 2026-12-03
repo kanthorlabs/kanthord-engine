@@ -215,6 +215,8 @@ const noInlineObjectTypeFiles = [
   "src/agent/hooks/input-redaction.ts",
   "src/agent/hooks/output-finding.ts",
   "src/agent/hooks/assistant-redaction.ts",
+  "src/agent/secret-scan.ts",
+  "src/agent/hooks/secret-guard.ts",
   "src/worker/contract.ts",
   "src/agent/catalog.ts",
   "src/agent/declarations.ts",
@@ -346,6 +348,17 @@ const syntaxRules = [
       "Import a module by a literal specifier, so that the boundaries rule sees the import.",
   },
 ];
+
+const consumerEventBan = [
+  "tool_result",
+  "message_end",
+  "context",
+  "before_agent_start",
+].map((event) => ({
+  selector: `CallExpression[callee.property.name='on'][arguments.0.value='${event}']`,
+  message:
+    "A capability or a consumer hook handles no tool_result, message_end, context or before_agent_start event.",
+}));
 
 export default tseslint.config(
   { ignores: ["node_modules/**", "dist/**", ".data/**"] },
@@ -640,6 +653,7 @@ export default tseslint.config(
                       "redaction",
                       "hooks/tool-allowlist",
                       "known-secrets",
+                      "secret-scan",
                     ].join(",")}}.ts`,
                   }),
                 },
@@ -1137,7 +1151,14 @@ export default tseslint.config(
               "A capability reads no model registry and registers no provider.",
           })),
         ),
+        ...consumerEventBan,
       ],
+    },
+  },
+  {
+    files: ["src/agent/hooks/tool-approval.ts"],
+    rules: {
+      "no-restricted-syntax": ["error", ...syntaxRules, ...consumerEventBan],
     },
   },
   {

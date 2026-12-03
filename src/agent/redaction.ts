@@ -20,13 +20,7 @@ import {
   SESSION_MARKER_PATTERN,
   sessionMarker,
 } from "./sensitive-text.ts";
-
-export type KnownSecrets = () => Promise<readonly string[]>;
-
-export interface SecretWarning {
-  rule: SensitiveRule;
-  count: number;
-}
+import type { KnownSecrets, SecretWarning } from "./secret-scan.ts";
 
 export interface RedactionCounts {
   redacted: Partial<Record<SensitiveRule, number>>;
