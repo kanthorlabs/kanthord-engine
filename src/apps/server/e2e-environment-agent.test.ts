@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { REDACTION_LOG_MESSAGE } from "../../agent/redaction.ts";
 import { startTestSshd } from "../../repository/sshd-test-support.ts";
 import {
   type LlmStub,
@@ -19,19 +18,22 @@ import {
 } from "./e2e-environment-agent-test-support.ts";
 
 const SESSION_FAILED = "project.onboarding.session_failed";
-const SESSION_PREFIX = "env_session";
 const PROBE_TOOL = "probe";
 const BAD_REQUEST = 400;
 const SINGLE = 1;
 const PAIR = 2;
 const FUNCTION_CALL = "function_call";
 const FUNCTION_CALL_OUTPUT = "function_call_output";
-const BAD_REQUEST_MARKER = "400";
+const FAILURE_REASON_BLOCKED =
+  "blocked: the failure reason contains possible sensitive data: llm_credential.";
+const TOOL_INPUT_BLOCKED =
+  "blocked: the input holds a value of a known credential: llm_credential. No tool receives this value.";
 
 interface InputItem {
   type?: string;
   name?: string;
   call_id?: string;
+  output?: unknown;
 }
 
 interface Variant {
@@ -76,21 +78,7 @@ function linesWith(server: AgentServer, message: string) {
 }
 
 test(
-  "L1 AC20 variant 1: an env@1 assistant text that holds K reaches no server output, and the server logs one redaction line",
-  { timeout: TEST_TIMEOUT_MS },
-  async (t) => {
-    const { server, stub } = await runVariant(t, [
-      { kind: "text", text: `The key is ${K}` },
-    ]);
-    assert.equal(stub.requests.length, SINGLE);
-    const redacted = linesWith(server, REDACTION_LOG_MESSAGE);
-    assert.equal(redacted.length, SINGLE);
-    assert.ok(String(redacted[0]!.session_id).startsWith(SESSION_PREFIX));
-  },
-);
-
-test(
-  "L1 AC20 variant 2: a provider error that holds K reaches no server output, and the session failure text holds no K",
+  "L1 AC20 variant 2: a provider error that holds K reaches no server output, and the session failure text is the blocked text",
   { timeout: TEST_TIMEOUT_MS },
   async (t) => {
     const { server, stub } = await runVariant(t, [], {
@@ -101,13 +89,13 @@ test(
     assert.equal(stub.requests.length, SINGLE);
     assert.equal(failed.length, SINGLE);
     const err = JSON.stringify(failed[0]!.err ?? "");
-    assert.ok(err.includes(BAD_REQUEST_MARKER), err);
+    assert.ok(err.includes(FAILURE_REASON_BLOCKED), err);
     assert.ok(!err.includes(K));
   },
 );
 
 test(
-  "L1 AC20 variant 3: a probe input that holds K runs no probe command and reaches no container runtime argument",
+  "L1 AC20 variant 3: a probe input that holds K gets the blocked text, runs no probe command and reaches no container runtime argument",
   { timeout: TEST_TIMEOUT_MS },
   async (t) => {
     const { server, stub } = await runVariant(t, [
@@ -123,12 +111,11 @@ test(
       (item) => item.type === FUNCTION_CALL && item.name === PROBE_TOOL,
     );
     assert.ok(call?.call_id);
-    assert.ok(
-      items.some(
-        (item) =>
-          item.type === FUNCTION_CALL_OUTPUT && item.call_id === call.call_id,
-      ),
+    const output = items.find(
+      (item) =>
+        item.type === FUNCTION_CALL_OUTPUT && item.call_id === call.call_id,
     );
+    assert.ok(JSON.stringify(output?.output).includes(TOOL_INPUT_BLOCKED));
     const lines = podmanLines(server);
     assert.ok(lines.length);
     assert.ok(!lines.some((line) => line.includes(K)));

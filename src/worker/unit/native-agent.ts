@@ -16,10 +16,10 @@ import type {
   SessionTraceStart,
 } from "./agent-port.ts";
 import {
-  type KnownSecrets,
   redactionSummary,
   type SessionRedaction,
 } from "../../agent/redaction.ts";
+import type { KnownSecrets } from "../../agent/secret-scan.ts";
 import { countTurns } from "../../agent/pinned-layers.ts";
 import type { ExecutionSetup } from "../contract.ts";
 import { EndReason, ExecutionStop } from "./execution-stop.ts";

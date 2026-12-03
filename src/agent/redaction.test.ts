@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { inputRedaction } from "./hooks/input-redaction.ts";
-import { markerRestore } from "./hooks/marker-restore.ts";
-import { outputFinding } from "./hooks/output-finding.ts";
 import {
   createRedaction,
   type RedactionCounts,
@@ -11,7 +8,6 @@ import {
 } from "./redaction.ts";
 import {
   an,
-  installed,
   j,
   markers,
   PASS,
@@ -35,7 +31,6 @@ function zeroCounts(): RedactionCounts {
     scan_failed: 0,
     unkept: 0,
     restore_blocked: 0,
-    output_found: {},
     thinking_kept: 0,
     compaction_residual: 0,
   };
@@ -51,7 +46,6 @@ test("redactionSummary keeps the fields of the open paths of today", () => {
     scan_failed: KNOWN_COUNT,
     unkept: UNKEPT_COUNT,
     restore_blocked: KNOWN_COUNT,
-    output_found: { [SensitiveRule.LlmCredential]: PATTERN_COUNT },
     thinking_kept: KNOWN_COUNT,
     compaction_residual: KNOWN_COUNT,
   });
@@ -71,58 +65,13 @@ test("redactionSummary keeps the fields of the open paths of today", () => {
   assert.equal(redactionObserved(redactionSummary(zeroCounts())), false);
 });
 
-test("with no assistantRedaction the output stays, thinking_kept and compaction_residual stay 0, and output_found counts each finding", async () => {
-  const secret = providerKey();
-  const state = createRedaction(async () => [secret], SESSION_ID);
-  const { end, context, compact } = installed([
-    markerRestore(state),
-    inputRedaction(state),
-    outputFinding(state),
-  ]);
-  const line = j("key ", secret);
-  assert.equal(
-    await end({
-      role: "assistant",
-      content: [
-        {
-          type: "thinking",
-          thinking: line,
-          thinkingSignature: "signature-bytes",
-        },
-        { type: "text", text: line },
-      ],
-      api: "anthropic-messages",
-      timestamp: 1,
-    }),
-    undefined,
-  );
-  assert.equal(
-    await context([
-      {
-        role: "compactionSummary",
-        summary: line,
-        tokensBefore: 1,
-        timestamp: 1,
-      },
-    ]),
-    undefined,
-  );
-  const entry = { summary: line };
-  await compact(entry);
-  assert.equal(entry.summary, line);
-  assert.deepEqual(state.counts(), {
-    ...zeroCounts(),
-    output_found: { [SensitiveRule.LlmCredential]: PATTERN_COUNT },
-  });
-});
-
-test("exitText gives the session marker of a pattern value and of a known secret, and modelOutput gives the same text", async () => {
+test("modelOutput gives the session marker of a pattern value and of a known secret", async () => {
   const secret = providerKey();
   const state = createRedaction(async () => [secret], SESSION_ID);
   await state.text("warm up");
   const value = an(16);
   const line = j(PASS, ' = "', value, '" key ', secret);
-  const output = state.exitText(line);
+  const output = state.modelOutput(line);
   assert.ok(!output.includes(value));
   assert.ok(!output.includes(secret));
   const found = markers(output);
@@ -136,7 +85,6 @@ test("exitText gives the session marker of a pattern value and of a known secret
       marker.startsWith(j("<redacted:", SensitiveRule.QuotedAssignment, ":")),
     ),
   );
-  assert.equal(state.modelOutput(line), output);
 });
 
 test("modelOutput masks every rule and adds no value to the known set", async () => {

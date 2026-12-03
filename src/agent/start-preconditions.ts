@@ -8,6 +8,8 @@ import { StartPrecondition as SP, type StartPrecondition } from "./catalog.ts";
 import type { ToolPlaces } from "./hooks/denied-places.ts";
 import { inside, realPlace } from "./path-resolution.ts";
 import { probeSandbox, type SandboxCheck } from "./tool-sandbox.ts";
+import { findSecret, type KnownSecrets } from "./secret-scan.ts";
+import { SCAN_FAILED, type SensitiveRule } from "./sensitive-text.ts";
 
 export interface StartRefusal {
   precondition: StartPrecondition;
@@ -21,6 +23,8 @@ export interface PreconditionInput {
   inputEnv: Readonly<Record<string, string>>;
   places: ToolPlaces;
   sandbox: SandboxCheck;
+  systemPrompt: string;
+  secrets: KnownSecrets;
   timeoutMs?: number;
 }
 
@@ -31,6 +35,7 @@ const REASON_GIT_CLEAN = "a root holds an uncommitted change";
 const REASON_PLACES_OVERLAP = "an open place overlaps a denied place";
 const REASON_SANDBOX_ABSENT = "the OS sandbox is absent";
 const REASON_SANDBOX_PROBE = "the sandbox probe failed";
+const REASON_SECRET_TEXT = "the system prompt contains possible sensitive data";
 const EMPTY_OUTPUT = "";
 const execFileAsync = promisify(execFile);
 
@@ -43,6 +48,21 @@ function gitEnv(inputEnv: Readonly<Record<string, string>>): NodeJS.ProcessEnv {
   const base: NodeJS.ProcessEnv = { ...inputEnv };
   if (PATH !== undefined) base["PATH"] = PATH;
   return isolatedGitEnvironment(childEnvironment(base));
+}
+
+async function checkSecretFreeText(
+  systemPrompt: string,
+  secrets: KnownSecrets,
+): Promise<StartRefusal | null> {
+  let rule: SensitiveRule | typeof SCAN_FAILED;
+  try {
+    const finding = await findSecret(systemPrompt, secrets);
+    if (finding === null) return null;
+    rule = finding.rule;
+  } catch {
+    rule = SCAN_FAILED;
+  }
+  return refusal(SP.SecretFreeText, `${REASON_SECRET_TEXT}: ${rule}`);
 }
 
 function checkWorkspaceDirectory(
@@ -173,6 +193,11 @@ async function checkToolSandbox(
 export async function checkPreconditions(
   input: PreconditionInput,
 ): Promise<StartRefusal | null> {
+  const secretFailure = await checkSecretFreeText(
+    input.systemPrompt,
+    input.secrets,
+  );
+  if (secretFailure !== null) return secretFailure;
   const timeoutMs = input.timeoutMs ?? RUNTIME_SETUP_DEADLINE_MS;
   const env = gitEnv(input.inputEnv);
   for (const precondition of input.preconditions) {

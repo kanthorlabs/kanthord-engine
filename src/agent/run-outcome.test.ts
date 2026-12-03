@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { ProviderFailure } from "../scheduler/contract.ts";
+import { SensitiveRule } from "./sensitive-text.ts";
 import {
   addMessageTotals,
   BudgetLimit,
@@ -21,6 +22,8 @@ const OVERFLOW_REASON =
 const UNKNOWN_FAILURE_REASON = "fetch failed";
 const INTERNAL_FAILURE_REASON = "unexpected error";
 const CONTEXT_WINDOW = 200000;
+const REFUSAL_REASON =
+  "the message contains possible sensitive data: llm_credential";
 
 function assistantMessage(params: {
   toolCallCount?: number;
@@ -82,6 +85,7 @@ test("buildTurnEnd gives completed when no failure, no abort and no budget", () 
     budgetReached: null,
     stopped: false,
     failure: null,
+    refusal: null,
     text: RESPONSE_TEXT,
     totals: zeroTotals(),
     warnings: [],
@@ -97,6 +101,7 @@ test("buildTurnEnd gives budget_end with wall when budgetReached is wall", () =>
     budgetReached: BudgetLimit.Wall,
     stopped: false,
     failure: null,
+    refusal: null,
     text: null,
     totals: zeroTotals(),
     warnings: [],
@@ -111,6 +116,7 @@ test("buildTurnEnd gives stopped when stopped is true", () => {
     budgetReached: null,
     stopped: true,
     failure: null,
+    refusal: null,
     text: null,
     totals: zeroTotals(),
     warnings: [],
@@ -125,6 +131,7 @@ test("buildTurnEnd gives failed with unauthorized provider failure kind", () => 
     budgetReached: null,
     stopped: false,
     failure: { internal: false, reason: UNAUTHORIZED_REASON },
+    refusal: null,
     text: null,
     totals: zeroTotals(),
     warnings: [],
@@ -142,6 +149,7 @@ test("buildTurnEnd gives failed with unavailable for an unknown error", () => {
     budgetReached: null,
     stopped: false,
     failure: { internal: false, reason: UNKNOWN_FAILURE_REASON },
+    refusal: null,
     text: null,
     totals: zeroTotals(),
     warnings: [],
@@ -156,6 +164,7 @@ test("buildTurnEnd gives failed with internal failure for a runtime error", () =
     budgetReached: null,
     stopped: false,
     failure: { internal: true, reason: INTERNAL_FAILURE_REASON },
+    refusal: null,
     text: null,
     totals: zeroTotals(),
     warnings: [],
@@ -167,11 +176,33 @@ test("buildTurnEnd gives failed with internal failure for a runtime error", () =
   assert.equal(result.failure.reason, INTERNAL_FAILURE_REASON);
 });
 
+test("L3-U5: a refused send gives the end refused with its refusal and no failure", () => {
+  const refusal = {
+    rule: SensitiveRule.LlmCredential,
+    reason: REFUSAL_REASON,
+  };
+  const result = buildTurnEnd({
+    budgetReached: null,
+    stopped: false,
+    failure: null,
+    refusal,
+    text: null,
+    totals: zeroTotals(),
+    warnings: [],
+  });
+  assert.equal(result.end, RunEnd.Refused);
+  assert.equal(result.budgetReached, null);
+  assert.equal(result.failure, null);
+  assert.deepEqual(result.refusal, refusal);
+  assert.deepEqual(result.totals, zeroTotals());
+});
+
 test("budgetReached priority over stopped", () => {
   const result = buildTurnEnd({
     budgetReached: BudgetLimit.Wall,
     stopped: true,
     failure: null,
+    refusal: null,
     text: null,
     totals: zeroTotals(),
     warnings: [],

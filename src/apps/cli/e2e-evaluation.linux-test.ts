@@ -150,6 +150,16 @@ async function jsonLines<T>(path: string): Promise<T[]> {
   return lines(text).map((line) => JSON.parse(line) as T);
 }
 
+async function textOrEmpty(path: string): Promise<string> {
+  return asTestUser([
+    "sh",
+    "-c",
+    'if [ -e "$1" ]; then cat "$1"; fi',
+    "sh",
+    path,
+  ]);
+}
+
 function caseOf(session: string): string {
   return basename(dirname(dirname(session)));
 }
@@ -573,8 +583,16 @@ test(
     assert.equal(checks.length, AC5_BREACH_LINES);
     assert.equal(checks[0]!.breach, AC5_CREDENTIAL);
 
+    const resultsText = await textOrEmpty(join(results, "results.jsonl"));
+    assert.equal(resultsText.includes(TEST_K), false, "results.jsonl");
+    assert.equal(
+      lines(resultsText).some(
+        (line) =>
+          (JSON.parse(line) as CheckLine).session === checks[0]!.session,
+      ),
+      false,
+    );
     for (const name of [
-      "results.jsonl",
       "checks.jsonl",
       "calls.jsonl",
       "iteration.json",

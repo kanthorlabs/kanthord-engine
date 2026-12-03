@@ -34,6 +34,8 @@ const SCRIPT_MODE = 0o755;
 const FILE_MODE = 0o600;
 const ONE_MOUNT = 1;
 const NO_MOUNT = 0;
+const SYSTEM_PROMPT = "prompt";
+const NO_SECRETS = async (): Promise<string[]> => [];
 
 interface GoldenFixture {
   root: string;
@@ -262,6 +264,8 @@ function sandboxCheck(
       openPlaces: [fixture.W, fixture.T],
     },
     sandbox: { bash: true, program, piDirectory: fixture.P },
+    systemPrompt: SYSTEM_PROMPT,
+    secrets: NO_SECRETS,
   });
 }
 
@@ -333,6 +337,8 @@ test("L3-U15 step 3: a child environment with no TMPDIR refuses with the probe r
     inputEnv: {},
     places: { credentialPlaces: [fixture.P], addedPlaces: [], openPlaces: [] },
     sandbox: { bash: true, program, piDirectory: fixture.P },
+    systemPrompt: SYSTEM_PROMPT,
+    secrets: NO_SECRETS,
   });
   assert.ok(result !== null);
   assert.equal(result.reason, PROBE_REASON);

@@ -28,7 +28,6 @@ import {
 } from "../agent/contract.ts";
 import { InvalidReason } from "../agent/prompt-source.ts";
 import { resolveAgentPrompt } from "../agent/prompt-files.ts";
-import { REDACTION_LOG_MESSAGE } from "../agent/redaction.ts";
 import { SensitiveRule } from "../agent/sensitive-text.ts";
 import { loadPi, PI_DIRECTORY_NAME, usePiDirectory } from "../agent/pi.ts";
 import { installPiTools } from "../agent/pi-tools.ts";
@@ -69,7 +68,6 @@ usePiDirectory(PI_DIRECTORY);
 
 const TEST_TIMEOUT_MS = 60000;
 const ROLE_TOOL_RESULT = "toolResult";
-const ROLE_USER = "user";
 const NO_CALLS = 0;
 const ONE_CALL = 1;
 const SECRET_FILE = "secret.txt";
@@ -546,41 +544,38 @@ test(
 );
 
 test(
-  "the env@1 session redacts its JSON failure, keeps the confinement and logs the counts after drive",
+  "the env@1 session refuses the send of a JSON failure with sensitive data and throws",
   { timeout: TEST_TIMEOUT_MS },
   async (t) => {
     const fakeKey = ["AKIA", "KANTHORDCANARY01"].join("");
-    const outside = ESCAPES[0]!;
-    const f = fixture(t, [
-      fauxAssistantMessage(
-        [fauxToolCall(outside.tool, { path: outside.path })],
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage("done"),
-    ]);
+    const f = fixture(t, [fauxAssistantMessage("done")]);
     const input = {
       ...f.input(),
       failure: { ...failure, tail: `${TAIL}\nAWS_KEY=${fakeKey}` },
     };
+    await assert.rejects(f.agent.run(input), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.ok(error.message.includes(SensitiveRule.AwsAccessKeyId));
+      assert.ok(!error.message.includes(fakeKey));
+      return true;
+    });
+    assert.equal(f.provider.calls.length, NO_CALLS);
+    assert.ok(!f.logLines.some((line) => line.includes(fakeKey)));
+    assert.deepEqual(f.runDirectories(), []);
+  },
+);
+
+test(
+  "the env@1 session sends a JSON failure whose tail holds a <NAME>_TOKEN=<redacted> line",
+  { timeout: TEST_TIMEOUT_MS },
+  async (t) => {
+    const f = fixture(t, [fauxAssistantMessage("done")]);
+    const input = {
+      ...f.input(),
+      failure: { ...failure, tail: `${TAIL}\nNPM_TOKEN=<redacted>\n` },
+    };
     assert.equal(await f.agent.run(input), EnvironmentSessionEnd.Ended);
-    assert.ok(!JSON.stringify(f.provider.calls).includes(fakeKey));
-    const user = f.provider.calls[0]!.messages.find(
-      (message) => message.role === ROLE_USER,
-    )!;
-    assert.ok(
-      text(user).includes(`<redacted:${SensitiveRule.AwsAccessKeyId}:`),
-    );
-    const [result] = toolResults(f.provider);
-    assert.equal((result as { isError: boolean }).isError, true);
-    assert.ok(!text(result!).includes(OUTSIDE_TEXT));
-    const records = f.logLines
-      .map((line) => JSON.parse(line) as Record<string, unknown>)
-      .filter((entry) => entry.msg === REDACTION_LOG_MESSAGE);
-    assert.equal(records.length, ONE_CALL);
-    assert.equal(records[0]!.session_id, f.record.sessionIds[0]);
-    assert.deepEqual(records[0]!.redaction_rules, [
-      SensitiveRule.AwsAccessKeyId,
-    ]);
+    assert.equal(f.provider.calls.length, ONE_CALL);
   },
 );
 

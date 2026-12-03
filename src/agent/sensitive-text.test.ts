@@ -1678,6 +1678,30 @@ test("redactValue keeps structural keys and session markers and masks each findi
   ]);
 });
 
+test("regression: redactValue masks a finding under a structural key of structuredContent", () => {
+  const key = j("AK", "IA", up(16));
+  const masked = tracerMarker(SensitiveRule.AwsAccessKeyId);
+  assert.deepEqual(
+    redactValue(
+      {
+        role: "toolResult",
+        id: key,
+        structuredContent: { id: key, type: key, items: [{ model: key }] },
+      },
+      knownMatcher(),
+    ),
+    {
+      role: "toolResult",
+      id: key,
+      structuredContent: {
+        id: masked,
+        type: masked,
+        items: [{ model: masked }],
+      },
+    },
+  );
+});
+
 test("every whole-scan row stays below the CI limit", () => {
   const code = readCode();
   for (const row of scanRows(code)) {

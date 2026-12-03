@@ -39,8 +39,8 @@ import {
 } from "../agent/declarations.ts";
 import { AgentErrorCode, type AgentView } from "../agent/contract.ts";
 import { openSession, withDeadline } from "../agent/agent-session.ts";
+import type { KnownSecrets } from "../agent/secret-scan.ts";
 import {
-  type KnownSecrets,
   REDACTION_LOG_MESSAGE,
   redactionObserved,
   redactionSummary,

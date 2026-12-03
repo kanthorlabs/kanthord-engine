@@ -877,6 +877,8 @@ The environment state shows the repair with two fields. `repairs` is the number 
 
 A session that fails logs `project.onboarding.session_failed` with the binding and the digest. The error does not stop the server.
 
+The first message of `env@1` holds the failure of the proof. When that message holds a known secret or a text that a pattern rule matches, the agent refuses the send. The message is a JSON text, so each line break of the tail is the escape `\n`. The guard skips a `PWD` or `OLDPWD` value only at the start of a text or after a real line break, so a `PWD=<path>` line of the tail can refuse the send. A tool result that is a JSON text with such a line is blocked the same way. The session ends with no model call, and the failure stays for the human. A system prompt of `env@1` with a secret refuses the open with the precondition `secret_free_text`.
+
 ### Environment secrets
 
 An environment secret is one custody credential of the platform `environment_secret`. Its secret has the shape `api_key`: `{ "key": "<text>" }`. The platform takes no metadata and has no probe. A create or an update with metadata other than `null` answers `400`. Verify and check answer `400 credential.check.unsupported`.
@@ -909,7 +911,7 @@ The command prints the answer of the binding-set write and the idempotency key. 
 
 A secret reaches only the `onCreateCommand` steps of the image build. No other lifecycle command, no check and no execution receives it. The build sets each variable of `environment_secrets` for these steps only.
 
-A secret that an `onCreateCommand` step prints appears as `[redacted]` in the failure tail.
+A secret that an `onCreateCommand` step prints appears as `<redacted>` in the failure tail. The marker starts with `<`, so a tail line such as `NPM_TOKEN=<redacted>` gives no finding of the secret guard, and the repair by env@1 can start.
 
 Put the install of a private-registry package into `onCreateCommand`. A command must not write a secret to a file of the image. Every slot of the image holds that file. Pass the secret to one command with the form below. The shell expands `$<variable>` for that command only:
 

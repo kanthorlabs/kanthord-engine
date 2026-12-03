@@ -20,30 +20,21 @@ import {
   SESSION_MARKER_PATTERN,
   sessionMarker,
 } from "./sensitive-text.ts";
-
-export type KnownSecrets = () => Promise<readonly string[]>;
-
-export interface SecretWarning {
-  rule: SensitiveRule;
-  count: number;
-}
+import type { KnownSecrets } from "./secret-scan.ts";
 
 export interface RedactionCounts {
   redacted: Partial<Record<SensitiveRule, number>>;
   scan_failed: number;
   unkept: number;
   restore_blocked: number;
-  output_found: Partial<Record<SensitiveRule, number>>;
   thinking_kept: number;
   compaction_residual: number;
 }
 
 export interface SessionRedaction {
   text(value: string): Promise<string>;
-  exitText(value: string): string;
   modelOutput(value: string): string;
   counts(): RedactionCounts;
-  takeWarnings(): readonly SecretWarning[];
   refresh(): Promise<void>;
   outermostCallId(event: ToolCallEvent): string;
   restoreInput(event: ToolCallEvent): RestoreReason | undefined;
@@ -59,9 +50,6 @@ export interface SessionRedaction {
   ): Record<string, unknown> | undefined;
   redactSummaryText(summary: string): string;
   redactSessionCompact(summary: string): string;
-  recordOutputFinding(
-    message: Record<string, unknown>,
-  ): SecretWarning | undefined;
 }
 
 export const REDACTION_TABLE_MAX = 4096;
@@ -95,50 +83,7 @@ export function redactionSummary(counts: RedactionCounts): RedactionSummary {
   };
 }
 
-export interface AgentRedactionSummary {
-  redaction_count: number;
-  redaction_rules: SensitiveRule[];
-  redaction_failed: number;
-  unkept: number;
-  restore_blocked: number;
-  output_found_count: number;
-  output_found_rules: SensitiveRule[];
-}
-
-function countedRules(
-  counts: Partial<Record<SensitiveRule, number>>,
-): SensitiveRule[] {
-  return (Object.keys(counts) as SensitiveRule[])
-    .filter((rule) => counts[rule])
-    .sort();
-}
-
-function ruleTotal(
-  counts: Partial<Record<SensitiveRule, number>>,
-  rules: readonly SensitiveRule[],
-): number {
-  return rules.reduce((sum, rule) => sum + (counts[rule] ?? 0), 0);
-}
-
-export function agentRedactionSummary(
-  counts: RedactionCounts,
-): AgentRedactionSummary {
-  const redacted = countedRules(counts.redacted);
-  const found = countedRules(counts.output_found);
-  return {
-    redaction_count: ruleTotal(counts.redacted, redacted),
-    redaction_rules: redacted,
-    redaction_failed: counts.scan_failed,
-    unkept: counts.unkept,
-    restore_blocked: counts.restore_blocked,
-    output_found_count: ruleTotal(counts.output_found, found),
-    output_found_rules: found,
-  };
-}
-
-export function redactionObserved(
-  summary: RedactionSummary | AgentRedactionSummary,
-): boolean {
+export function redactionObserved(summary: RedactionSummary): boolean {
   return Object.values(summary).some((value) =>
     Array.isArray(value) ? value.length : value,
   );
@@ -282,13 +227,11 @@ export function createRedaction(
     scan_failed: 0,
     unkept: 0,
     restore_blocked: 0,
-    output_found: {},
     thinking_kept: 0,
     compaction_residual: 0,
   };
   const failedMarker = sessionMarker(SCAN_FAILED, UNKEPT_INDEX, tag);
   let residual = false;
-  const warnings: SecretWarning[] = [];
 
   const refresh = async () => {
     let current: readonly string[];
@@ -585,26 +528,6 @@ export function createRedaction(
       : { ...message, [ERROR_MESSAGE_KEY]: next };
   };
 
-  const recordOutputFinding = (message: Message): SecretWarning | undefined => {
-    const content = message[CONTENT_KEY];
-    let count = 0;
-    for (const text of everyString(content))
-      try {
-        count += findKnownText(text, secretMatcher).length;
-      } catch {
-        counts.scan_failed++;
-      }
-    if (!count) return undefined;
-    counts.output_found[SensitiveRule.LlmCredential] =
-      (counts.output_found[SensitiveRule.LlmCredential] ?? 0) + count;
-    const warning: SecretWarning = {
-      rule: SensitiveRule.LlmCredential,
-      count,
-    };
-    warnings.push(warning);
-    return warning;
-  };
-
   const exitText = (value: string): string =>
     redactStrings([value], [], outputScan).get(value)!;
 
@@ -613,14 +536,8 @@ export function createRedaction(
       await refresh();
       return redactStrings([value], []).get(value)!;
     },
-    exitText,
     modelOutput: exitText,
     counts: () => structuredClone(counts),
-    takeWarnings: () => {
-      const taken = [...warnings];
-      warnings.length = 0;
-      return taken;
-    },
     refresh,
     outermostCallId: outermostCall,
     restoreInput,
@@ -653,6 +570,5 @@ export function createRedaction(
         residual = false;
       }
     },
-    recordOutputFinding,
   };
 }

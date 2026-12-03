@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { lstatSync } from "node:fs";
 import { userInfo } from "node:os";
@@ -38,19 +37,20 @@ import {
 } from "./start-preconditions.ts";
 import { homeRelativeCwd } from "./hooks/home-relative-cwd.ts";
 import { toolAllowlist } from "./hooks/tool-allowlist.ts";
-import { markerRestore } from "./hooks/marker-restore.ts";
 import { checkoutConfinement } from "./hooks/checkout-confinement.ts";
 import { deniedPlaces, type ToolPlaces } from "./hooks/denied-places.ts";
 import { pinnedLayers } from "./pinned-layers.ts";
-import { inputRedaction } from "./hooks/input-redaction.ts";
-import { outputFinding } from "./hooks/output-finding.ts";
 import {
-  type AgentRedactionSummary,
-  agentRedactionSummary,
-  createRedaction,
+  blockedRule,
+  FAILURE_REASON_BLOCKED,
+  secretGuard,
+  type SecretGuardState,
+} from "./hooks/secret-guard.ts";
+import {
   type KnownSecrets,
-  type SessionRedaction,
-} from "./redaction.ts";
+  type SecretWarning,
+  sessionSecrets,
+} from "./secret-scan.ts";
 import { loadPi, piAgentDirectory, type PiCodingAgent } from "./pi.ts";
 import { sessionTools, ToolProcesses } from "./tool-table.ts";
 import type { ShellConfig } from "./bash-process.ts";
@@ -61,7 +61,6 @@ import {
 } from "./tool-sandbox.ts";
 import {
   closeRuntime,
-  type GuardList,
   openContractRuntime,
   RUNTIME_SETUP_DEADLINE_MS,
   withDeadline,
@@ -71,6 +70,7 @@ import {
   addMessageTotals,
   BudgetLimit,
   buildTurnEnd,
+  type MessageRefusal,
   providerFailureClass,
   RunEnd,
   type RunFailure,
@@ -84,6 +84,7 @@ import { providerFailureOf } from "../scheduler/contract.ts";
 export type { RunBudget } from "./run-budget.ts";
 export type {
   TurnEnd,
+  MessageRefusal,
   RunFailure,
   RunTotals,
   TokenUsage,
@@ -94,11 +95,7 @@ export {
   FailureClass,
   InternalFailure,
 } from "./run-outcome.ts";
-export type {
-  AgentRedactionSummary,
-  KnownSecrets,
-  SecretWarning,
-} from "./redaction.ts";
+export type { KnownSecrets, SecretWarning } from "./secret-scan.ts";
 export { getProfile } from "./catalog.ts";
 export { realPlace } from "./path-resolution.ts";
 export type { ProfileName } from "./catalog.ts";
@@ -179,7 +176,6 @@ export interface AgentRun {
   send(text: string, options: SendOptions): Promise<TurnEnd>;
   endAfterTurn(): void;
   forceStop(): TurnEnd;
-  redactionSummary(): AgentRedactionSummary;
   close(): Promise<void>;
 }
 
@@ -199,6 +195,7 @@ const ABORTED = "aborted";
 const PROVIDER_ERROR = "error";
 const ASSISTANT_ROLE = "assistant";
 const MESSAGE_END = "message_end";
+const MESSAGE_REFUSED = "the message contains possible sensitive data";
 const HOME_CREDENTIAL_PLACES: readonly (readonly string[])[] = [
   [".config", "kanthord"],
   [".pi", "agent"],
@@ -244,18 +241,42 @@ function lastAssistantOf(
 function failureOf(
   last: AssistantMessage | undefined,
   model: Model<Api>,
+  guardState: SecretGuardState,
 ): RunFailure | null {
   if (!last || last.stopReason !== PROVIDER_ERROR) return null;
+  const reason = last.errorMessage ?? "";
+  const guarded = guardState.failure;
+  if (guarded !== null && guarded.message === last)
+    return { kind: guarded.kind, class: guarded.class, reason };
   return {
-    kind: providerFailureOf(last.errorMessage ?? ""),
+    kind: providerFailureOf(reason),
     class: providerFailureClass(last, model.contextWindow),
-    reason: last.errorMessage ?? "",
+    reason,
   };
+}
+
+async function scannedReason(
+  reason: string,
+  secrets: KnownSecrets,
+): Promise<string> {
+  const rule = await blockedRule(reason, secrets);
+  return rule === null ? reason : FAILURE_REASON_BLOCKED(rule);
+}
+
+async function messageRefusal(
+  text: string,
+  options: SendOptions,
+  secrets: KnownSecrets,
+): Promise<MessageRefusal | null> {
+  const scanned = options.work === null ? [text] : [text, options.work];
+  const rule = await blockedRule(scanned, secrets);
+  return rule === null ? null : { rule, reason: `${MESSAGE_REFUSED}: ${rule}` };
 }
 
 interface RunContext {
   runtime: AgentSessionRuntime;
-  redaction: SessionRedaction;
+  secrets: KnownSecrets;
+  guardState: SecretGuardState;
   pins: ReturnType<typeof pinnedLayers>;
   processes: ToolProcesses;
   timer: WallTimer;
@@ -270,7 +291,8 @@ interface RunContext {
 function buildRun(ctx: RunContext): AgentRun {
   const {
     runtime,
-    redaction,
+    secrets,
+    guardState,
     pins,
     processes,
     timer,
@@ -307,7 +329,10 @@ function buildRun(ctx: RunContext): AgentRun {
 
   function failedInSend(): boolean {
     const last = lastAssistantOf(session.messages);
-    return last !== assistantBeforeSend && failureOf(last, model) !== null;
+    return (
+      last !== assistantBeforeSend &&
+      failureOf(last, model, guardState) !== null
+    );
   }
 
   function reach(limit: BudgetLimit): void {
@@ -341,25 +366,33 @@ function buildRun(ctx: RunContext): AgentRun {
   }
 
   function currentText(): string | null {
-    const raw = session.getLastAssistantText();
-    return raw === undefined ? null : redaction.exitText(raw);
+    return session.getLastAssistantText() ?? null;
   }
 
-  function internalEnd(reason: string): TurnEnd {
+  function takeWarnings(): SecretWarning[] {
+    return guardState.warnings.splice(0);
+  }
+
+  async function internalEnd(reason: string): Promise<TurnEnd> {
     return buildTurnEnd({
       budgetReached: null,
       stopped: false,
-      failure: { internal: true, reason: redaction.exitText(reason) },
+      failure: { internal: true, reason: await scannedReason(reason, secrets) },
+      refusal: null,
       text: currentText(),
       totals,
-      warnings: redaction.takeWarnings(),
+      warnings: takeWarnings(),
     });
   }
 
-  function loopEnd(): TurnEnd {
+  async function loopEnd(): Promise<TurnEnd> {
     if (extensionFailure.reason !== null)
       return internalEnd(extensionFailure.reason);
-    const failure = failureOf(lastAssistantOf(session.messages), model);
+    const failure = failureOf(
+      lastAssistantOf(session.messages),
+      model,
+      guardState,
+    );
     if (
       failure !== null &&
       (budgetReached === null || failedBeforeLimit) &&
@@ -368,19 +401,36 @@ function buildRun(ctx: RunContext): AgentRun {
       return {
         end: RunEnd.Failed,
         budgetReached: null,
-        failure: { ...failure, reason: redaction.exitText(failure.reason) },
+        failure: {
+          ...failure,
+          reason: await scannedReason(failure.reason, secrets),
+        },
+        refusal: null,
         text: currentText(),
         totals,
-        warnings: redaction.takeWarnings(),
+        warnings: takeWarnings(),
       };
     }
     return buildTurnEnd({
       budgetReached,
       stopped: inputSignal.aborted && budgetReached === null,
       failure: null,
+      refusal: null,
       text: currentText(),
       totals,
-      warnings: redaction.takeWarnings(),
+      warnings: takeWarnings(),
+    });
+  }
+
+  function refusedEnd(refusal: MessageRefusal): TurnEnd {
+    return buildTurnEnd({
+      budgetReached: null,
+      stopped: false,
+      failure: null,
+      refusal,
+      text: currentText(),
+      totals,
+      warnings: takeWarnings(),
     });
   }
 
@@ -389,9 +439,10 @@ function buildRun(ctx: RunContext): AgentRun {
       budgetReached,
       stopped: budgetReached === null,
       failure: null,
+      refusal: null,
       text: currentText(),
       totals,
-      warnings: redaction.takeWarnings(),
+      warnings: takeWarnings(),
     });
   }
 
@@ -410,18 +461,17 @@ function buildRun(ctx: RunContext): AgentRun {
       extensionFailure.reason = null;
 
       try {
-        const redactedText = await redaction.text(text);
-        const redactedWork =
-          options.work === null ? null : await redaction.text(options.work);
-        pins.setWork(redactedWork !== null ? { text: redactedWork } : null);
-        await redaction.refresh();
-        if (budgetReached !== null || inputSignal.aborted) return loopEnd();
+        const refusal = await messageRefusal(text, options, secrets);
+        if (refusal !== null) return refusedEnd(refusal);
+        pins.setWork(options.work === null ? null : { text: options.work });
+        if (budgetReached !== null || inputSignal.aborted)
+          return await loopEnd();
 
         let forcedResult: TurnEnd | null = null;
         try {
           await Promise.race([
             session
-              .prompt(redactedText, { expandPromptTemplates: false })
+              .prompt(text, { expandPromptTemplates: false })
               .then(() => session.waitForIdle()),
             forceRace().then((r) => {
               forcedResult = r;
@@ -429,12 +479,12 @@ function buildRun(ctx: RunContext): AgentRun {
           ]);
         } catch (error) {
           processes.killAll();
-          return internalEnd(errorText(error));
+          return await internalEnd(errorText(error));
         }
 
         if (forcedResult !== null) return forcedResult;
         processes.killAll();
-        return loopEnd();
+        return await loopEnd();
       } finally {
         sending = false;
       }
@@ -457,10 +507,6 @@ function buildRun(ctx: RunContext): AgentRun {
       forceResolve = null;
       session.dispose();
       return result;
-    },
-
-    redactionSummary(): AgentRedactionSummary {
-      return agentRedactionSummary(redaction.counts());
     },
 
     async close(): Promise<void> {
@@ -539,17 +585,18 @@ function sessionPlaces(input: AgentInput): ToolPlaces {
 export interface GuardParts {
   pinHook: InlineExtension;
   places: ToolPlaces;
+  secrets: KnownSecrets;
+  guardState: SecretGuardState;
 }
 
 export function contractGuards(
   input: AgentInput,
   profile: Profile,
   parts: GuardParts,
-): GuardList {
-  return (redaction) => [
+): InlineExtension[] {
+  return [
     homeRelativeCwd(input.hostHome),
     toolAllowlist(declaredNamesOf(profile)),
-    markerRestore(redaction),
     ...(profile.confined
       ? [
           checkoutConfinement({
@@ -560,8 +607,7 @@ export function contractGuards(
       : []),
     deniedPlaces({ cwd: input.workspace.cwd, ...parts.places }),
     parts.pinHook,
-    inputRedaction(redaction),
-    outputFinding(redaction),
+    secretGuard(parts.secrets, parts.guardState),
   ];
 }
 
@@ -579,7 +625,10 @@ function toolShell(
   );
 }
 
-async function openSteps(input: AgentInput): Promise<AgentOpen> {
+async function openSteps(
+  input: AgentInput,
+  secrets: KnownSecrets,
+): Promise<AgentOpen> {
   const profile = validateInput(input);
   const places = sessionPlaces(input);
   const sandbox: SandboxCheck = {
@@ -594,6 +643,8 @@ async function openSteps(input: AgentInput): Promise<AgentOpen> {
     inputEnv: input.childEnvironment,
     places,
     sandbox,
+    systemPrompt: input.systemPrompt,
+    secrets,
   });
   if (refusal !== null) return { kind: AgentOpenKind.Refused, refusal };
   const promptDigest = systemPromptDigest(input.systemPrompt);
@@ -613,7 +664,8 @@ async function openSteps(input: AgentInput): Promise<AgentOpen> {
     processes,
   });
   const extensionFailure: ExtensionFailure = { reason: null };
-  const { runtime, redaction, systemPrompt } = await openContractRuntime(
+  const guardState: SecretGuardState = { warnings: [], failure: null };
+  const runtime = await openContractRuntime(
     {
       cwd: input.workspace.cwd,
       modelRuntime: input.model.runtime,
@@ -625,17 +677,22 @@ async function openSteps(input: AgentInput): Promise<AgentOpen> {
       hostHome: input.hostHome,
       context: inputContext,
       sessionManager: sessionManagerOf(pi, input.session, input.workspace.cwd),
-      knownSecrets: input.knownSecrets,
     },
-    contractGuards(input, profile, { pinHook: pins.hook, places }),
+    contractGuards(input, profile, {
+      pinHook: pins.hook,
+      places,
+      secrets,
+      guardState,
+    }),
     (error) => {
       extensionFailure.reason = error.error;
     },
   );
-  pins.pinInference(runtime.session, systemPrompt);
+  pins.pinInference(runtime.session, input.systemPrompt);
   const run = buildRun({
     runtime,
-    redaction,
+    secrets,
+    guardState,
     pins,
     processes,
     timer: new WallTimer(input.budget.deadline),
@@ -653,22 +710,32 @@ async function openSteps(input: AgentInput): Promise<AgentOpen> {
   return { kind: AgentOpenKind.Opened, run };
 }
 
+interface OpenErrorScope {
+  signal: AbortSignal;
+  secrets: KnownSecrets;
+}
+
 async function openError(
-  input: AgentInput,
   error: unknown,
+  scope: OpenErrorScope,
 ): Promise<AgentOpenError> {
-  const redaction = createRedaction(input.knownSecrets, randomUUID());
-  await redaction.refresh();
   if (error instanceof AgentOpenError)
-    return new AgentOpenError(error.code, redaction.exitText(error.message));
-  const message = input.signal.aborted ? ABORTED : errorText(error);
-  return new AgentOpenError(OPEN_CODE_FAILED, redaction.exitText(message));
+    return new AgentOpenError(
+      error.code,
+      await scannedReason(error.message, scope.secrets),
+    );
+  const message = scope.signal.aborted ? ABORTED : errorText(error);
+  return new AgentOpenError(
+    OPEN_CODE_FAILED,
+    await scannedReason(message, scope.secrets),
+  );
 }
 
 export async function openAgent(input: AgentInput): Promise<AgentOpen> {
+  const secrets = sessionSecrets(input.knownSecrets);
   try {
-    return await openSteps(input);
+    return await openSteps(input, secrets);
   } catch (error) {
-    throw await openError(input, error);
+    throw await openError(error, { signal: input.signal, secrets });
   }
 }
