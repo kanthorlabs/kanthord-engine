@@ -574,6 +574,20 @@ test(
 );
 
 test(
+  "the env@1 session sends a JSON failure whose tail holds a <NAME>_TOKEN=<redacted> line",
+  { timeout: TEST_TIMEOUT_MS },
+  async (t) => {
+    const f = fixture(t, [fauxAssistantMessage("done")]);
+    const input = {
+      ...f.input(),
+      failure: { ...failure, tail: `${TAIL}\nNPM_TOKEN=<redacted>\n` },
+    };
+    assert.equal(await f.agent.run(input), EnvironmentSessionEnd.Ended);
+    assert.equal(f.provider.calls.length, ONE_CALL);
+  },
+);
+
+test(
   "a view that is no longer valid refuses the credential release and removes the directory",
   { timeout: TEST_TIMEOUT_MS },
   async (t) => {

@@ -102,7 +102,7 @@ const DOCS: RepositoryGroup = {
 const SECRET_VARIABLE = "REGISTRY_AUTH";
 const SECRET_CREDENTIAL = "registry-auth";
 const SECRET_TEXT = "s3cr3t-value";
-const REDACTED_TAIL = "token=[redacted]";
+const REDACTED_TAIL = "token=<redacted>";
 const ROTATED_SECRET_TEXT = "registry-secret-two";
 const SECRET_APP: RepositoryGroup = {
   ...APP,
