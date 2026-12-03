@@ -19,7 +19,7 @@ export interface SecretFinding {
 }
 
 const DIRECTORY_ASSIGNMENT =
-  /(?:^|[^A-Za-z0-9_])(?:OLD)?PWD(?:=|:[^\S\n]+)["']?$/;
+  /^[^\S\n]*(?:[^\s:;=]+:\d+:)?[^\S\n]*(?:-[^\S\n]+|export[^\S\n]+)?(?:OLD)?PWD(?:=|:[^\S\n]+)["']?$/;
 const LINE_BREAK = "\n";
 
 export function sessionSecrets(source: KnownSecrets): KnownSecrets {
@@ -40,7 +40,11 @@ function stringsOf(value: unknown): string[] {
 }
 
 function directoryAssignment(text: string, span: SensitiveSpan): boolean {
-  if (span.rule !== SensitiveRule.EnvAssignment) return false;
+  if (
+    span.rule !== SensitiveRule.EnvAssignment &&
+    span.rule !== SensitiveRule.ConnectionSecret
+  )
+    return false;
   const lineStart = text.lastIndexOf(LINE_BREAK, span.start - 1) + 1;
   return DIRECTORY_ASSIGNMENT.test(text.slice(lineStart, span.start));
 }

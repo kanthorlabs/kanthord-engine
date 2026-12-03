@@ -120,3 +120,35 @@ test("regression: the PWD skip hides no finding of another rule in the value", a
   for (const [text, rule] of cases)
     assert.deepEqual(await findSecret(text, NO_SECRETS), { rule }, text);
 });
+
+test("L3-U19: a short PWD or OLDPWD at the line start gives no finding and a mid-line PWD gives one", async () => {
+  for (const text of [
+    "PWD=/app",
+    "PWD=/",
+    "OLDPWD=/",
+    "export PWD=/tmp",
+    "  - PWD=/srv",
+    j("PATH=/usr/bin\nPWD=/app\nOLDPWD=/work\n"),
+  ])
+    assert.equal(await findSecret(text, NO_SECRETS), null, text);
+  for (const text of [
+    j("Server=x;PWD=", "hunter2xx"),
+    "cwd PWD=/home/user/project",
+    '"PWD=/workspace/project"',
+    "pwd=/app",
+  ])
+    assert.deepEqual(
+      await findSecret(text, NO_SECRETS),
+      { rule: SensitiveRule.ConnectionSecret },
+      text,
+    );
+  assert.deepEqual(await findSecret(j("PWD=", JWT), NO_SECRETS), {
+    rule: SensitiveRule.Jwt,
+  });
+  for (const text of [
+    j("Server=x;Uid=u:1:PWD=", "hunter2xx"),
+    j("cwd PWD=", HOME),
+    j("echo $PWD; PWD=", HOME),
+  ])
+    assert.notEqual(await findSecret(text, NO_SECRETS), null, text);
+});
