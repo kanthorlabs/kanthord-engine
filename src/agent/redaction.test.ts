@@ -31,7 +31,6 @@ function zeroCounts(): RedactionCounts {
     scan_failed: 0,
     unkept: 0,
     restore_blocked: 0,
-    output_found: {},
     thinking_kept: 0,
     compaction_residual: 0,
   };
@@ -47,7 +46,6 @@ test("redactionSummary keeps the fields of the open paths of today", () => {
     scan_failed: KNOWN_COUNT,
     unkept: UNKEPT_COUNT,
     restore_blocked: KNOWN_COUNT,
-    output_found: { [SensitiveRule.LlmCredential]: PATTERN_COUNT },
     thinking_kept: KNOWN_COUNT,
     compaction_residual: KNOWN_COUNT,
   });
