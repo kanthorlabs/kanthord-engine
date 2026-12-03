@@ -45,6 +45,16 @@ function directoryAssignment(text: string, span: SensitiveSpan): boolean {
   return DIRECTORY_ASSIGNMENT.test(text.slice(lineStart, span.start));
 }
 
+function patternFinding(text: string): SecretFinding | null {
+  for (const span of findPatternText(text)) {
+    const found = directoryAssignment(text, span)
+      ? findPatternText(text.slice(span.start, span.end))[0]
+      : span;
+    if (found) return { rule: found.rule };
+  }
+  return null;
+}
+
 export async function findSecret(
   value: unknown,
   secrets: KnownSecrets,
@@ -57,10 +67,8 @@ export async function findSecret(
     if (known) return { rule: known.rule };
   }
   for (const text of texts) {
-    const pattern = findPatternText(text).find(
-      (span) => !directoryAssignment(text, span),
-    );
-    if (pattern) return { rule: pattern.rule };
+    const pattern = patternFinding(text);
+    if (pattern) return pattern;
   }
   return null;
 }

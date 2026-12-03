@@ -16,6 +16,11 @@ const FIRST = j("Zq8vN3xK", "7pL2mW9rT4yB6cHd");
 const SECOND = j("Hb5tR8wQ", "2nM6vX9kL3pJ7sZf");
 const AWS_KEY_ID = j("AKIA", "Q3ZT7N2K5W8R4M6P");
 const HOME = "/home/builder/projects/engine";
+const JWT = j(
+  "eyJhbGciOiJIUzI1NiJ9",
+  ".eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+  ".dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+);
 const NO_SECRETS: KnownSecrets = async () => [];
 
 function source(secrets: string[]) {
@@ -93,4 +98,20 @@ test("L3-U19: PWD and OLDPWD give no env_assignment finding and DB_PWD gives one
     await findSecret(j("PWD=", HOME, "\nDB_PWD=", SECOND), NO_SECRETS),
     finding,
   );
+});
+
+test("regression: the PWD skip hides no finding of another rule in the value", async () => {
+  const cases: [string, SensitiveRule][] = [
+    [j("PWD=", JWT), SensitiveRule.Jwt],
+    [
+      j("PWD=/home/user;password=", "Hb5tR8wQ2nM6"),
+      SensitiveRule.ConnectionSecret,
+    ],
+    [
+      j("x;PWD=y:1:API_TOKEN=", "Hb5tR8wQ2nM6vX9k"),
+      SensitiveRule.EnvAssignment,
+    ],
+  ];
+  for (const [text, rule] of cases)
+    assert.deepEqual(await findSecret(text, NO_SECRETS), { rule }, text);
 });
