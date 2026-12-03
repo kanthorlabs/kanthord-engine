@@ -113,7 +113,7 @@ function blockedResult(
     toolName,
     content: [{ type: TEXT_TYPE, text: TOOL_RESULT_BLOCKED(rule) }],
     details: {},
-    ...(usage === undefined ? {} : { usage }),
+    ...(usage === undefined || everyString(usage).length ? {} : { usage }),
     isError: true,
     timestamp,
     ...(durationMs === undefined ? {} : { durationMs }),
@@ -147,6 +147,11 @@ async function guardedAssistant(
   const { secrets, state, contextWindow } = scan;
   await recordWarning(message, secrets, state);
   const raw = message.errorMessage;
+  if (raw !== undefined && !isString(raw))
+    return {
+      ...withoutDiagnostics(message),
+      errorMessage: FAILURE_REASON_BLOCKED(SCAN_FAILED),
+    };
   if (isString(raw)) {
     const rule = await blockedRule(raw, secrets);
     if (rule) {
@@ -182,7 +187,7 @@ function failedEnd(message: AgentMessage): AgentMessage | undefined {
   if (message.role === TOOL_RESULT_ROLE)
     return blockedResult(message, SCAN_FAILED);
   if (message.role !== ASSISTANT_ROLE) return undefined;
-  if (isString(message.errorMessage))
+  if (message.errorMessage !== undefined)
     return {
       ...withoutDiagnostics(message),
       errorMessage: FAILURE_REASON_BLOCKED(SCAN_FAILED),

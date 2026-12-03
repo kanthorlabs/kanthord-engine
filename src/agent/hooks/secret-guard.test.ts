@@ -542,6 +542,14 @@ test("regression: the guard drops the diagnostics of a provider error with a fin
     }),
     undefined,
   );
+  for (const errorMessage of [{ text: K }, [K], { text: "503" }])
+    assert.deepEqual(
+      await fire("message_end", {
+        message: { ...error("", "connection reset"), errorMessage },
+      }),
+      { message: bare(FAILURE_REASON_BLOCKED(SCAN_FAILED)) },
+    );
+  assert.equal(state.failure, null);
 });
 
 test("regression: the guard drops the nested calls and the structured content of a blocked tool result", async () => {
@@ -583,6 +591,11 @@ test("regression: the guard drops the nested calls and the structured content of
       durationMs: 2,
     },
   });
+  const blocked = await fire("message_end", {
+    message: { ...result, usage: { ...usage, note: K } },
+  });
+  assert.equal(JSON.stringify(blocked).includes(K), false);
+  assert.equal("usage" in (blocked as { message: object }).message, false);
 });
 
 test("L1 U19: the guard fails closed when the message_end scan throws", async () => {
