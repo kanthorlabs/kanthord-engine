@@ -483,6 +483,7 @@ test("L3-U7: an extension that fails to load fails the open with agent.open_fail
     (err: unknown) => {
       assert.ok(err instanceof AgentOpenError);
       assert.equal(err.code, CODE_OPEN_FAILED);
+      assert.match(err.message, /failed to load: factory failed/);
       return true;
     },
   );
@@ -502,22 +503,24 @@ test("L1 U19: a guard factory that throws fails the open", async (t) => {
   const throwingGuard: InlineExtension = () => {
     throw new Error("guard factory failed");
   };
-  await assert.rejects(() =>
-    openContractRuntime(
-      {
-        cwd: agentInput.workspace.cwd,
-        modelRuntime: agentInput.model.runtime,
-        model: agentInput.model.model,
-        thinkingLevel: agentInput.model.thinkingLevel,
-        systemPrompt: agentInput.systemPrompt,
-        allowlist: [],
-        customTools: [],
-        hostHome: agentInput.hostHome,
-        context: { signal: agentInput.signal, deadline: null },
-      },
-      [...guards.slice(0, -1), throwingGuard],
-      () => undefined,
-    ),
+  await assert.rejects(
+    () =>
+      openContractRuntime(
+        {
+          cwd: agentInput.workspace.cwd,
+          modelRuntime: agentInput.model.runtime,
+          model: agentInput.model.model,
+          thinkingLevel: agentInput.model.thinkingLevel,
+          systemPrompt: agentInput.systemPrompt,
+          allowlist: [],
+          customTools: [],
+          hostHome: agentInput.hostHome,
+          context: { signal: agentInput.signal, deadline: null },
+        },
+        [...guards.slice(0, -1), throwingGuard],
+        () => undefined,
+      ),
+    /failed to load: guard factory failed/,
   );
   assert.equal(scripted.calls.length, NO_CALLS);
 });
