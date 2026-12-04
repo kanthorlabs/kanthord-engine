@@ -94,6 +94,7 @@ const VOLUME_EXISTS = /already exists/i;
 const NO_SUCH_VOLUME = /no such volume/i;
 const SLOT_COMMAND = "exec 3>&1 1>&2; exec /usr/local/bin/kanthord serve slot";
 export const TMP_MOUNT = "/tmp:rw,nosuid,nodev,size=64m";
+export const PROC_UNMASK = "--security-opt=unmask=/proc/*";
 const SLOT_DIRECTORIES = {
   XDG_CONFIG_HOME: "config",
   XDG_DATA_HOME: "data",
@@ -872,6 +873,7 @@ export function runArguments(command: RunCommand): string[] {
     "--no-healthcheck",
     "--cap-drop=ALL",
     "--security-opt=no-new-privileges",
+    ...(command.rootless ? [PROC_UNMASK] : []),
     "--ulimit",
     "core=0",
     "--read-only",

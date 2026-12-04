@@ -2,12 +2,19 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { createWriteStream, readFileSync, statSync } from "node:fs";
+import {
+  createWriteStream,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { MessageChannel } from "node:worker_threads";
+import { probeSandbox, SandboxPlatform } from "../../agent/tool-sandbox.ts";
 import { deriveClientSecret } from "../../gateway/auth/jwt.ts";
 import { isNumber } from "../../kernel/values.ts";
 import { packageVersion } from "../../kernel/version.ts";
@@ -27,12 +34,16 @@ import { ContainerDriver } from "./container-driver.ts";
 import {
   CONTAINER_UID,
   containerOwner,
+  IdMap,
+  idMapOf,
   OWNER_LABEL,
+  runArguments,
   SESSION_MOUNT,
   SLOT_HOME,
   slotName,
   SUCCESS_CODE,
   systemRuntimeHost,
+  volumeArguments,
 } from "./container-runtime.ts";
 import { instanceClientIdentity } from "./instance-issuer.ts";
 import { createInstances, humanCaller, instanceNames } from "./test-support.ts";
@@ -68,6 +79,11 @@ const NO_ITEMS = 0;
 const ONE_ITEM = 1;
 const FAILED_CODE = 1;
 const RUNNING_STATE = "true";
+const PROBE_INSTANCE = "boxed-probe";
+const PROBE_TIMEOUT_MS = 30000;
+const PROBE_HOLD = ["sleep", "600"];
+const PROBE_REFUSAL = "tool_sandbox: the sandbox probe failed";
+const SHIM_MODE = 0o700;
 
 interface CommandAnswer {
   code: number;
@@ -184,6 +200,16 @@ async function liveDriver(t: TestContext) {
   const runtime = status.container_runtime!;
   stopAfter(t, () => removeOwned(runtime, driver.owner));
   return { driver, runtime, masterKey };
+}
+
+function probeShim(runtime: ContainerRuntime, name: string): string {
+  return [
+    "#!/bin/bash",
+    "mapfile -d '' -u 3 sandbox",
+    "shift 2",
+    `exec ${runtime} exec ${name} /usr/bin/bwrap "\${sandbox[@]}" "$@"`,
+    "",
+  ].join("\n");
 }
 
 function poolInstance(name: string): PoolInstance {
@@ -661,5 +687,85 @@ test(
       ),
       String(CONTAINER_UID),
     );
+  },
+);
+
+test(
+  "the start probe of the tool sandbox passes in a slot container on rootless Podman and fails on each other runtime",
+  { skip: SKIP, timeout: LIVE_TIMEOUT_MS },
+  async (t) => {
+    const { driver, runtime } = await liveDriver(t);
+    const facts = await driver.facts();
+    assert.ok(facts);
+    const rootless = idMapOf(runtime, facts, true) === IdMap.Auto;
+    const root = temporary(t);
+    const config = join(root, "config");
+    const data = join(root, "data");
+    const state = join(root, "state");
+    const sessions = join(root, "sessions");
+    const scratch = join(
+      data,
+      "worker",
+      "execution",
+      "execution_probe",
+      "probe",
+    );
+    const home = join(scratch, "home");
+    const tmp = join(scratch, "tmp");
+    const piDirectory = join(state, "kanthord", "pi");
+    for (const directory of [
+      config,
+      sessions,
+      home,
+      tmp,
+      join(piDirectory, "bin"),
+    ])
+      mkdirSync(directory, { recursive: true });
+    const created = await runtimeCall(
+      runtime,
+      volumeArguments(PROBE_INSTANCE, driver.owner),
+    );
+    assert.equal(created.code, SUCCESS_CODE, created.stderr);
+    const image = ENVIRONMENT.image;
+    const args = runArguments({
+      image,
+      instanceName: PROBE_INSTANCE,
+      owner: driver.owner,
+      environment: {},
+      cacheVolume: null,
+      sessionDirectory: sessions,
+      rootless,
+      selinux: facts.selinux,
+    });
+    const started = await runtimeCall(runtime, [
+      ...args.slice(0, args.indexOf(image)),
+      "--detach",
+      "--volume",
+      `${root}:${root}${facts.selinux ? ":Z" : ""}`,
+      image,
+      "--",
+      ...PROBE_HOLD,
+    ]);
+    assert.equal(started.code, SUCCESS_CODE, started.stderr);
+    const shim = join(temporary(t), "bwrap");
+    writeFileSync(shim, probeShim(runtime, slotName(PROBE_INSTANCE)), {
+      mode: SHIM_MODE,
+    });
+    const probed = await probeSandbox({
+      program: { platform: SandboxPlatform.Linux, path: shim },
+      places: {
+        credentialPlaces: [config],
+        addedPlaces: [data, state],
+        openPlaces: [home, tmp],
+        piDirectory,
+      },
+      tmpDirectory: tmp,
+      env: process.env,
+      timeoutMs: PROBE_TIMEOUT_MS,
+    });
+    t.diagnostic(
+      `tool sandbox probe on ${runtime}, rootless ${rootless}: ${probed ? "passed" : PROBE_REFUSAL}`,
+    );
+    assert.equal(probed, rootless);
   },
 );
