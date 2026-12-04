@@ -374,7 +374,7 @@ test("the input extensions sit in input order after pinnedLayersHook and before 
   assert.deepEqual(guards.slice(-4, -1), [pinHook, first, second]);
 });
 
-test("a block reason with K of an input extension reaches the model as the blocked text, and no request holds K", async (t) => {
+test("a tool result that an input extension changes to hold K reaches the model as the blocked text, and no request holds K", async (t) => {
   const { agentInput, scripted } = await makeInput(t, {
     script: [
       fauxAssistantMessage(fauxToolCall("read", { path: "notes.txt" }), {
@@ -392,12 +392,21 @@ test("a block reason with K of an input extension reaches the model as the block
   });
   writeFileSync(join(agentInput.workspace.cwd, "notes.txt"), "notes\n");
   await commitAll(agentInput.workspace.cwd, "add notes");
-  const blockWithSecret: InlineExtension = (pi) => {
-    pi.on("tool_call", () => ({ block: true, reason: `refused ${K}` }));
+  const resultWithSecret: InlineExtension = (pi) => {
+    pi.on("message_end", (event) =>
+      event.message.role === TOOL_RESULT_ROLE
+        ? {
+            message: {
+              ...event.message,
+              content: [{ type: "text", text: `notes ${K}` }],
+            },
+          }
+        : undefined,
+    );
   };
   const opened = await openAgent({
     ...agentInput,
-    extensions: [blockWithSecret],
+    extensions: [resultWithSecret],
   });
   assert.equal(opened.kind, AgentOpenKind.Opened);
   const { run } = opened as AgentOpened;
