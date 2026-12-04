@@ -42,12 +42,14 @@ import { RepositoryComponent } from "../../repository/index.ts";
 import {
   attachBranchAtHead,
   cleanExcludes,
+  deadlineEnded,
   GitState,
   normaliseGitState,
   originAddress,
   refCommit,
   removeRef,
   scrubTree,
+  timeLeft,
 } from "./local-git.ts";
 import {
   branchKeyOf,
@@ -68,6 +70,7 @@ import {
 } from "./tree-pool.ts";
 import { TreeSource } from "./foundry-ports.ts";
 import type { HandoverSshIdentity } from "../../custody/contract.ts";
+import { AssetKind } from "../../mission/contract.ts";
 import {
   CHECKOUTS_DIRECTORY,
   type ExamineCheckout,
@@ -158,15 +161,19 @@ interface LeftoverTrees {
   log?: WorkspaceLog;
 }
 interface RepositoryAddress {
-  kind: "repository";
+  kind: typeof AssetKind.Repository;
   binding_id: string;
   commit: string;
+}
+interface RepositoryStrategy {
+  base_branch: string;
+  upstream_branch?: string;
 }
 interface WorkspaceRepository {
   binding_id: string;
   name: string;
   address: string;
-  strategy: { base_branch: string; upstream_branch?: string };
+  strategy: RepositoryStrategy;
 }
 
 export function handedSshAccess(
@@ -363,7 +370,7 @@ export class WorkspaceRoot {
       ? await normaliseGitState(call(), repository.address, [
           `${BRANCH_REF_PREFIX}${input.nodeBranch}`,
         ]).catch((error: unknown) => {
-          if (input.context.signal.aborted) throw error;
+          if (input.context.signal.aborted || deadlineEnded(error)) throw error;
           return GitState.Rebuild;
         })
       : GitState.Rebuild;
@@ -390,7 +397,7 @@ export class WorkspaceRoot {
       context: input.context,
       deadlineMs: tree.end - performance.now(),
     }).catch((error: unknown) => {
-      if (input.context.signal.aborted) throw error;
+      if (input.context.signal.aborted || deadlineEnded(error)) throw error;
       return null;
     });
     return address !== null && address !== tree.repository.address;
@@ -410,7 +417,7 @@ export class WorkspaceRoot {
     tree: CoderTree,
   ): Promise<TreeSource> {
     const { directory, repository, end } = tree;
-    const remaining = () => end - performance.now();
+    const remaining = () => timeLeft(end, performance.now());
     const call = () => ({
       env: input.env,
       directory,
@@ -577,7 +584,7 @@ export class WorkspaceRoot {
         context: input.context,
         deadlineMs: end - performance.now(),
       }).catch((error: unknown) => {
-        if (input.context.signal.aborted) throw error;
+        if (input.context.signal.aborted || deadlineEnded(error)) throw error;
         return null;
       });
       if (address !== repository.address) continue;
@@ -711,6 +718,12 @@ export class WorkspaceRoot {
         { ...input, repositories, poolClass: PoolClass.Agent },
         end,
       );
+    } catch (error) {
+      this.reviews.delete(key);
+      this.held.delete(node);
+      throw error;
+    }
+    try {
       this.removeSafely(key);
       ensureDirectory(key);
       for (const { repository, ref } of entries) {
@@ -729,7 +742,7 @@ export class WorkspaceRoot {
           base_branch: repository.strategy.base_branch,
         });
         testedInput.push({
-          kind: "repository",
+          kind: AssetKind.Repository,
           binding_id: repository.binding_id,
           commit,
         });
@@ -755,7 +768,7 @@ export class WorkspaceRoot {
   ): Promise<string> {
     const { repository, ref, target, end } = tree;
     const ssh = sshAccessOf(input.sshAccess, repository.binding_id);
-    const remaining = () => end - performance.now();
+    const remaining = () => timeLeft(end, performance.now());
     const call = () => ({
       env: input.env,
       directory: target,

@@ -12,7 +12,7 @@ import { redactReason } from "../../kernel/probe.ts";
 import { EnvironmentFailure } from "../../scheduler/contract.ts";
 import { SpanStatus } from "../../tracking/contract.ts";
 import { COMMAND_LIMIT_MS } from "./budget.ts";
-import type { BaseHead } from "./environment-setup.ts";
+import { type BaseHead, untilDeadline } from "./environment-setup.ts";
 import { EndReason, ExecutionStop } from "./execution-stop.ts";
 import {
   changedEntries,
@@ -20,6 +20,7 @@ import {
   ChangeStatus,
   fileAtRevision,
   mergeBase,
+  timeLeft,
 } from "./local-git.ts";
 import {
   affectedBaseEnd,
@@ -206,10 +207,22 @@ export interface ChangesDocument {
   files: ChangeEntry[];
 }
 
+export interface InvalidReportFailure {
+  kind: typeof HeadFailureKind.InvalidReport;
+  error: string;
+}
+
+export interface TimedOutFailure {
+  kind: typeof HeadFailureKind.TimedOut;
+  time_limit_s: number;
+}
+
+export interface NotFoundFailure {
+  kind: typeof HeadFailureKind.NotFound;
+}
+
 export type HeadFailure =
-  | { kind: typeof HeadFailureKind.InvalidReport; error: string }
-  | { kind: typeof HeadFailureKind.TimedOut; time_limit_s: number }
-  | { kind: typeof HeadFailureKind.NotFound };
+  InvalidReportFailure | TimedOutFailure | NotFoundFailure;
 
 interface FailureBase {
   repository: string;
@@ -217,11 +230,32 @@ interface FailureBase {
   changed: number;
 }
 
-export type AffectedFailureInput = FailureBase &
-  (
-    | { tests: number; failed: readonly AffectedTestId[] }
-    | { reason: HeadFailure }
-  );
+export interface FailedTests {
+  tests: number;
+  failed: readonly AffectedTestId[];
+}
+
+export interface FailureReason {
+  reason: HeadFailure;
+}
+
+export type AffectedFailureInput = FailureBase & (FailedTests | FailureReason);
+
+export interface ParseFailure {
+  error: string;
+}
+
+interface ParsedJson {
+  value: unknown;
+}
+
+export interface ParsedDeclaration {
+  declaration: AffectedDeclaration;
+}
+
+export interface ParsedReport {
+  report: AffectedReport;
+}
 
 function issuesText(error: z.ZodError): string {
   return error.issues
@@ -229,7 +263,7 @@ function issuesText(error: z.ZodError): string {
     .join(LIST_SEPARATOR);
 }
 
-function jsonOf(text: string): { value: unknown } | { error: string } {
+function jsonOf(text: string): ParsedJson | ParseFailure {
   try {
     return { value: JSON.parse(text) };
   } catch (error) {
@@ -241,7 +275,7 @@ function jsonOf(text: string): { value: unknown } | { error: string } {
 
 export function parseDeclaration(
   text: string,
-): { declaration: AffectedDeclaration } | { error: string } {
+): ParsedDeclaration | ParseFailure {
   const json = jsonOf(text);
   if ("error" in json) return json;
   const parsed = affectedDeclarationSchema.safeParse(json.value);
@@ -256,7 +290,7 @@ export async function readDeclaration(
   baseBranch: string,
   context: Context,
   deadlineMs: number,
-): Promise<AffectedDeclaration | null | { error: string }> {
+): Promise<AffectedDeclaration | null | ParseFailure> {
   const text = await fileAtRevision(
     env,
     directory,
@@ -302,7 +336,7 @@ export function testIdText(id: AffectedTestId): string {
 export function parseReport(
   text: string | null,
   exitCode: number,
-): { report: AffectedReport } | { error: string } {
+): ParsedReport | ParseFailure {
   if (text === null) return { error: NO_REPORT_ERROR };
   if (Buffer.byteLength(text) > AFFECTED_REPORT_MAX_BYTES)
     return { error: OVERSIZED_REPORT_ERROR };
@@ -414,8 +448,11 @@ export interface AffectedRun {
   failure_text: string | null;
 }
 
-export type AffectedResult =
-  { verdict: typeof AffectedVerdict.Absent } | AffectedRun;
+export interface AbsentResult {
+  verdict: typeof AffectedVerdict.Absent;
+}
+
+export type AffectedResult = AbsentResult | AffectedRun;
 
 export interface AffectedBudgetEnd {
   budgetEnd: true;
@@ -457,10 +494,14 @@ interface Executed {
   end: CommandEnd;
 }
 
-type Outcome = { report: AffectedReport } | { failure: HeadFailure };
+interface FailureOutcome {
+  failure: HeadFailure;
+}
+
+type Outcome = ParsedReport | FailureOutcome;
 
 function remaining(input: AffectedInput): number {
-  return Math.max(ONE_ENTRY, input.deadline - Date.now());
+  return timeLeft(input.deadline);
 }
 
 function endTracker(reportPath: string) {
@@ -851,7 +892,15 @@ export function declarationStop(invalid: InvalidDeclaration): ExecutionStop {
   });
 }
 
-export async function runAffected(
+const BUDGET_END: AffectedBudgetEnd = { budgetEnd: true };
+
+export function runAffected(
+  input: AffectedInput,
+): Promise<AffectedResult | AffectedBudgetEnd> {
+  return untilDeadline(() => affectedRun(input), BUDGET_END);
+}
+
+async function affectedRun(
   input: AffectedInput,
 ): Promise<AffectedResult | AffectedBudgetEnd> {
   const { checkout } = input;

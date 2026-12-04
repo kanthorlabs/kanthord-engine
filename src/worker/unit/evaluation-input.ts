@@ -6,6 +6,7 @@ import {
   onFirstParentChain,
   roundFiles,
   roundPatch,
+  timeLeft,
 } from "./local-git.ts";
 import { createWriteStream, lstatSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
@@ -222,7 +223,7 @@ export async function reviewWorkspaceOf(
     transport: input.transport,
     sshAccess: input.sshAccess,
     context: run.operationContext,
-    deadlineMs: deadline - Date.now(),
+    deadlineMs: timeLeft(deadline),
   };
   if (intent === ExecutionIntent.Implement) {
     const snapshots = input.setup.repositories.map((repository) => ({
@@ -298,8 +299,13 @@ function existsAt(directory: string, file: string): boolean {
   );
 }
 
+interface SnapshotRepository {
+  binding_id: string;
+  name: string;
+}
+
 interface RepositorySnapshot {
-  repository: { binding_id: string; name: string };
+  repository: SnapshotRepository;
   commit: string;
 }
 
@@ -477,8 +483,13 @@ async function reviewScopeOf(
   return scope;
 }
 
+export interface PlacedWorkspace {
+  key: string;
+  directory: string;
+}
+
 export interface PlaceInput extends ReviewInputs {
-  workspace: { key: string; directory: string };
+  workspace: PlacedWorkspace;
   evidenceIds: readonly string[];
   scope: ReviewScope;
   deadline: number;

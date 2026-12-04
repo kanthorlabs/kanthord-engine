@@ -5,9 +5,9 @@ chain implement
       step inputs.read(revision, prior)     reads revision and prior in parallel
       branch workspace
         step inputs.read(attemptEvidence)
-        step workspace.node                 one coder checkout per binding at the node branch; restore to the read head; stop operation_failed/repository.node_checkout.pending_rebuild, operation_failed/repository.node_branch.missing, operation_failed/repository.connector.git_failed
+        step workspace.node                 one coder checkout per binding at the node branch; restore to the read head; budget end; stop operation_failed/repository.node_checkout.pending_rebuild, operation_failed/repository.node_branch.missing, operation_failed/repository.connector.git_failed
         [PAR] workspace.static
-          step affected.declaration         per checkout at origin/<base>; an absent declaration gives no entry; stop environment_failed/affected_invalid
+          step affected.declaration         per checkout at origin/<base>; an absent declaration gives no entry; budget end; stop environment_failed/affected_invalid
           step setup.entries(live)          stop environment_failed/setup_failed
           step agent.open                   port: agent.open; stop operation_failed
     step state.open                         the live implement state of the later phases
@@ -51,7 +51,7 @@ chain evaluation
   seed claim, setup, sshAccess
   phase prepare
     step inputs.read(revision, attemptEvidence, reviewRound, dependencies) reads in parallel; dependencies in the examine intent only
-    step workspace.review(snapshot)         review trees and the round scope; stop when a snapshot or the tested input is absent; stop operation_failed, operation_failed/repository.connector.git_failed
+    step workspace.review(snapshot)         review trees and the round scope; stop when a snapshot or the tested input is absent; budget end; stop operation_failed, operation_failed/repository.connector.git_failed
     [PAR] prepare.place
       branch environment
         step setup.entries(review)          stop environment_failed/setup_failed
@@ -79,7 +79,7 @@ chain examine
     [PAR] prepare.inputs
       step inputs.read(revision, dependencies) reads in parallel; budget end after the reads
       branch workspace
-        step workspace.review(base)         one tree per binding at its base head; stop operation_failed/repository.connector.git_failed
+        step workspace.review(base)         one tree per binding at its base head; budget end; stop operation_failed/repository.connector.git_failed
         step setup.entries(examine)         stop environment_failed/setup_failed
         step env.setup(examine)             budget end; stop environment_failed/setup_failed
   phase tasks                               one call: runExamineTasks(input, host)

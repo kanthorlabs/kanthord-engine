@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { readdirSync, rmSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
-import { DeadlineExceeded } from "../../kernel/context.ts";
 import { ensureDirectory } from "../../kernel/files.ts";
 import type { ExecutionBudget } from "./budget.ts";
 import type { ExecutionRun } from "./execution-run.ts";
@@ -26,13 +25,14 @@ import {
 import {
   checkoutDetached,
   clonePacked,
+  deadlineEnded,
   fetchLocal,
-  gitTimedOut,
   matchCheckoutRefs,
   matchOriginHead,
   matchRemote,
   removeBranches,
   scrubTree,
+  timeLeft,
 } from "./local-git.ts";
 import { GitStep, withinGit } from "./method-telemetry.ts";
 import type { NativeAgent } from "./native-agent-session.ts";
@@ -54,7 +54,6 @@ import {
 
 const NO_REFS: readonly string[] = [];
 const NO_TREES = 0;
-const NO_TIME_LEFT = 0;
 const PARENT = "..";
 const TREE_DELETED = "tree deleted";
 const UNKNOWN_ERROR = "unknown";
@@ -160,11 +159,7 @@ export function baseTreePort(host: BaseTreeHost): BaseTreePort {
       const { context } = call;
       const directory = join(base, checkout.name);
       const address = host.addressOf(checkout);
-      const remaining = () => {
-        const left = call.deadline - Date.now();
-        if (left <= NO_TIME_LEFT) throw new DeadlineExceeded();
-        return left;
-      };
+      const remaining = () => timeLeft(call.deadline);
       const git = () => ({ env, directory, context, deadlineMs: remaining() });
       try {
         if (held.size === NO_TREES) {
@@ -214,9 +209,8 @@ export function baseTreePort(host: BaseTreeHost): BaseTreePort {
         });
         return ok({ binding_id: checkout.binding_id, directory, source });
       } catch (error) {
-        give({ ...checkout, directory });
-        if (error instanceof DeadlineExceeded || gitTimedOut(error))
-          throw error;
+        if (held.has(directory)) give({ ...checkout, directory });
+        if (deadlineEnded(error)) throw error;
         return host.run.failureOf(error);
       }
     },

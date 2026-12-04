@@ -11,13 +11,14 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { GitPluginError, simpleGit, type SimpleGitOptions } from "simple-git";
-import type { Context } from "../../kernel/context.ts";
+import { type Context, DeadlineExceeded } from "../../kernel/context.ts";
 import {
   GIT_UNSAFE_OPTIONS,
   isolatedGitEnvironment,
 } from "../../kernel/git-environment.ts";
-import { CodedError } from "../../kernel/errors.ts";
+import { CodedError, Diagnostic } from "../../kernel/errors.ts";
 import { ensureDirectory } from "../../kernel/files.ts";
+import { RepositoryErrorCode } from "../../repository/contract.ts";
 import { GIT_COMMIT_FAILED } from "./stop-codes.ts";
 import { childEnvironment } from "../../agent/environment.ts";
 const EXPIRED = 0;
@@ -296,8 +297,25 @@ function pathBatches(paths: readonly string[]): string[][] {
   return batches;
 }
 
-export function gitTimedOut(error: unknown): boolean {
+function gitTimedOut(error: unknown): boolean {
   return error instanceof GitPluginError && error.plugin === TIMEOUT_PLUGIN;
+}
+
+export function deadlineEnded(error: unknown): boolean {
+  return (
+    error instanceof DeadlineExceeded ||
+    gitTimedOut(error) ||
+    (error instanceof Diagnostic &&
+      error.code === RepositoryErrorCode.GitFailed &&
+      error.cause instanceof Error &&
+      error.cause.cause instanceof DeadlineExceeded)
+  );
+}
+
+export function timeLeft(deadline: number, now = Date.now()): number {
+  const left = deadline - now;
+  if (left <= EXPIRED) throw new DeadlineExceeded();
+  return left;
 }
 
 async function run(
@@ -309,7 +327,7 @@ async function run(
   errors: SimpleGitOptions["errors"] = failNonzeroExit,
 ): Promise<string> {
   assert.ok(directory);
-  assert.ok(deadlineMs > EXPIRED);
+  if (deadlineMs <= EXPIRED) throw new DeadlineExceeded();
   context.signal.throwIfAborted();
   processCounts.getStore()?.add();
   return await simpleGit({

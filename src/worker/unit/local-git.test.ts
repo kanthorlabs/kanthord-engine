@@ -15,7 +15,11 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { simpleGit } from "simple-git";
-import { background, CancellationContext } from "../../kernel/context.ts";
+import {
+  background,
+  CancellationContext,
+  DeadlineExceeded,
+} from "../../kernel/context.ts";
 import { CodedError } from "../../kernel/errors.ts";
 import {
   hostEnvironment,
@@ -1037,4 +1041,20 @@ test("the marker check reads a conflicted file name literally and reports no fil
     ),
     [MAGIC_CONFLICT_FILE],
   );
+});
+
+test("regression: a git call with no time left rejects with DeadlineExceeded and starts no git process", async (t) => {
+  const bin = temporary(t);
+  const marker = join(bin, "ran");
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh\ntouch '${marker}'\nexec sleep 30\n`,
+  );
+  chmodSync(join(bin, "git"), EXECUTABLE_MODE);
+  const recorded = { ...env, PATH: `${bin}:${env.PATH}` };
+  await assert.rejects(
+    headCommit(recorded, temporary(t), background, 0),
+    DeadlineExceeded,
+  );
+  assert.equal(existsSync(marker), false);
 });

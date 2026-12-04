@@ -24,9 +24,18 @@ import {
 } from "./affected.ts";
 import { EnvironmentFailure } from "../../scheduler/contract.ts";
 import { RecordKind, type TelemetryRecord } from "../../tracking/contract.ts";
-import { BaseHead, setupEntries } from "./environment-setup.ts";
+import {
+  BaseHead,
+  setupEntries,
+  type SetupInput,
+} from "./environment-setup.ts";
 import { EndReason, ExecutionStop } from "./execution-stop.ts";
-import { ChangeStatus, commitOf, headCommit } from "./local-git.ts";
+import {
+  ChangeStatus,
+  commitOf,
+  GitProcessCount,
+  headCommit,
+} from "./local-git.ts";
 import { VerificationContext } from "./method-telemetry.ts";
 import {
   SpanOperation,
@@ -145,6 +154,7 @@ const EXIT_ABSENT = 127;
 const SHORT_LIMIT_S = 2;
 const FIXTURE_DEADLINE_MS = 60000;
 const SHORT_LIMIT_MS = 2000;
+const NO_PROCESSES = 0;
 const SCRIPT = `probe="$1"
 mode=$(cat mode.txt)
 permission() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
@@ -197,6 +207,7 @@ interface Fixture {
   records: TelemetryRecord[];
   spans: SpanRecorder;
   mergeBase: string;
+  setup: SetupInput;
 }
 
 async function commitAll(directory: string, message: string) {
@@ -242,7 +253,7 @@ async function fixture(
   writeFileSync(join(checkout, "mode.txt"), modes.head);
   writeFileSync(join(checkout, A_TEST), "head");
   await commitAll(checkout, "head");
-  const setup = {
+  const setup: SetupInput = {
     env,
     context: background,
     deadline: Date.now() + FIXTURE_DEADLINE_MS,
@@ -279,6 +290,7 @@ async function fixture(
       background,
       DEADLINE_MS,
     ),
+    setup,
   };
 }
 
@@ -556,4 +568,31 @@ test("the work directory is removed when the run throws", async (t) => {
   const f = await fixture(t, { base: "invalid", head: "invalid" });
   await stopOf(runOf(f));
   assert.equal(existsSync(join(f.key, "affected", "repo")), false);
+});
+
+test("regression: a run at a reached wall deadline answers budgetEnd and starts no git process", async (t) => {
+  const f = await fixture(t, { base: "pass", head: "pass" });
+  const processes = new GitProcessCount();
+  assert.deepEqual(
+    await processes.within(() => runOf(f, { deadline: Date.now() })),
+    { budgetEnd: true },
+  );
+  assert.equal(processes.count, NO_PROCESSES);
+});
+
+test("regression: a base commit read at a reached wall deadline answers budgetEnd and not a deadline error", async (t) => {
+  const f = await fixture(t, { base: "pass", head: "fail" });
+  f.setup.deadline = Date.now();
+  assert.deepEqual(await runOf(f), { budgetEnd: true });
+  assert.equal(existsSync(join(f.key, "affected", "repo")), false);
+});
+
+test("regression: an invalid declaration with the base commit read at a reached wall deadline answers budgetEnd", async (t) => {
+  const f = await fixture(t, {
+    base: "pass",
+    head: "pass",
+    declaration: '{"version":2}',
+  });
+  f.setup.deadline = Date.now();
+  assert.deepEqual(await runOf(f), { budgetEnd: true });
 });

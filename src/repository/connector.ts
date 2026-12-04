@@ -354,15 +354,28 @@ async function runGitTask<T>(
     if (deadline.signal.aborted) throw new Error("Git aborted");
     return output;
   } catch (error) {
-    const failure = deadlineExpired(error, deadline.signal)
-      ? new Error(GIT_DEADLINE_EXCEEDED)
-      : error;
     throw new Diagnostic(GIT_FAILED, `${operation}: git failed.`, {
-      cause: new Error(gitFailureText(operation, failure)),
+      cause: failureCause(
+        operation,
+        error,
+        deadlineExpired(error, deadline.signal),
+      ),
     });
   } finally {
     deadline.cancel();
   }
+}
+
+function failureCause(
+  operation: string,
+  error: unknown,
+  expired: boolean,
+): Error {
+  if (!expired) return new Error(gitFailureText(operation, error));
+  return new Error(
+    gitFailureText(operation, new Error(GIT_DEADLINE_EXCEEDED)),
+    { cause: new DeadlineExceeded() },
+  );
 }
 
 function deadlineExpired(error: unknown, signal: AbortSignal): boolean {
@@ -1210,12 +1223,15 @@ const LinkStepKind = {
   Unread: "unread",
 } as const;
 type LinkStepKind = (typeof LinkStepKind)[keyof typeof LinkStepKind];
-type LinkStep =
-  | { kind: typeof LinkStepKind.Answered; file: RepositoryFile }
-  | {
-      kind: Exclude<LinkStepKind, typeof LinkStepKind.Answered>;
-      current: string;
-    };
+interface AnsweredLinkStep {
+  kind: typeof LinkStepKind.Answered;
+  file: RepositoryFile;
+}
+interface OpenLinkStep {
+  kind: Exclude<LinkStepKind, typeof LinkStepKind.Answered>;
+  current: string;
+}
+type LinkStep = AnsweredLinkStep | OpenLinkStep;
 
 function addTreeEntries(tree: RepositoryTree, listing: string): void {
   for (const entry of listing.split(LS_TREE_ENTRY_SEPARATOR)) {

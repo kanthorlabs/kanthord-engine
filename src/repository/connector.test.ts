@@ -20,8 +20,14 @@ import {
   background,
   CancellationContext,
   type Context,
+  DeadlineExceeded,
 } from "../kernel/context.ts";
-import { type PushRecord, RepositoryFileState } from "./contract.ts";
+import { Diagnostic } from "../kernel/errors.ts";
+import {
+  type PushRecord,
+  RepositoryErrorCode,
+  RepositoryFileState,
+} from "./contract.ts";
 import {
   BaseMovedError,
   changedGateFiles,
@@ -42,6 +48,7 @@ import {
   resolveBranchCommit,
   squashPushFresh,
 } from "./connector.ts";
+import { GIT_DEADLINE_EXCEEDED } from "./git-failure.ts";
 import { isString } from "../kernel/values.ts";
 import {
   fixtureTemplate,
@@ -1992,4 +1999,28 @@ suite("connector push record rules", { concurrency: SUITE_CONCURRENCY }, () => {
       record: { confirmed: rewound, pending: null },
     });
   });
+});
+
+test("regression: a git call that starts with no time left after the ssh access fails with a deadline cause and the same text", async (t) => {
+  const directory = temporary(t);
+  let clock = 0;
+  t.mock.method(performance, "now", () => {
+    clock += DEADLINE_MS;
+    return clock;
+  });
+  const error = await clone(
+    join(directory, ORIGIN_NAME),
+    join(directory, "target"),
+    background,
+    DEADLINE_MS,
+    LOCAL_GIT_SSH_ACCESS,
+  ).then(
+    () => assert.fail("The clone ends with an error."),
+    (caught: unknown) => caught,
+  );
+  assert.ok(error instanceof Diagnostic);
+  assert.equal(error.code, RepositoryErrorCode.GitFailed);
+  assert.ok(error.cause instanceof Error);
+  assert.ok(error.cause.message.endsWith(GIT_DEADLINE_EXCEEDED));
+  assert.ok(error.cause.cause instanceof DeadlineExceeded);
 });
