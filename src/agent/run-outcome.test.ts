@@ -87,6 +87,7 @@ test("buildTurnEnd gives completed when no failure, no abort and no budget", () 
     failure: null,
     refusal: null,
     text: RESPONSE_TEXT,
+    complete: false,
     totals: zeroTotals(),
     warnings: [],
   });
@@ -103,6 +104,7 @@ test("buildTurnEnd gives budget_end with wall when budgetReached is wall", () =>
     failure: null,
     refusal: null,
     text: null,
+    complete: false,
     totals: zeroTotals(),
     warnings: [],
   });
@@ -118,6 +120,7 @@ test("buildTurnEnd gives stopped when stopped is true", () => {
     failure: null,
     refusal: null,
     text: null,
+    complete: false,
     totals: zeroTotals(),
     warnings: [],
   });
@@ -133,6 +136,7 @@ test("buildTurnEnd gives failed with unauthorized provider failure kind", () => 
     failure: { internal: false, reason: UNAUTHORIZED_REASON },
     refusal: null,
     text: null,
+    complete: false,
     totals: zeroTotals(),
     warnings: [],
   });
@@ -151,6 +155,7 @@ test("buildTurnEnd gives failed with unavailable for an unknown error", () => {
     failure: { internal: false, reason: UNKNOWN_FAILURE_REASON },
     refusal: null,
     text: null,
+    complete: false,
     totals: zeroTotals(),
     warnings: [],
   });
@@ -166,6 +171,7 @@ test("buildTurnEnd gives failed with internal failure for a runtime error", () =
     failure: { internal: true, reason: INTERNAL_FAILURE_REASON },
     refusal: null,
     text: null,
+    complete: false,
     totals: zeroTotals(),
     warnings: [],
   });
@@ -187,6 +193,7 @@ test("L3-U5: a refused send gives the end refused with its refusal and no failur
     failure: null,
     refusal,
     text: null,
+    complete: false,
     totals: zeroTotals(),
     warnings: [],
   });
@@ -204,6 +211,7 @@ test("budgetReached priority over stopped", () => {
     failure: null,
     refusal: null,
     text: null,
+    complete: false,
     totals: zeroTotals(),
     warnings: [],
   });

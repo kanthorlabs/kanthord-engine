@@ -22,6 +22,7 @@ export type RunEnd = (typeof RunEnd)[keyof typeof RunEnd];
 export const BudgetLimit = {
   Wall: "wall",
   Usd: "usd",
+  Turns: "turns",
 } as const;
 export type BudgetLimit = (typeof BudgetLimit)[keyof typeof BudgetLimit];
 
@@ -41,6 +42,7 @@ export interface TurnEnd {
   failure: RunFailure | null;
   refusal: MessageRefusal | null;
   text: string | null;
+  complete: boolean;
   totals: RunTotals;
   warnings: readonly SecretWarning[];
 }
@@ -81,6 +83,7 @@ export interface TurnEndInput {
   failure: FailureInput | null;
   refusal: MessageRefusal | null;
   text: string | null;
+  complete: boolean;
   totals: RunTotals;
   warnings: readonly SecretWarning[];
 }
@@ -127,8 +130,16 @@ export function addMessageTotals(
 }
 
 export function buildTurnEnd(input: TurnEndInput): TurnEnd {
-  const { budgetReached, stopped, failure, refusal, text, totals, warnings } =
-    input;
+  const {
+    budgetReached,
+    stopped,
+    failure,
+    refusal,
+    text,
+    complete,
+    totals,
+    warnings,
+  } = input;
   if (refusal !== null) {
     return {
       end: RunEnd.Refused,
@@ -136,6 +147,7 @@ export function buildTurnEnd(input: TurnEndInput): TurnEnd {
       failure: null,
       refusal,
       text,
+      complete,
       totals,
       warnings,
     };
@@ -147,6 +159,7 @@ export function buildTurnEnd(input: TurnEndInput): TurnEnd {
       failure: null,
       refusal: null,
       text,
+      complete,
       totals,
       warnings,
     };
@@ -158,6 +171,7 @@ export function buildTurnEnd(input: TurnEndInput): TurnEnd {
       failure: null,
       refusal: null,
       text,
+      complete,
       totals,
       warnings,
     };
@@ -172,6 +186,7 @@ export function buildTurnEnd(input: TurnEndInput): TurnEnd {
       failure: { kind, class: FailureClass.Terminal, reason: failure.reason },
       refusal: null,
       text,
+      complete,
       totals,
       warnings,
     };
@@ -182,6 +197,7 @@ export function buildTurnEnd(input: TurnEndInput): TurnEnd {
     failure: null,
     refusal: null,
     text,
+    complete,
     totals,
     warnings,
   };

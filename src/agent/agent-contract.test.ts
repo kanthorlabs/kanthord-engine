@@ -23,7 +23,10 @@ import type {
   ResourceLoader,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type {
+  AgentMessage,
+  ThinkingLevel,
+} from "@earendil-works/pi-agent-core";
 import {
   overrideEnvironment,
   stopAfter,
@@ -95,6 +98,11 @@ const SEQUENTIAL_TEXT = "written-by-bash";
 const END_TOOL_TEXT = "ending";
 const NEVER_SENT = "never sent";
 const DONE_TEXT = "done";
+const BLANK_TEXT = "  \n ";
+const TURN_LIMIT = 2;
+const MSG_RETRYABLE = "Too Many Requests";
+const LARGE_TURN_LIMIT = 4;
+const LARGE_OUTPUT_COMMAND = "head -c 60000 /dev/zero | tr '\\0' a";
 
 const PI_ROOT = temporaryDirectory();
 const PI_DIRECTORY = join(PI_ROOT, "pi");
@@ -888,6 +896,198 @@ test("L3-U6 first limit: a provider error that comes after the limit ends budget
   assert.equal(result.end, RunEnd.BudgetEnd);
   assert.equal(result.budgetReached, BudgetLimit.Wall);
   assert.equal(result.failure, null);
+});
+
+interface TurnsOptions {
+  turns?: number;
+  extensions?: InlineExtension[];
+  knownSecrets?: KnownSecrets;
+}
+
+async function openWithTurns(
+  t: TestContext,
+  script: FauxResponseStep[],
+  options: TurnsOptions = {},
+): Promise<{
+  run: AgentRun;
+  scripted: ReturnType<typeof scriptedProvider>;
+}> {
+  const { agentInput, scripted } = await makeInput(t, {
+    script,
+    knownSecrets: options.knownSecrets,
+  });
+  agentInput.budget = {
+    deadline: null,
+    usd: null,
+    turns: options.turns ?? TURN_LIMIT,
+  };
+  const opened = await openAgent({
+    ...agentInput,
+    extensions: options.extensions ?? [],
+  });
+  assert.equal(opened.kind, AgentOpenKind.Opened);
+  const { run } = opened as AgentOpened;
+  stopAfter(t, () => run.close());
+  return { run, scripted };
+}
+
+test("L6-U4: the turns of each send count to the limit, the end is budget_end with turns, and a later send makes no request", async (t) => {
+  const { run, scripted } = await openWithTurns(t, [
+    fauxAssistantMessage(DONE_TEXT),
+    fauxAssistantMessage(fauxToolCall("bash", { command: "true" }), {
+      stopReason: "toolUse",
+    }),
+    fauxAssistantMessage(NEVER_SENT),
+  ]);
+  const first = await run.send("hello", { work: null });
+  assert.equal(first.end, RunEnd.Completed);
+  const second = await run.send("again", { work: null });
+  assert.equal(second.end, RunEnd.BudgetEnd);
+  assert.equal(second.budgetReached, BudgetLimit.Turns);
+  assert.equal(second.totals.modelCalls, TURN_LIMIT);
+  assert.equal(scripted.calls.length, TURN_LIMIT);
+  const third = await run.send("more", { work: null });
+  assert.equal(third.end, RunEnd.BudgetEnd);
+  assert.equal(third.budgetReached, BudgetLimit.Turns);
+  assert.equal(scripted.calls.length, TURN_LIMIT);
+});
+
+test("L6-U4: an error response at the turn limit ends the run with budget_end and turns, and pi sends no retry", async (t) => {
+  const { run, scripted } = await openWithTurns(t, [
+    fauxAssistantMessage(fauxToolCall("bash", { command: "true" }), {
+      stopReason: "toolUse",
+    }),
+    fauxAssistantMessage("", {
+      stopReason: "error",
+      errorMessage: MSG_RETRYABLE,
+    }),
+    fauxAssistantMessage(NEVER_SENT),
+  ]);
+  const result = await run.send("hello", { work: null });
+  assert.equal(result.end, RunEnd.BudgetEnd);
+  assert.equal(result.budgetReached, BudgetLimit.Turns);
+  assert.equal(result.failure, null);
+  assert.equal(scripted.calls.length, TURN_LIMIT);
+});
+
+test("L6-U4: a truncated reply at the turn limit ends the run with budget_end and turns, and pi sends no compaction and no continuation", async (t) => {
+  const largeResult = fauxAssistantMessage(
+    fauxToolCall("bash", { command: LARGE_OUTPUT_COMMAND }),
+    { stopReason: "toolUse" },
+  );
+  const { run, scripted } = await openWithTurns(
+    t,
+    [
+      largeResult,
+      largeResult,
+      largeResult,
+      fauxAssistantMessage(DONE_TEXT, { stopReason: "length" }),
+      fauxAssistantMessage(NEVER_SENT),
+      fauxAssistantMessage(NEVER_SENT),
+    ],
+    { turns: LARGE_TURN_LIMIT },
+  );
+  const result = await run.send("hello", { work: null });
+  assert.equal(result.end, RunEnd.BudgetEnd);
+  assert.equal(result.budgetReached, BudgetLimit.Turns);
+  assert.equal(result.totals.modelCalls, LARGE_TURN_LIMIT);
+  assert.equal(scripted.calls.length, LARGE_TURN_LIMIT);
+});
+
+function retryableMessage(): AgentMessage {
+  return new Proxy({} as AgentMessage, {
+    get: () => {
+      throw new Error(MSG_RETRYABLE);
+    },
+  });
+}
+
+test("L6-U4: a failed run at the turn limit ends the run with budget_end and turns, and pi sends no retry", async (t) => {
+  let requests = 0;
+  const failSecondRequest: InlineExtension = (pi) => {
+    pi.on("context", () => {
+      requests += 1;
+      return requests === TURN_LIMIT
+        ? { messages: [retryableMessage()] }
+        : undefined;
+    });
+  };
+  const { run, scripted } = await openWithTurns(
+    t,
+    [
+      fauxAssistantMessage(fauxToolCall("bash", { command: "true" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage(NEVER_SENT),
+    ],
+    { extensions: [failSecondRequest] },
+  );
+  const result = await run.send("hello", { work: null });
+  assert.equal(result.end, RunEnd.BudgetEnd);
+  assert.equal(result.budgetReached, BudgetLimit.Turns);
+  assert.equal(scripted.calls.length, SINGLE);
+});
+
+test("L6-U3: TurnEnd.complete holds only for a last reply with the stop reason stop, text that is not blank and no tool call", async (t) => {
+  const { run } = await openAndRun(t, {
+    script: [
+      fauxAssistantMessage(DONE_TEXT),
+      fauxAssistantMessage(DONE_TEXT, { stopReason: "length" }),
+      fauxAssistantMessage(DONE_TEXT),
+      fauxAssistantMessage(BLANK_TEXT),
+      fauxAssistantMessage(DONE_TEXT),
+      fauxAssistantMessage("", {
+        stopReason: "error",
+        errorMessage: MSG_UNAUTHORIZED,
+      }),
+    ],
+  });
+  const done = await run.send("hello", { work: null });
+  assert.equal(done.complete, true);
+  const cut = await run.send("cut", { work: null });
+  assert.equal(cut.complete, false);
+  const doneAgain = await run.send("again", { work: null });
+  assert.equal(doneAgain.complete, true);
+  const blank = await run.send("blank", { work: null });
+  assert.equal(blank.complete, false);
+  const doneLast = await run.send("last", { work: null });
+  assert.equal(doneLast.complete, true);
+  const failed = await run.send("fail", { work: null });
+  assert.equal(failed.end, RunEnd.Failed);
+  assert.equal(failed.complete, false);
+});
+
+test("L6-U3: TurnEnd.complete is false for a send with no reply, after a complete reply", async (t) => {
+  const { run } = await openWithTurns(t, [fauxAssistantMessage(DONE_TEXT)], {
+    turns: SINGLE,
+    knownSecrets: WITH_SECRET,
+  });
+  const done = await run.send("hello", { work: null });
+  assert.equal(done.complete, true);
+  const refused = await run.send(K, { work: null });
+  assert.equal(refused.end, RunEnd.Refused);
+  assert.equal(refused.complete, false);
+  const limited = await run.send("again", { work: null });
+  assert.equal(limited.end, RunEnd.BudgetEnd);
+  assert.equal(limited.complete, false);
+});
+
+test("L6-U3: TurnEnd.complete is false when the last reply with the stop reason stop holds a tool call", async (t) => {
+  const { run } = await openWithTurns(t, [
+    fauxAssistantMessage(DONE_TEXT),
+    fauxAssistantMessage(
+      [
+        { type: "text", text: DONE_TEXT },
+        fauxToolCall("bash", { command: "true" }),
+      ],
+      { stopReason: "stop" },
+    ),
+  ]);
+  const first = await run.send("hello", { work: null });
+  assert.equal(first.complete, true);
+  const second = await run.send("again", { work: null });
+  assert.equal(second.end, RunEnd.BudgetEnd);
+  assert.equal(second.complete, false);
 });
 
 function failAtAbort(): FauxResponseStep {
