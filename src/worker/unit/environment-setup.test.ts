@@ -38,6 +38,7 @@ import { spawnedPids, survivingProcesses } from "../../agent/test-support.ts";
 import { WorkspaceRoot } from "./workspace.ts";
 import { BASE_DIRECTORY } from "./workspace-layout.ts";
 import { PoolClass, repoKeyOf } from "./tree-pool.ts";
+import { PortResultKind } from "./foundry-ports.ts";
 import { baseTreePort } from "./worker-ports.ts";
 
 const env = hostEnvironment();
@@ -107,6 +108,17 @@ function input() {
     deadline: Date.now() + 30000,
     spans: null,
   };
+}
+
+function recordedGit(t: TestContext) {
+  const bin = temporary(t);
+  const marker = join(bin, "ran");
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh\ntouch '${marker}'\nexec sleep 30\n`,
+  );
+  chmodSync(join(bin, "git"), EXECUTABLE_MODE);
+  return { env: { ...env, PATH: `${bin}:${env.PATH}` }, marker };
 }
 
 async function prepared(checkout: SetupCheckout, root: string) {
@@ -432,9 +444,10 @@ test("the base rerun answers no exit when the budget ends in the base setup", as
   assert.equal(await base.exitOf("command-absent-x"), null);
 });
 
-test("a setup at a reached wall deadline ends with budget_end and runs no command", async (t) => {
+test("a setup at a reached wall deadline ends with budget_end and runs no command and no git", async (t) => {
   const { checkout } = await repository(t, { file: "base" });
-  const reached = { ...input(), deadline: Date.now() };
+  const git = recordedGit(t);
+  const reached = { ...input(), env: git.env, deadline: Date.now() };
   const entries = await setupEntries(input(), [
     setupCheckout(
       checkout,
@@ -445,6 +458,7 @@ test("a setup at a reached wall deadline ends with budget_end and runs no comman
     end: SetupEnd.BudgetEnd,
   });
   assert.equal(existsSync(join(checkout, SETUP_MARKER)), false);
+  assert.equal(existsSync(git.marker), false);
 });
 
 test("a setup git call at a reached wall deadline ends with budget_end and not a git failure", async (t) => {
@@ -672,6 +686,60 @@ async function poolFixture(t: TestContext) {
     prepared,
   };
 }
+
+async function treeBaseHead(t: TestContext, hostEnv: NodeJS.ProcessEnv) {
+  const { origin, checkout } = await repository(t, { file: "base" });
+  const entry = setupCheckout(checkout, stored(PLAIN_SETUP));
+  const setupInput = input();
+  const base = new BaseHead(
+    setupInput,
+    {
+      trees: {
+        port: baseTreePort({
+          workspaces: WorkspaceRoot.open(temporary(t)),
+          nodeId: createIdentity("node"),
+          env: hostEnv,
+          repositories: [{ name: entry.repository.name, address: origin }],
+          addressOf: () => origin,
+          log: () => {},
+          run: {
+            failureOf: async (error) => ({
+              kind: PortResultKind.Failed,
+              code: null,
+              message: String(error),
+              detail: String(error),
+            }),
+          },
+        }),
+        log: { log: () => {} },
+      },
+    },
+    await setupEntries(input(), [entry]),
+  );
+  const head = await headCommit(env, checkout, background, 10000);
+  assert.equal(await base.holds([head]), true);
+  return { base, setupInput };
+}
+
+test("a base head tree taken at a reached wall deadline ends with budget_end, runs no git and is not a port failure", async (t) => {
+  const git = recordedGit(t);
+  const { base, setupInput } = await treeBaseHead(t, git.env);
+  setupInput.deadline = Date.now();
+  assert.deepEqual(await base.setup(), { end: SetupEnd.BudgetEnd });
+  assert.equal(existsSync(git.marker), false);
+});
+
+test("a base head tree git call that outlives the wall deadline ends with budget_end and not a port failure", async (t) => {
+  const bin = temporary(t);
+  writeFileSync(join(bin, "git"), "#!/bin/sh\nexec sleep 30\n");
+  chmodSync(join(bin, "git"), EXECUTABLE_MODE);
+  const { base, setupInput } = await treeBaseHead(t, {
+    ...env,
+    PATH: `${bin}:${env.PATH}`,
+  });
+  setupInput.deadline = Date.now() + GIT_WINDOW_MS;
+  assert.deepEqual(await base.setup(), { end: SetupEnd.BudgetEnd });
+});
 
 function objectInodes(directory: string): Set<number> {
   const inodes = new Set<number>();
