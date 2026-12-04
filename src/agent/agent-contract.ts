@@ -197,8 +197,6 @@ const PROVIDER_ERROR = "error";
 const ASSISTANT_ROLE = "assistant";
 const MESSAGE_END = "message_end";
 const TURN_END = "turn_end";
-const ABORTED_RESPONSE = "aborted";
-const INTERRUPTED_STOPS: readonly string[] = [PROVIDER_ERROR, ABORTED_RESPONSE];
 const COMPLETE_STOP = "stop";
 const TOOL_CALL_PART = "toolCall";
 const TEXT_PART = "text";
@@ -246,8 +244,7 @@ function lastAssistantOf(
   );
 }
 
-function completeReply(messages: readonly AgentMessage[]): boolean {
-  const last = lastAssistantOf(messages);
+function completeReply(last: AssistantMessage | undefined): boolean {
   if (last === undefined || last.stopReason !== COMPLETE_STOP) return false;
   if (last.content.some((part) => part.type === TOOL_CALL_PART)) return false;
   return last.content.some(
@@ -329,6 +326,7 @@ function buildRun(ctx: RunContext): AgentRun {
   let failedBeforeLimit = false;
   let failedBeforeStop = false;
   let assistantBeforeSend: AssistantMessage | undefined;
+  let sendReply: AssistantMessage | undefined;
   let endAfterTurnFlag = false;
   let sending = false;
   let closed = false;
@@ -342,7 +340,7 @@ function buildRun(ctx: RunContext): AgentRun {
 
   const originalFinishTurn = session.agent.finishTurn;
   session.agent.finishTurn = async (turn, signal) => {
-    reachTurnsAfter(turn.message);
+    reachTurnsAt(turnCount + 1);
     if (endAfterTurnFlag || budgetReached !== null || inputSignal.aborted)
       return { action: "end" };
     return (await originalFinishTurn?.(turn, signal)) ?? undefined;
@@ -363,27 +361,16 @@ function buildRun(ctx: RunContext): AgentRun {
     if (sending) void session.abort();
   }
 
-  function turnsReachedAt(count: number): boolean {
-    return (
-      turnLimit !== undefined &&
-      count >= turnLimit &&
-      budgetReached === null &&
-      !inputSignal.aborted
-    );
-  }
-
-  function reachTurnsAfter(message: AssistantMessage): void {
-    if (!turnsReachedAt(turnCount + 1)) return;
+  function reachTurnsAt(count: number): void {
+    if (turnLimit === undefined || count < turnLimit) return;
+    if (budgetReached !== null || inputSignal.aborted) return;
     budgetReached = BudgetLimit.Turns;
-    if (sending && INTERRUPTED_STOPS.includes(message.stopReason))
-      void session.abort();
+    if (sending) void session.abort();
   }
 
   function countTurn(): void {
     turnCount += 1;
-    if (!turnsReachedAt(turnCount)) return;
-    budgetReached = BudgetLimit.Turns;
-    if (sending) void session.abort();
+    reachTurnsAt(turnCount);
   }
 
   const unsubscribeTurns = session.subscribe((event) => {
@@ -393,6 +380,7 @@ function buildRun(ctx: RunContext): AgentRun {
   const unsubscribeMessage = session.subscribe((event) => {
     if (event.type !== MESSAGE_END) return;
     if (event.message.role !== ASSISTANT_ROLE) return;
+    sendReply = event.message;
     totals = addMessageTotals(totals, event.message);
     usdTracker.check(totals.listPriceUsd, () => reach(BudgetLimit.Usd));
   });
@@ -429,7 +417,7 @@ function buildRun(ctx: RunContext): AgentRun {
       failure: { internal: true, reason: await scannedReason(reason, secrets) },
       refusal: null,
       text: currentText(),
-      complete: completeReply(session.messages),
+      complete: completeReply(sendReply),
       totals,
       warnings: takeWarnings(),
     });
@@ -457,7 +445,7 @@ function buildRun(ctx: RunContext): AgentRun {
         },
         refusal: null,
         text: currentText(),
-        complete: completeReply(session.messages),
+        complete: completeReply(sendReply),
         totals,
         warnings: takeWarnings(),
       };
@@ -468,7 +456,7 @@ function buildRun(ctx: RunContext): AgentRun {
       failure: null,
       refusal: null,
       text: currentText(),
-      complete: completeReply(session.messages),
+      complete: completeReply(sendReply),
       totals,
       warnings: takeWarnings(),
     });
@@ -481,7 +469,7 @@ function buildRun(ctx: RunContext): AgentRun {
       failure: null,
       refusal,
       text: currentText(),
-      complete: completeReply(session.messages),
+      complete: completeReply(sendReply),
       totals,
       warnings: takeWarnings(),
     });
@@ -494,7 +482,7 @@ function buildRun(ctx: RunContext): AgentRun {
       failure: null,
       refusal: null,
       text: currentText(),
-      complete: completeReply(session.messages),
+      complete: completeReply(sendReply),
       totals,
       warnings: takeWarnings(),
     });
@@ -512,6 +500,7 @@ function buildRun(ctx: RunContext): AgentRun {
       failedBeforeLimit = false;
       failedBeforeStop = false;
       assistantBeforeSend = lastAssistantOf(session.messages);
+      sendReply = undefined;
       extensionFailure.reason = null;
 
       try {
