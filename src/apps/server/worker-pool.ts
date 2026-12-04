@@ -49,6 +49,7 @@ export interface WorkerPoolOptions {
   authVersion: number;
   instanceLimit: number;
   stateDirectory: string;
+  configFilePlaces: readonly string[];
   logger: Logger;
   drivers: ReadonlyMap<PoolPlacement, SlotDriver>;
   environment?: NodeJS.ProcessEnv;
@@ -387,7 +388,7 @@ export class WorkerPool implements PoolHost {
   private serverPlaces(environment: NodeJS.ProcessEnv): ToolSandbox {
     const server = directories(environment);
     return {
-      credentialPlaces: [server.config],
+      credentialPlaces: [server.config, ...this.options.configFilePlaces],
       addedPlaces: [server.data, this.options.stateDirectory],
     };
   }

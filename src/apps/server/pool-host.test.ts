@@ -42,6 +42,7 @@ const KEY_BYTES = 32;
 const PROJECT = "project_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const RESOURCE = "worker:kanthord:general";
 const OTHER_RESOURCE = "worker:kanthord:reviewer";
+const CONFIG_FILE = "/etc/kanthord-server/kanthord.yaml";
 const SLOT_ROOT_MODE = 0o700;
 const MODE_MASK = 0o777;
 const FAILURE_CODE = 1;
@@ -185,6 +186,7 @@ function fixture(t: TestContext, options: { instanceLimit?: number } = {}) {
     authVersion: AUTH_VERSION,
     instanceLimit: options.instanceLimit ?? Number.MAX_SAFE_INTEGER,
     stateDirectory,
+    configFilePlaces: [CONFIG_FILE],
     logger,
   });
   stopAfter(t, () => {
@@ -266,8 +268,9 @@ test("the pool host starts an instance through the driver with exactly the docum
   assert.equal(statSync(launch.root).mode & MODE_MASK, SLOT_ROOT_MODE);
   assert.ok(launch.output instanceof Writable);
   const server = directories(process.env);
+  assert.ok(!CONFIG_FILE.startsWith(`${server.config}/`));
   assert.deepEqual(launch.serverPlaces, {
-    credentialPlaces: [server.config],
+    credentialPlaces: [server.config, CONFIG_FILE],
     addedPlaces: [server.data, f.stateDirectory],
   });
   assert.ok(!JSON.stringify(Object.keys(launch)).includes("master_key"));
