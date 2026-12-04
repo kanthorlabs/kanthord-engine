@@ -32,6 +32,7 @@ const NO_PROCESSES = 0;
 const ONE_ORPHAN = 1;
 const FIRST_READ = 1;
 const POLL_MS = 20;
+const ZOMBIE_STATE = "Z";
 
 const ownRow: ProcessRow = {
   pid: process.pid,
@@ -181,6 +182,30 @@ test("an absent group is no failure, one failure throws itself and two throw an 
   );
 });
 
+test("regression: a group whose last process exits between the freeze and the kill answers EPERM and is no failure", () => {
+  const live = () => [
+    ownRow,
+    leaderRow,
+    { pid: CHILD, ppid: LEADER, group: CHILD },
+  ];
+  const exited = () => [ownRow, leaderRow];
+  const { system, signals } = recordingSystem([live, live, exited]);
+  const refusing: ProcessSystem = {
+    readTable: system.readTable,
+    signalGroup: (group, signal) => {
+      system.signalGroup(group, signal);
+      if (signal === KILL && group === CHILD) throw errorWithCode("EPERM");
+    },
+  };
+  killProcessTree(LEADER, refusing);
+  assert.deepEqual(signals, [
+    `${STOP} ${LEADER}`,
+    `${STOP} ${CHILD}`,
+    `${KILL} ${LEADER}`,
+    `${KILL} ${CHILD}`,
+  ]);
+});
+
 test("a kill after the leader exited signals only the leader group and walks no table", () => {
   for (const exited of [
     { exitCode: 0, signalCode: null },
@@ -267,6 +292,40 @@ test("a descendant whose parent exited before the kill is no longer a descendant
   killProcessTree(leader);
   await delay(POLL_MS * 5);
   assert.equal(markedPids(seconds).length, ONE_ORPHAN);
+});
+
+function processState(pid: number): string {
+  try {
+    return execFileSync("/bin/ps", ["-o", "stat=", "-p", String(pid)], {
+      encoding: "utf8",
+    }).trim();
+  } catch {
+    return "";
+  }
+}
+
+test("regression: the kill of a group that holds only a zombie process is no failure", async (t) => {
+  const seconds = uniqueSeconds();
+  const parent = spawn(
+    "/bin/bash",
+    ["-c", `set -m; /bin/sh -c 'exit 0' & echo $!; exec sleep ${seconds}`],
+    { detached: true, stdio: ["ignore", "pipe", "ignore"] },
+  );
+  stopAfter(t, () => markedPids(seconds).forEach(killIfPresent));
+  let output = "";
+  parent.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+  let zombie = Number.NaN;
+  for (let poll = 0; poll < START_POLLS; poll += 1) {
+    zombie = Number.parseInt(output, 10);
+    if (
+      Number.isSafeInteger(zombie) &&
+      processState(zombie).startsWith(ZOMBIE_STATE)
+    )
+      break;
+    await delay(POLL_MS);
+  }
+  assert.ok(processState(zombie).startsWith(ZOMBIE_STATE));
+  killProcessTree(zombie);
 });
 
 test("a stat line with no name end is refused", () => {

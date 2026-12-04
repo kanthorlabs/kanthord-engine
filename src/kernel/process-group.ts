@@ -9,12 +9,17 @@ const SINGLE_FAILURE = 1;
 export const FREEZE_PASSES_MAX = 8;
 const FIRST_USER_PID = 1;
 const PROCESS_ABSENT = "ESRCH";
+const PERMISSION_REFUSED = "EPERM";
 const ENTRY_ABSENT = "ENOENT";
 const LINUX = "linux";
 const PROC_DIRECTORY = "/proc";
 const STAT_PPID_FIELD = 1;
 const STAT_GROUP_FIELD = 2;
-const PS_COLUMNS = 3;
+const PS_COLUMNS = 4;
+const PS_STATE_COLUMN = 3;
+const ZOMBIE_STATE = "Z";
+const EXITING_FLAG = "E";
+const STATE_FLAGS_START = 1;
 const PS_PATH = "/bin/ps";
 const STAT_NAME_GAP = 2;
 const STAT_NAME_START = 0;
@@ -146,9 +151,27 @@ function signalGroups(
       system.signalGroup(group, signal);
       return [];
     } catch (error) {
-      return isCode(error, PROCESS_ABSENT) ? [] : [error];
+      return signalFailures(group, error, system);
     }
   });
+}
+
+function signalFailures(
+  group: number,
+  error: unknown,
+  system: ProcessSystem,
+): unknown[] {
+  if (isCode(error, PROCESS_ABSENT)) return [];
+  if (isCode(error, PERMISSION_REFUSED) && !groupLive(group, system)) return [];
+  return [error];
+}
+
+function groupLive(group: number, system: ProcessSystem): boolean {
+  try {
+    return liveGroups([group], system).has(group);
+  } catch {
+    return true;
+  }
 }
 
 function throwFailures(failures: readonly unknown[]): void {
@@ -214,17 +237,29 @@ function procStat(pid: string): string | null {
 }
 
 function psTable(): ProcessRow[] {
-  const output = execFileSync(PS_PATH, ["-A", "-o", "pid=,ppid=,pgid="], {
+  const output = execFileSync(PS_PATH, ["-A", "-o", "pid=,ppid=,pgid=,stat="], {
     encoding: "utf8",
   });
   return output
     .split("\n")
-    .map((line) => line.trim().split(/\s+/).map(Number))
-    .filter((columns) => columns.length === PS_COLUMNS)
-    .map(([pid, ppid, group]) => {
+    .map((line) => line.trim().split(/\s+/))
+    .filter(
+      (columns) =>
+        columns.length === PS_COLUMNS &&
+        !exitedState(columns[PS_STATE_COLUMN]!),
+    )
+    .map((columns) => {
+      const [pid, ppid, group] = columns.map(Number);
       assert.ok(Number.isSafeInteger(pid) && Number.isSafeInteger(group));
       return { pid: pid!, ppid: ppid!, group: group! };
     });
+}
+
+function exitedState(state: string): boolean {
+  return (
+    state.startsWith(ZOMBIE_STATE) ||
+    state.includes(EXITING_FLAG, STATE_FLAGS_START)
+  );
 }
 
 function isCode(error: unknown, code: string): boolean {
