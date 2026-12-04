@@ -108,6 +108,7 @@ export const PromptTemplate = {
   Work: "work",
   FramingWorker: "framing-worker",
   FramingReviewer: "framing-reviewer",
+  FramingEnvironment: "framing-environment",
   FramingWorkbench: "framing-workbench",
   TaskRevision: "task-revision",
   CriterionRevision: "criterion-revision",

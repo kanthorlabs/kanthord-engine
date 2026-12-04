@@ -145,7 +145,7 @@ KanthorD reads only the one repository file that `prompts.instruction_file` of a
    1. `instruction_file`: the file that `prompts.instruction_file` names. An absent file adds no part.
    2. `repository`: the nonblank text of `prompts.repository`.
    3. `binding`: the nonblank text of `prompts.agents[<agent-name>]`.
-6. `framing`: the rendered framing template. It closes the system prompt. The Workbench system prompt has `framing-workbench`. The worker system prompt has `framing-reviewer` for `re@1` and `framing-worker` for each other agent.
+6. `framing`: the rendered framing template. It closes the system prompt. The Workbench system prompt has `framing-workbench`. The worker system prompt has `framing-worker` for `swe@1` and `framing-reviewer` for `re@1`. The `env@1` system prompt has `framing-environment`.
 
 Each part holds the following fields:
 

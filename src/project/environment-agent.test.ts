@@ -19,12 +19,14 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { SHIPPED_TEMPLATES } from "../agent/prompt-templates.ts";
+import { framing } from "../agent/prompt-render.ts";
 import { getAgentDeclaration } from "../agent/declarations.ts";
 import {
   AgentErrorCode,
   type AgentView,
   type InstructionFileSource,
   InstructionFileState,
+  PromptTemplate,
 } from "../agent/contract.ts";
 import { InvalidReason } from "../agent/prompt-source.ts";
 import { resolveAgentPrompt } from "../agent/prompt-files.ts";
@@ -376,6 +378,11 @@ test(
     assert.ok(
       f.provider.calls[0]!.systemPrompt?.includes(
         `Repository prompt of repository ${BINDING_NAME}, file ${INSTRUCTION_PATH}:\n\n${INSTRUCTION_TEXT}\n\nRepository prompt of repository ${BINDING_NAME}, set in KanthorD:\n\n${REPOSITORY_TEXT}\n\nBinding prompt of repository ${BINDING_NAME}:\n\n${ENV_BINDING_TEXT}`,
+      ),
+    );
+    assert.ok(
+      f.provider.calls[0]!.systemPrompt?.includes(
+        `${ENV_BINDING_TEXT}\n\n${framing(SHIPPED_TEMPLATES, PromptTemplate.FramingEnvironment)}\n\n<cwd>`,
       ),
     );
   },

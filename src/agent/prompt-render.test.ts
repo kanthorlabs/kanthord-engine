@@ -141,10 +141,24 @@ async function shippedWorkerParts(
         {
           binding_id: "binding",
           name: "repo",
-          prompts: { agents: { [agentName]: BINDING_TEXT } },
+          prompts: {
+            repository: REPOSITORY_TEXT,
+            agents: { [agentName]: BINDING_TEXT },
+          },
         },
       ],
       agentName,
+      new Map([
+        [
+          "binding",
+          {
+            state: PromptPartState.Resolved,
+            path: "AGENTS.md",
+            commit: "commit",
+            text: FILE_TEXT,
+          },
+        ],
+      ]),
     ),
     framingPartFromTemplates(
       SHIPPED_TEMPLATES,
@@ -165,13 +179,15 @@ test("finalPrompt of a worker execution holds the Standard, the coding text, the
         PromptPart.Standard,
         PromptPart.Coding,
         PromptPart.Role,
+        PromptPart.InstructionFile,
+        PromptPart.Repository,
         PromptPart.Binding,
         PromptPart.Framing,
       ],
     );
     assert.equal(
       finalPrompt(parts),
-      `${BASE_PROMPT}\n\n${CODING_PROMPT}\n\n${role}\n\nBinding prompt of repository repo:\n\n${BINDING_TEXT}\n\n${framing(SHIPPED_TEMPLATES, template)}`,
+      `${BASE_PROMPT}\n\n${CODING_PROMPT}\n\n${role}\n\nRepository prompt of repository repo, file AGENTS.md:\n\n${FILE_TEXT}\n\nRepository prompt of repository repo, set in KanthorD:\n\n${REPOSITORY_TEXT}\n\nBinding prompt of repository repo:\n\n${BINDING_TEXT}\n\n${framing(SHIPPED_TEMPLATES, template)}`,
     );
     for (const sentence of PROTOCOL_SENTENCES)
       assert.ok(!parts[2]!.text!.includes(sentence));

@@ -56,6 +56,9 @@ import {
   scriptedModelRuntime,
   scriptedProvider,
 } from "../../worker/unit/test-support.ts";
+import { PromptTemplate } from "../../agent/contract.ts";
+import { framing } from "../../agent/prompt-render.ts";
+import { SHIPPED_TEMPLATES } from "../../agent/prompt-templates.ts";
 import { environment, kanthord } from "./cli-test-support.ts";
 import {
   createFakeSshCredential,
@@ -377,7 +380,7 @@ async function roundsFixture(t: TestContext, reworkLimit?: number) {
         hostTools: () => unusedHostTools,
         context: background,
       });
-      return { result, provider };
+      return { result, provider, setup };
     } finally {
       credentials.discard();
       keys.handover.fill(ZERO_BYTE);
@@ -456,6 +459,11 @@ suite("review rounds", { concurrency: SUITE_CONCURRENCY }, () => {
         }),
       );
       assert.deepEqual(roundOne.result, REVOKED);
+      assert.ok(
+        roundOne.setup.agents[0]!.prompt.final.endsWith(
+          framing(SHIPPED_TEMPLATES, PromptTemplate.FramingReviewer),
+        ),
+      );
       assert.match(bundleOf(roundOne.provider), /round-1-repo\.patch/);
       assert.equal(await f.state(), NodeState.Available);
       const first = await f.findings();

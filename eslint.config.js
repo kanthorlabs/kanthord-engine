@@ -283,6 +283,7 @@ const noInlineObjectTypeFiles = [
   "src/agent/service.ts",
   "src/worker/execution-setup.ts",
   "src/apps/server/index.ts",
+  "src/agent/config.ts",
 ];
 
 export const kanthordPlugin = {

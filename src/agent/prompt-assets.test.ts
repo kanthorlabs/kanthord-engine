@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import {
   CODING_PROMPT,
@@ -73,6 +74,8 @@ const SWE_PROTOCOL_SENTENCES = [
   "The worker merges the base branch itself.",
 ];
 const PROTOCOL_JUDGEMENT_ITEM = 8;
+const FRAMING_OF_TODAY_SHA256 =
+  "f2a802c3dc851145e787badbb21e3ccfc3b33f37c0cf885bf631be4926867ac4";
 
 function judgementItem(text: string, item: number): string {
   const line = sectionsOf(text)
@@ -121,16 +124,20 @@ test("no Role holds the words worker, node branch or gate", () => {
     assert.doesNotMatch(role, FORBIDDEN_ROLE_WORDS);
 });
 
-test("the framing templates hold the protocol text that leaves the Roles", () => {
-  for (const sentence of SWE_PROTOCOL_SENTENCES) {
-    assert.ok(SWE_AGENT_PROMPT.includes(sentence));
-    assert.ok(
-      SHIPPED_TEMPLATES[PromptTemplate.FramingWorker].includes(sentence),
-    );
-  }
-  const reviewer = SHIPPED_TEMPLATES[PromptTemplate.FramingReviewer];
-  assert.ok(
-    reviewer.includes(judgementItem(RE_AGENT_PROMPT, PROTOCOL_JUDGEMENT_ITEM)),
+test("the framing templates hold the framing of today and the protocol text that leaves the Roles", () => {
+  const today = SHIPPED_TEMPLATES[PromptTemplate.FramingEnvironment];
+  assert.equal(
+    createHash("sha256").update(today, "utf8").digest("hex"),
+    FRAMING_OF_TODAY_SHA256,
   );
-  assert.ok(reviewer.includes(sectionsOf(RE_AGENT_PROMPT).get("## Findings")!));
+  for (const sentence of SWE_PROTOCOL_SENTENCES)
+    assert.ok(SWE_AGENT_PROMPT.includes(sentence));
+  assert.equal(
+    SHIPPED_TEMPLATES[PromptTemplate.FramingWorker],
+    `${today.trimEnd()} ${SWE_PROTOCOL_SENTENCES.join(" ")}\n`,
+  );
+  assert.equal(
+    SHIPPED_TEMPLATES[PromptTemplate.FramingReviewer],
+    `${today}\n${JUDGEMENT_HEADING}\n\n${judgementItem(RE_AGENT_PROMPT, PROTOCOL_JUDGEMENT_ITEM)}\n\n${sectionsOf(RE_AGENT_PROMPT).get("## Findings")!}`,
+  );
 });

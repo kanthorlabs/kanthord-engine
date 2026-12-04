@@ -24,7 +24,7 @@ export type PromptConsumer =
 const WORKER_FRAMING_TEMPLATES: Readonly<Record<AgentName, PromptTemplate>> = {
   "swe@1": PromptTemplate.FramingWorker,
   "re@1": PromptTemplate.FramingReviewer,
-  "env@1": PromptTemplate.FramingWorker,
+  "env@1": PromptTemplate.FramingEnvironment,
 };
 
 const FRAMING_TEMPLATES: readonly PromptTemplate[] = [

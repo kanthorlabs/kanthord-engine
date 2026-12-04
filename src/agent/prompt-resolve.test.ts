@@ -15,7 +15,11 @@ import {
   type PromptReference,
   PromptTemplate,
 } from "./contract.ts";
-import { BASE_PROMPT, WORKBENCH_PROMPT } from "./prompt-assets.ts";
+import {
+  BASE_PROMPT,
+  CODING_PROMPT,
+  WORKBENCH_PROMPT,
+} from "./prompt-assets.ts";
 import { digest } from "./prompt-composer.ts";
 import { framingPart, resolveAgentPrompt } from "./prompt-files.ts";
 import { bindingParts, finalPrompt } from "./prompt-render.ts";
@@ -321,6 +325,13 @@ test("a text whose digest or source changed resolves as changed with no text and
       digest: digest("Another instruction file."),
     },
     { ...referenceOf(role!), origin: PromptOrigin.Binary, name: "x@1.md" },
+    {
+      ...referenceOf(role!),
+      origin: PromptOrigin.Binary,
+      part: PromptPart.Coding,
+      name: "x.md",
+      digest: digest(CODING_PROMPT),
+    },
     {
       ...referenceOf(
         framingPart(SHIPPED_TEMPLATE_SET, PromptTemplate.FramingWorker, null),

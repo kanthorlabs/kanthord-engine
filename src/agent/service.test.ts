@@ -289,7 +289,7 @@ test("agent read answers the shipped parts, the workbench part of a workbench ag
   );
   assert.ok(
     env.prompt.final!.endsWith(
-      framing(SHIPPED_TEMPLATES, PromptTemplate.FramingWorker),
+      framing(SHIPPED_TEMPLATES, PromptTemplate.FramingEnvironment),
     ),
   );
 });
@@ -366,6 +366,13 @@ test("agent read renders the framing from the template files of the agent direct
       text: "Custom framing.",
     },
   );
+  writeFileSync(join(templates, "framing-worker.md"), "Worker framing.\n");
+  writeFileSync(
+    join(templates, "framing-environment.md"),
+    "Environment framing.\n",
+  );
+  const env = await read(ENV_AGENT, { view: "final" });
+  assert.ok(env.prompt.final!.endsWith("Environment framing."));
   writeFileSync(join(templates, "framing-workbench.md"), "{{#if}}");
   await assert.rejects(read(AGENT), (error) => {
     assert.ok(error instanceof OperationError);
