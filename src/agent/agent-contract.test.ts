@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { addAbortListener } from "node:events";
 import {
   existsSync,
   mkdirSync,
@@ -13,6 +14,7 @@ import { simpleGit } from "simple-git";
 import {
   contentText,
   fauxAssistantMessage,
+  type FauxResponseFactory,
   type FauxResponseStep,
   fauxToolCall,
   InMemoryCredentialStore,
@@ -137,6 +139,7 @@ const SYSTEM_ROLE = "system";
 const CHANGED_TOKENS = 424242;
 const ECHO_COMMAND = "echo plain";
 const MESSAGE_ENTRY = "message";
+const CONTEXT_EDIT_ENTRY = "context_edit";
 const TOOL_CALL_PART = "toolCall";
 
 const PI_ROOT = temporaryDirectory();
@@ -796,23 +799,63 @@ test("an abort of the input signal during a tool call gives RunEnd.Stopped and n
   await run.close();
 });
 
-test("the wall timer aborts the session at the deadline, and the end is budget_end with wall", async (t) => {
-  const { agentInput } = await makeInput(t, {
-    script: [
-      (_context, options) =>
-        new Promise((resolve) => {
-          options?.signal?.addEventListener("abort", () =>
-            resolve(fauxAssistantMessage("", { stopReason: "aborted" })),
-          );
-        }),
-    ],
+function mockedWallDeadline(t: TestContext): number {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  return Date.now() + WALL_MS;
+}
+
+function answerAtAbort(): FauxResponseFactory {
+  return (_context, options) =>
+    new Promise((resolve) => {
+      assert.ok(options?.signal);
+      addAbortListener(options.signal, () =>
+        resolve(fauxAssistantMessage("", { stopReason: "aborted" })),
+      );
+    });
+}
+
+function announced(
+  step: FauxResponseFactory,
+  called: PromiseWithResolvers<void>,
+): FauxResponseFactory {
+  return (...args: Parameters<FauxResponseFactory>) => {
+    called.resolve();
+    return step(...args);
+  };
+}
+
+test("regression: a wall deadline that passes before the open ends gives budget_end with wall at the first send, not agent.open_failed", async (t) => {
+  const { agentInput, scripted } = await makeInput(t, {
+    script: [answerAtAbort()],
   });
-  agentInput.budget = { deadline: Date.now() + WALL_MS, usd: null };
+  const path = join(agentInput.workspace.cwd, "..", "session.jsonl");
+  agentInput.session = { kind: SessionKind.NewFile, path };
+  agentInput.budget = { deadline: Date.now() - WALL_MS, usd: null };
   const opened = await openAgent(agentInput);
   assert.equal(opened.kind, AgentOpenKind.Opened);
   const { run } = opened as AgentOpened;
   stopAfter(t, () => run.close());
   const result = await run.send("hello", { work: null });
+  assert.equal(result.end, RunEnd.BudgetEnd);
+  assert.equal(result.budgetReached, BudgetLimit.Wall);
+  assert.equal(scripted.calls.length, NO_CALLS);
+  assert.equal(existsSync(path), false);
+});
+
+test("the wall timer aborts the session at the deadline, and the end is budget_end with wall", async (t) => {
+  const called = Promise.withResolvers<void>();
+  const { agentInput } = await makeInput(t, {
+    script: [announced(answerAtAbort(), called)],
+  });
+  agentInput.budget = { deadline: mockedWallDeadline(t), usd: null };
+  const opened = await openAgent(agentInput);
+  assert.equal(opened.kind, AgentOpenKind.Opened);
+  const { run } = opened as AgentOpened;
+  stopAfter(t, () => run.close());
+  const sending = run.send("hello", { work: null });
+  await called.promise;
+  t.mock.timers.tick(WALL_MS);
+  const result = await sending;
   assert.equal(result.end, RunEnd.BudgetEnd);
   assert.equal(result.budgetReached, BudgetLimit.Wall);
   const after = await run.send("again", { work: null });
@@ -820,49 +863,53 @@ test("the wall timer aborts the session at the deadline, and the end is budget_e
 });
 
 test("L3-U6 first limit: wall fires first with a usd budget set, budget_reached is wall", async (t) => {
+  const called = Promise.withResolvers<void>();
   const { agentInput } = await makeInput(t, {
-    script: [
-      (_context, options) =>
-        new Promise((resolve) => {
-          options?.signal?.addEventListener("abort", () =>
-            resolve(fauxAssistantMessage("", { stopReason: "aborted" })),
-          );
-        }),
-    ],
+    script: [announced(answerAtAbort(), called)],
   });
-  agentInput.budget = { deadline: Date.now() + WALL_MS, usd: 1000 };
+  agentInput.budget = { deadline: mockedWallDeadline(t), usd: 1000 };
   const opened = await openAgent(agentInput);
   assert.equal(opened.kind, AgentOpenKind.Opened);
   const { run } = opened as AgentOpened;
   stopAfter(t, () => run.close());
-  const result = await run.send("hello", { work: null });
+  const sending = run.send("hello", { work: null });
+  await called.promise;
+  t.mock.timers.tick(WALL_MS);
+  const result = await sending;
   assert.equal(result.end, RunEnd.BudgetEnd);
   assert.equal(result.budgetReached, BudgetLimit.Wall);
 });
 
 test("L3-U6: wall budget ends during a pi retry wait and the end is budget_end with wall", async (t) => {
-  const { agentInput } = await makeInput(t, {
+  const retrying = Promise.withResolvers<void>();
+  const { agentInput, scripted } = await makeInput(t, {
     script: [
       fauxAssistantMessage("", {
         stopReason: "error",
         errorMessage: "Too Many Requests",
       }),
-      (_context, options) =>
-        new Promise((resolve) => {
-          options?.signal?.addEventListener("abort", () =>
-            resolve(fauxAssistantMessage("", { stopReason: "aborted" })),
-          );
-        }),
+      answerAtAbort(),
     ],
+    observe: (event) => {
+      if (
+        event.type === AgentEventType.Entry &&
+        event.entry.type === CONTEXT_EDIT_ENTRY
+      )
+        retrying.resolve();
+    },
   });
-  agentInput.budget = { deadline: Date.now() + WALL_MS, usd: null };
+  agentInput.budget = { deadline: mockedWallDeadline(t), usd: null };
   const opened = await openAgent(agentInput);
   assert.equal(opened.kind, AgentOpenKind.Opened);
   const { run } = opened as AgentOpened;
   stopAfter(t, () => run.close());
-  const result = await run.send("hello", { work: null });
+  const sending = run.send("hello", { work: null });
+  await retrying.promise;
+  t.mock.timers.tick(WALL_MS);
+  const result = await sending;
   assert.equal(result.end, RunEnd.BudgetEnd);
   assert.equal(result.budgetReached, BudgetLimit.Wall);
+  assert.equal(scripted.calls.length, SINGLE);
 });
 
 test("L3-U6: a list price of a catalog model that reaches the usd limit ends the run with budget_end and usd, before the next request", async (t) => {
@@ -914,22 +961,19 @@ test("L3-U6 first limit: a provider error that comes before the limit ends faile
 });
 
 test("L3-U6 first limit: a provider error that comes after the limit ends budget_end", async (t) => {
+  const called = Promise.withResolvers<void>();
   const { agentInput } = await makeInput(t, {
-    script: [
-      (_context, options) =>
-        new Promise((_resolve, reject) => {
-          options?.signal?.addEventListener("abort", () =>
-            reject(new Error(MSG_UNAUTHORIZED)),
-          );
-        }),
-    ],
+    script: [announced(failAtAbort(), called)],
   });
-  agentInput.budget = { deadline: Date.now() + WALL_MS, usd: null };
+  agentInput.budget = { deadline: mockedWallDeadline(t), usd: null };
   const opened = await openAgent(agentInput);
   assert.equal(opened.kind, AgentOpenKind.Opened);
   const { run } = opened as AgentOpened;
   stopAfter(t, () => run.close());
-  const result = await run.send("hello", { work: null });
+  const sending = run.send("hello", { work: null });
+  await called.promise;
+  t.mock.timers.tick(WALL_MS);
+  const result = await sending;
   assert.equal(result.end, RunEnd.BudgetEnd);
   assert.equal(result.budgetReached, BudgetLimit.Wall);
   assert.equal(result.failure, null);
@@ -1387,7 +1431,7 @@ test("L6-U5: appendCustom names no type that a later read of the known secrets f
   assert.ok(!refused.reason.includes(LATE_SECRET));
 });
 
-function failAtAbort(): FauxResponseStep {
+function failAtAbort(): FauxResponseFactory {
   return (_context, options) =>
     new Promise((_resolve, reject) => {
       options?.signal?.addEventListener("abort", () =>
@@ -1464,23 +1508,27 @@ test("regression: after a failed send, a provider error that answers the abort o
 });
 
 test("regression: after a failed send, a provider error that answers the wall limit in the next send ends budget_end", async (t) => {
+  const called = Promise.withResolvers<void>();
   const { agentInput } = await makeInput(t, {
     script: [
       fauxAssistantMessage("", {
         stopReason: "error",
         errorMessage: MSG_UNAUTHORIZED,
       }),
-      failAtAbort(),
+      announced(failAtAbort(), called),
     ],
   });
-  agentInput.budget = { deadline: Date.now() + WALL_MS, usd: null };
+  agentInput.budget = { deadline: mockedWallDeadline(t), usd: null };
   const opened = await openAgent(agentInput);
   assert.equal(opened.kind, AgentOpenKind.Opened);
   const { run } = opened as AgentOpened;
   stopAfter(t, () => run.close());
   const firstResult = await run.send("hello", { work: null });
   assert.equal(firstResult.end, RunEnd.Failed);
-  const secondResult = await run.send("again", { work: null });
+  const sending = run.send("again", { work: null });
+  await called.promise;
+  t.mock.timers.tick(WALL_MS);
+  const secondResult = await sending;
   assert.equal(secondResult.end, RunEnd.BudgetEnd);
   assert.equal(secondResult.budgetReached, BudgetLimit.Wall);
   assert.equal(secondResult.failure, null);
@@ -1488,16 +1536,18 @@ test("regression: after a failed send, a provider error that answers the wall li
 });
 
 test("forceStop after the wall end returns budget_end with wall", async (t) => {
+  const called = Promise.withResolvers<void>();
   const { agentInput } = await makeInput(t, {
-    script: [() => new Promise<never>(() => {})],
+    script: [announced(() => new Promise<never>(() => {}), called)],
   });
-  agentInput.budget = { deadline: Date.now() + WALL_MS, usd: null };
+  agentInput.budget = { deadline: mockedWallDeadline(t), usd: null };
   const opened = await openAgent(agentInput);
   assert.equal(opened.kind, AgentOpenKind.Opened);
   const { run } = opened as AgentOpened;
   stopAfter(t, () => run.close());
   const sending = run.send("hello", { work: null });
-  await new Promise<void>((resolve) => setTimeout(resolve, WALL_MS * 2));
+  await called.promise;
+  t.mock.timers.tick(WALL_MS);
   const result = run.forceStop();
   assert.equal(result.end, RunEnd.BudgetEnd);
   assert.equal(result.budgetReached, BudgetLimit.Wall);
@@ -1506,55 +1556,64 @@ test("forceStop after the wall end returns budget_end with wall", async (t) => {
 });
 
 test("close after the wall end waits for the abort of the send in progress", async (t) => {
-  let settled = false;
+  let closed = false;
+  const called = Promise.withResolvers<void>();
   const aborted = Promise.withResolvers<void>();
   const { agentInput } = await makeInput(t, {
     script: [
-      (_context, options) =>
-        new Promise((resolve) => {
-          options?.signal?.addEventListener("abort", () => {
-            aborted.resolve();
-            setTimeout(() => {
-              settled = true;
-              resolve(fauxAssistantMessage("", { stopReason: "aborted" }));
-            }, WALL_MS);
-          });
-        }),
+      announced(
+        (_context, options) =>
+          new Promise((resolve) => {
+            options?.signal?.addEventListener("abort", () => {
+              aborted.resolve();
+              setTimeout(
+                () =>
+                  resolve(fauxAssistantMessage("", { stopReason: "aborted" })),
+                WALL_MS,
+              );
+            });
+          }),
+        called,
+      ),
     ],
   });
-  agentInput.budget = { deadline: Date.now() + WALL_MS, usd: null };
+  agentInput.budget = { deadline: mockedWallDeadline(t), usd: null };
   const opened = await openAgent(agentInput);
   assert.equal(opened.kind, AgentOpenKind.Opened);
   const { run } = opened as AgentOpened;
   const sending = run.send("hello", { work: null });
+  await called.promise;
+  t.mock.timers.tick(WALL_MS);
   await aborted.promise;
-  await run.close();
-  assert.equal(settled, true);
+  const closing = run.close().then(() => {
+    closed = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(closed, false);
+  t.mock.timers.tick(WALL_MS);
+  await closing;
   await sending;
 });
 
 test("L3-U6 first limit: an extension error that comes before the limit ends failed with the failure internal", async (t) => {
+  const called = Promise.withResolvers<void>();
   const { agentInput } = await makeInput(t, {
-    script: [
-      (_context, options) =>
-        new Promise((resolve) => {
-          options?.signal?.addEventListener("abort", () =>
-            resolve(fauxAssistantMessage("", { stopReason: "aborted" })),
-          );
-        }),
-    ],
+    script: [announced(answerAtAbort(), called)],
   });
   agentInput.hostHome = {
     [Symbol.toPrimitive]: () => {
       throw new Error("home");
     },
   } as unknown as string;
-  agentInput.budget = { deadline: Date.now() + WALL_MS, usd: null };
+  agentInput.budget = { deadline: mockedWallDeadline(t), usd: null };
   const opened = await openAgent(agentInput);
   assert.equal(opened.kind, AgentOpenKind.Opened);
   const { run } = opened as AgentOpened;
   stopAfter(t, () => run.close());
-  const result = await run.send("hello", { work: null });
+  const sending = run.send("hello", { work: null });
+  await called.promise;
+  t.mock.timers.tick(WALL_MS);
+  const result = await sending;
   assert.equal(result.end, RunEnd.Failed);
   assert.equal(result.failure?.kind, InternalFailure.Internal);
   assert.equal(result.budgetReached, null);
@@ -1570,6 +1629,7 @@ test("forceStop during a close in progress ends the cleanup and settles the send
       },
     ],
   });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const opened = await openAgent(agentInput);
   assert.equal(opened.kind, AgentOpenKind.Opened);
   const { run } = opened as AgentOpened;
@@ -1577,14 +1637,7 @@ test("forceStop during a close in progress ends the cleanup and settles the send
   await started.promise;
   const closing = run.close();
   run.forceStop();
-  let closedInTime = false;
-  await Promise.race([
-    closing.then(() => {
-      closedInTime = true;
-    }),
-    new Promise<void>((resolve) => setTimeout(resolve, WALL_MS * 4)),
-  ]);
-  assert.equal(closedInTime, true);
+  await closing;
   await sending;
 });
 
