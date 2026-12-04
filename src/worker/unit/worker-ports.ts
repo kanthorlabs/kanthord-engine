@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, rmSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
+import { DeadlineExceeded } from "../../kernel/context.ts";
 import { ensureDirectory } from "../../kernel/files.ts";
 import type { ExecutionBudget } from "./budget.ts";
 import type { ExecutionRun } from "./execution-run.ts";
@@ -26,6 +27,7 @@ import {
   checkoutDetached,
   clonePacked,
   fetchLocal,
+  gitTimedOut,
   matchCheckoutRefs,
   matchOriginHead,
   matchRemote,
@@ -52,7 +54,7 @@ import {
 
 const NO_REFS: readonly string[] = [];
 const NO_TREES = 0;
-const MIN_DEADLINE_MS = 1;
+const NO_TIME_LEFT = 0;
 const PARENT = "..";
 const TREE_DELETED = "tree deleted";
 const UNKNOWN_ERROR = "unknown";
@@ -158,8 +160,11 @@ export function baseTreePort(host: BaseTreeHost): BaseTreePort {
       const { context } = call;
       const directory = join(base, checkout.name);
       const address = host.addressOf(checkout);
-      const remaining = () =>
-        Math.max(MIN_DEADLINE_MS, call.deadline - Date.now());
+      const remaining = () => {
+        const left = call.deadline - Date.now();
+        if (left <= NO_TIME_LEFT) throw new DeadlineExceeded();
+        return left;
+      };
       const git = () => ({ env, directory, context, deadlineMs: remaining() });
       try {
         if (held.size === NO_TREES) {
@@ -210,6 +215,8 @@ export function baseTreePort(host: BaseTreeHost): BaseTreePort {
         return ok({ binding_id: checkout.binding_id, directory, source });
       } catch (error) {
         give({ ...checkout, directory });
+        if (error instanceof DeadlineExceeded || gitTimedOut(error))
+          throw error;
         return host.run.failureOf(error);
       }
     },

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Context } from "../../kernel/context.ts";
+import { type Context, DeadlineExceeded } from "../../kernel/context.ts";
 import {
   DEVCONTAINER_FILE,
   type Environment,
@@ -30,6 +30,7 @@ import {
   excludeUntracked,
   fileAtRevision,
   type GitCall,
+  gitTimedOut,
   headCommit,
   ignoredPaths,
   restoreTracked,
@@ -61,10 +62,15 @@ const SETUP_RESULT = "kanthord.setup.result";
 const TREE_PREPARED = "tree prepared";
 const BASE_PURPOSE = "base";
 
+export interface SetupStrategy {
+  base_branch: string;
+  upstream_branch?: string;
+}
+
 export interface SetupRepository {
   binding_id: string;
   name: string;
-  strategy: { base_branch: string; upstream_branch?: string };
+  strategy: SetupStrategy;
   environment: ExecutionEnvironment;
 }
 
@@ -85,9 +91,17 @@ export interface BaseTrees {
   log: LogPort;
 }
 
-export type BasePlace =
-  | { directory: string; trees?: undefined }
-  | { directory?: undefined; trees: BaseTrees };
+export interface BaseDirectoryPlace {
+  directory: string;
+  trees?: undefined;
+}
+
+export interface BaseTreesPlace {
+  directory?: undefined;
+  trees: BaseTrees;
+}
+
+export type BasePlace = BaseDirectoryPlace | BaseTreesPlace;
 
 export interface SetupInput {
   env: NodeJS.ProcessEnv;
@@ -102,24 +116,44 @@ export const SetupEnd = {
   BudgetEnd: "budget_end",
   Failed: "failed",
 } as const;
-export type SetupResult =
-  | { end: typeof SetupEnd.Pass }
-  | { end: typeof SetupEnd.BudgetEnd }
-  | {
-      end: typeof SetupEnd.Failed;
-      run: VerificationRun;
-      commands: readonly string[];
-      changed?: readonly string[];
-    };
-
-function remaining(input: SetupInput): number {
-  return Math.max(1, input.deadline - Date.now());
+export interface SetupPass {
+  end: typeof SetupEnd.Pass;
 }
 
-export type SetupFailure = Extract<
-  SetupResult,
-  { end: typeof SetupEnd.Failed }
->;
+export interface SetupBudgetEnd {
+  end: typeof SetupEnd.BudgetEnd;
+}
+
+export interface SetupFailure {
+  end: typeof SetupEnd.Failed;
+  run: VerificationRun;
+  commands: readonly string[];
+  changed?: readonly string[];
+}
+
+export type SetupResult = SetupPass | SetupBudgetEnd | SetupFailure;
+
+const NO_TIME_LEFT = 0;
+
+function remaining(input: SetupInput): number {
+  const left = input.deadline - Date.now();
+  if (left <= NO_TIME_LEFT) throw new DeadlineExceeded();
+  return left;
+}
+
+const BUDGET_END: SetupBudgetEnd = { end: SetupEnd.BudgetEnd };
+
+async function untilDeadline<T, E>(
+  work: () => Promise<T>,
+  ended: E,
+): Promise<T | E> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof DeadlineExceeded || gitTimedOut(error)) return ended;
+    throw error;
+  }
+}
 
 export function setupStop(result: SetupFailure): ExecutionStop {
   const last = result.run.verification.results.at(-1);
@@ -195,6 +229,13 @@ export interface SetupEntry {
   environment: Environment | null;
 }
 
+export function setupEntriesUntilDeadline(
+  input: SetupInput,
+  checkouts: readonly SetupCheckout[],
+): Promise<SetupEntry[] | null> {
+  return untilDeadline(() => setupEntries(input, checkouts), null);
+}
+
 export async function setupEntries(
   input: SetupInput,
   checkouts: readonly SetupCheckout[],
@@ -250,7 +291,8 @@ export function runSetup(
   input: SetupInput,
   entries: readonly SetupEntry[],
 ): Promise<SetupResult> {
-  if (input.spans === null) return setUpEntries(input, entries);
+  if (input.spans === null)
+    return untilDeadline(() => setUpEntries(input, entries), BUDGET_END);
   return input.spans.within(
     {
       key: input.spans.key(SpanOperation.Setup),
@@ -263,7 +305,7 @@ export function runSetup(
         ).length,
       },
     },
-    () => setUpEntries(input, entries),
+    () => untilDeadline(() => setUpEntries(input, entries), BUDGET_END),
     (result) => ({
       status: SpanStatus.Ok,
       attributes: { [SETUP_RESULT]: result.end },
@@ -450,11 +492,15 @@ export class BaseHead {
   }
 
   setup(): Promise<SetupResult> {
-    this.prepared ??= this.prepare();
+    this.prepared ??= untilDeadline(() => this.prepare(), BUDGET_END);
     return this.prepared;
   }
 
-  async exitOf(command: string): Promise<number | null> {
+  exitOf(command: string): Promise<number | null> {
+    return untilDeadline(() => this.baseExitOf(command), null);
+  }
+
+  private async baseExitOf(command: string): Promise<number | null> {
     const key = canonicalJSON({
       commits: await this.commits(),
       digests: this.digests(),
@@ -571,11 +617,13 @@ export async function setUpHeads(
   base: BaseHead,
   heads: readonly string[],
 ): Promise<SetupResult> {
-  const result = await runSetup(input, entries);
-  if (result.end !== SetupEnd.Failed) return result;
-  if (await base.holds(heads)) throw setupStop(result);
-  const baseResult = await base.setup();
-  if (baseResult.end === SetupEnd.Failed) throw setupStop(baseResult);
-  if (baseResult.end === SetupEnd.BudgetEnd) return baseResult;
-  return result;
+  return untilDeadline(async () => {
+    const result = await runSetup(input, entries);
+    if (result.end !== SetupEnd.Failed) return result;
+    if (await base.holds(heads)) throw setupStop(result);
+    const baseResult = await base.setup();
+    if (baseResult.end === SetupEnd.Failed) throw setupStop(baseResult);
+    if (baseResult.end === SetupEnd.BudgetEnd) return baseResult;
+    return result;
+  }, BUDGET_END);
 }

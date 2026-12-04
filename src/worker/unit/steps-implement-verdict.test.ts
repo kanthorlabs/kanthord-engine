@@ -52,7 +52,6 @@ const FETCH_DEADLINE_MS = 20000;
 const SIDE_BRANCH = "side";
 const FIRST_PARENT_FILE = "first-parent";
 const ONE_RUN = 1;
-const WALL_DEADLINE_MS = 300;
 const FIXED_ROUND = 2;
 const NO_INDEX = 0;
 const LINK_NUMBER = 7;
@@ -64,6 +63,16 @@ const FAILED_EXIT_CODE = 1;
 const SECOND_RUN_PASSES = "test -f .git/seen || { touch .git/seen; false; }";
 
 type Harness = Awaited<ReturnType<typeof fixture>>;
+
+function exhaustOnceAt(h: Harness, marker: string): void {
+  const exhausted = h.agent.budget.exhausted.bind(h.agent.budget);
+  let reported = false;
+  h.agent.budget.exhausted = () => {
+    if (reported || !existsSync(marker)) return exhausted();
+    reported = true;
+    return true;
+  };
+}
 
 function verdictAt(text: string, checkouts: readonly WorkspaceCheckout[]) {
   return {
@@ -423,15 +432,20 @@ suite("steps implement verdict", { concurrency: SUITE_CONCURRENCY }, () => {
       fauxAssistantMessage("addressed"),
       fauxAssistantMessage("never"),
     ]);
+    const seen = join(temporary(t), "seen");
+    const reached = join(temporary(t), "reached");
     h.setup = h.setup.map((entry) => ({
       ...entry,
-      environment: { postCreateCommand: "sleep 30" },
+      environment: {
+        postCreateCommand: `test -e '${seen}' && touch '${reached}'; touch '${seen}'`,
+      },
     }));
     h.setupPending = true;
-    h.agent.budget.wallDeadline = () => Date.now() + WALL_DEADLINE_MS;
+    exhaustOnceAt(h, reached);
     const bodies = recordReleases(h);
     recordEvidence(h);
     const end = await executionBoundary(h.run, () => runStepsImplement(h));
+    assert.equal(h.provider.calls.length, TWO_TURNS);
     assert.ok("furtherWork" in end && end.furtherWork);
     assert.equal((bodies[0] as { further_work: boolean }).further_work, true);
     assert.equal(
@@ -536,13 +550,14 @@ suite("steps implement verdict", { concurrency: SUITE_CONCURRENCY }, () => {
     ]);
     h.verdict = verdictAt(VERDICT, h.checkouts);
     const rerun = join(temporary(t), "rerun");
+    const reached = join(temporary(t), "reached");
     h.setup = h.setup.map((entry) => ({
       ...entry,
       environment: {
-        postCreateCommand: `case "$PWD" in */checkouts/*) test -e '${rerun}' && sleep 30; touch '${rerun}'; exit 1;; esac`,
+        postCreateCommand: `case "$PWD" in */checkouts/*) test -e '${rerun}' && touch '${reached}'; touch '${rerun}'; exit 1;; esac`,
       },
     }));
-    h.agent.budget.wallDeadline = () => Date.now() + WALL_DEADLINE_MS;
+    exhaustOnceAt(h, reached);
     const bodies = recordReleases(h);
     recordEvidence(h);
     const end = await executionBoundary(h.run, () => runStepsImplement(h));

@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { simpleGit, type SimpleGitOptions } from "simple-git";
+import { GitPluginError, simpleGit, type SimpleGitOptions } from "simple-git";
 import type { Context } from "../../kernel/context.ts";
 import {
   GIT_UNSAFE_OPTIONS,
@@ -21,6 +21,7 @@ import { ensureDirectory } from "../../kernel/files.ts";
 import { GIT_COMMIT_FAILED } from "./stop-codes.ts";
 import { childEnvironment } from "../../agent/environment.ts";
 const EXPIRED = 0;
+const TIMEOUT_PLUGIN = "timeout";
 const CLEAN_STATUS = "";
 const NO_CONFLICTS = 0;
 const EXIT_SUCCESS = 0;
@@ -293,6 +294,10 @@ function pathBatches(paths: readonly string[]): string[][] {
   }
   if (batch.length > NO_PATHS) batches.push(batch);
   return batches;
+}
+
+export function gitTimedOut(error: unknown): boolean {
+  return error instanceof GitPluginError && error.plugin === TIMEOUT_PLUGIN;
 }
 
 async function run(

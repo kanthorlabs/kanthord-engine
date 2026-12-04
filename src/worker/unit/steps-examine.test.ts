@@ -47,12 +47,12 @@ import {
 } from "../../kernel/context.ts";
 import { ExecutionBudget } from "./budget.ts";
 import { executionBoundary } from "./native-method.ts";
-import { setTimeout } from "node:timers/promises";
 
 const EVIDENCE_UPLOAD_COUNT = 1;
 const EXPECTED_RELEASES = 1;
 const NO_EVIDENCE_UPLOADS = 0;
-const WALL_TIME_MS = 1500;
+const VERIFICATION_WINDOW_MS = 300;
+const SETUP_WINDOW_MS = 300;
 test("examine reports its dependencies once and gives its tree back to the pool", async (t) => {
   const origin = join(temporary(t), "origin");
   mkdirSync(origin);
@@ -237,7 +237,7 @@ test("B4 examine releases with the stop budget_end/wall_time when reads in prepa
   for (const duringOpen of [false, true]) {
     const setup = anthropicSetup({
       repositories: [],
-      resource_budget: { wall_time_ms: 100 },
+      resource_budget: { wall_time_ms: duringOpen ? 60000 : 100 },
     });
     const claim = {
       execution_id: setup.execution_id,
@@ -281,9 +281,13 @@ test("B4 examine releases with the stop budget_end/wall_time when reads in prepa
       context: background,
     });
     stopAfter(t, () => run.dispose());
+    const budget = new ExecutionBudget({
+      ...claim,
+      resource_budget: setup.resource_budget,
+    });
     const open = async () => {
       assert.ok(duringOpen);
-      await setTimeout(120);
+      budget.wallDeadlineReached();
       throw new DeadlineExceeded();
     };
     const workspaces = WorkspaceRoot.open(temporary(t));
@@ -298,10 +302,7 @@ test("B4 examine releases with the stop budget_end/wall_time when reads in prepa
           env: hostEnvironment(),
         },
         run,
-        new ExecutionBudget({
-          ...claim,
-          resource_budget: setup.resource_budget,
-        }),
+        budget,
         open,
       ),
     );
@@ -593,7 +594,6 @@ test("an examine node with two repository bindings runs from checkouts/ and list
 test("an examine verification that the wall deadline cuts gives a later assessment_absent stop the timed-out cause", async (t) => {
   const setup = anthropicSetup({
     repositories: [repositorySetup()],
-    resource_budget: { turns: 200, wall_time_ms: WALL_TIME_MS },
   });
   const claim = {
     execution_id: setup.execution_id,
@@ -648,12 +648,24 @@ test("an examine verification that the wall deadline cuts gives a later assessme
     ...claim,
     resource_budget: setup.resource_budget,
   });
-  const open = async () =>
-    ({
+  const wallDeadline = budget.wallDeadline.bind(budget);
+  const exhausted = budget.exhausted.bind(budget);
+  let opened = false;
+  let windowEnd = Number.POSITIVE_INFINITY;
+  budget.wallDeadline = () => {
+    if (!opened) return wallDeadline();
+    windowEnd = Math.min(windowEnd, Date.now() + VERIFICATION_WINDOW_MS);
+    return windowEnd;
+  };
+  budget.exhausted = () => Date.now() >= windowEnd || exhausted();
+  const open = async () => {
+    opened = true;
+    return {
       budget,
       instruct: async () => {},
       completeReply: () => false,
-    }) as unknown as NativeAgent;
+    } as unknown as NativeAgent;
+  };
   const workspaces = WorkspaceRoot.open(realpathSync(temporary(t)));
   const transport = {
     cloneSnapshot: async (
@@ -709,7 +721,6 @@ test("a budget end in env.setup(examine) of prepare releases with further work a
         },
       },
     ],
-    resource_budget: { turns: 200, wall_time_ms: WALL_TIME_MS },
   });
   const claim = {
     execution_id: setup.execution_id,
@@ -764,6 +775,9 @@ test("a budget end in env.setup(examine) of prepare releases with further work a
     ...claim,
     resource_budget: setup.resource_budget,
   });
+  const exhausted = budget.exhausted.bind(budget);
+  let windowEnd = Number.POSITIVE_INFINITY;
+  budget.exhausted = () => Date.now() >= windowEnd || exhausted();
   const open = async () => assert.fail("The prepare ends before the agent.");
   const workspaces = WorkspaceRoot.open(realpathSync(temporary(t)));
   const transport = {
@@ -784,7 +798,10 @@ test("a budget end in env.setup(examine) of prepare releases with further work a
         "-m",
         "base",
       ]);
-      return (await git.revparse(["HEAD"])).trim();
+      const head = (await git.revparse(["HEAD"])).trim();
+      windowEnd = Date.now() + SETUP_WINDOW_MS;
+      setup.resource_budget.wall_time_ms = windowEnd - claim.created_at;
+      return head;
     },
   } as unknown as RepositoryTransport;
   const end = await executionBoundary(run, () =>
