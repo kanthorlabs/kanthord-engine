@@ -430,6 +430,48 @@ test("the base rerun answers no exit when the budget ends in the base setup", as
   assert.equal(await base.exitOf("command-absent-x"), null);
 });
 
+test("a setup at a reached wall deadline ends with budget_end and runs no command", async (t) => {
+  const { checkout } = await repository(t, { file: "base" });
+  const reached = { ...input(), deadline: Date.now() };
+  const entries = await setupEntries(input(), [
+    setupCheckout(
+      checkout,
+      stored({ postCreateCommand: `touch ${SETUP_MARKER}` }),
+    ),
+  ]);
+  assert.deepEqual(await runSetup(reached, entries), {
+    end: SetupEnd.BudgetEnd,
+  });
+  assert.equal(existsSync(join(checkout, SETUP_MARKER)), false);
+});
+
+test("a setup git call at a reached wall deadline ends with budget_end and not a git failure", async (t) => {
+  const { checkout } = await repository(t, { ".gitignore": "*.log\n" });
+  assert.deepEqual(await setUp(checkout, ROOTS_SETUP), {
+    end: SetupEnd.Pass,
+  });
+  const reached = { ...input(), deadline: Date.now() };
+  const entries = await setupEntries(input(), [
+    setupCheckout(checkout, stored(PLAIN_SETUP)),
+  ]);
+  assert.deepEqual(await runSetup(reached, entries), {
+    end: SetupEnd.BudgetEnd,
+  });
+});
+
+test("a base head setup at a reached wall deadline ends with budget_end and not a git failure", async (t) => {
+  const { root, checkout } = await repository(t, { file: "base" });
+  const entries = await setupEntries(input(), [
+    setupCheckout(checkout, stored(PLAIN_SETUP)),
+  ]);
+  const base = new BaseHead(
+    { ...input(), deadline: Date.now() },
+    { directory: join(root, "base") },
+    entries,
+  );
+  assert.deepEqual(await base.setup(), { end: SetupEnd.BudgetEnd });
+});
+
 test("a setup that changes a tracked file only on the node head is a code failure that names the path", async (t) => {
   const { root, checkout } = await repository(t, { "package-lock.json": "{}" });
   await commit(checkout, "dependency", "node");

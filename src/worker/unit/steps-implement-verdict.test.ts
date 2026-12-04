@@ -64,6 +64,16 @@ const SECOND_RUN_PASSES = "test -f .git/seen || { touch .git/seen; false; }";
 
 type Harness = Awaited<ReturnType<typeof fixture>>;
 
+function exhaustOnceAt(h: Harness, marker: string): void {
+  const exhausted = h.agent.budget.exhausted.bind(h.agent.budget);
+  let reported = false;
+  h.agent.budget.exhausted = () => {
+    if (reported || !existsSync(marker)) return exhausted();
+    reported = true;
+    return true;
+  };
+}
+
 function verdictAt(text: string, checkouts: readonly WorkspaceCheckout[]) {
   return {
     source: VerdictSource.Rework,
@@ -422,16 +432,20 @@ suite("steps implement verdict", { concurrency: SUITE_CONCURRENCY }, () => {
       fauxAssistantMessage("addressed"),
       fauxAssistantMessage("never"),
     ]);
+    const seen = join(temporary(t), "seen");
     const reached = join(temporary(t), "reached");
     h.setup = h.setup.map((entry) => ({
       ...entry,
-      environment: { postCreateCommand: `touch '${reached}'` },
+      environment: {
+        postCreateCommand: `test -e '${seen}' && touch '${reached}'; touch '${seen}'`,
+      },
     }));
     h.setupPending = true;
-    h.agent.budget.exhausted = () => existsSync(reached);
+    exhaustOnceAt(h, reached);
     const bodies = recordReleases(h);
     recordEvidence(h);
     const end = await executionBoundary(h.run, () => runStepsImplement(h));
+    assert.equal(h.provider.calls.length, TWO_TURNS);
     assert.ok("furtherWork" in end && end.furtherWork);
     assert.equal((bodies[0] as { further_work: boolean }).further_work, true);
     assert.equal(
@@ -543,7 +557,7 @@ suite("steps implement verdict", { concurrency: SUITE_CONCURRENCY }, () => {
         postCreateCommand: `case "$PWD" in */checkouts/*) test -e '${rerun}' && touch '${reached}'; touch '${rerun}'; exit 1;; esac`,
       },
     }));
-    h.agent.budget.exhausted = () => existsSync(reached);
+    exhaustOnceAt(h, reached);
     const bodies = recordReleases(h);
     recordEvidence(h);
     const end = await executionBoundary(h.run, () => runStepsImplement(h));

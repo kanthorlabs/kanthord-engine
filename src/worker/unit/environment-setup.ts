@@ -30,6 +30,7 @@ import {
   excludeUntracked,
   fileAtRevision,
   type GitCall,
+  gitTimedOut,
   headCommit,
   ignoredPaths,
   restoreTracked,
@@ -61,10 +62,15 @@ const SETUP_RESULT = "kanthord.setup.result";
 const TREE_PREPARED = "tree prepared";
 const BASE_PURPOSE = "base";
 
+export interface SetupStrategy {
+  base_branch: string;
+  upstream_branch?: string;
+}
+
 export interface SetupRepository {
   binding_id: string;
   name: string;
-  strategy: { base_branch: string; upstream_branch?: string };
+  strategy: SetupStrategy;
   environment: ExecutionEnvironment;
 }
 
@@ -85,9 +91,17 @@ export interface BaseTrees {
   log: LogPort;
 }
 
-export type BasePlace =
-  | { directory: string; trees?: undefined }
-  | { directory?: undefined; trees: BaseTrees };
+export interface BaseDirectoryPlace {
+  directory: string;
+  trees?: undefined;
+}
+
+export interface BaseTreesPlace {
+  directory?: undefined;
+  trees: BaseTrees;
+}
+
+export type BasePlace = BaseDirectoryPlace | BaseTreesPlace;
 
 export interface SetupInput {
   env: NodeJS.ProcessEnv;
@@ -102,24 +116,43 @@ export const SetupEnd = {
   BudgetEnd: "budget_end",
   Failed: "failed",
 } as const;
-export type SetupResult =
-  | { end: typeof SetupEnd.Pass }
-  | { end: typeof SetupEnd.BudgetEnd }
-  | {
-      end: typeof SetupEnd.Failed;
-      run: VerificationRun;
-      commands: readonly string[];
-      changed?: readonly string[];
-    };
+export interface SetupPass {
+  end: typeof SetupEnd.Pass;
+}
+
+export interface SetupBudgetEnd {
+  end: typeof SetupEnd.BudgetEnd;
+}
+
+export interface SetupFailure {
+  end: typeof SetupEnd.Failed;
+  run: VerificationRun;
+  commands: readonly string[];
+  changed?: readonly string[];
+}
+
+export type SetupResult = SetupPass | SetupBudgetEnd | SetupFailure;
 
 function remaining(input: SetupInput): number {
   return Math.max(1, input.deadline - Date.now());
 }
 
-export type SetupFailure = Extract<
-  SetupResult,
-  { end: typeof SetupEnd.Failed }
->;
+function deadlineReached(input: SetupInput): boolean {
+  return Date.now() >= input.deadline;
+}
+
+async function untilDeadline(
+  input: SetupInput,
+  work: () => Promise<SetupResult>,
+): Promise<SetupResult> {
+  try {
+    return await work();
+  } catch (error) {
+    if (deadlineReached(input) && gitTimedOut(error))
+      return { end: SetupEnd.BudgetEnd };
+    throw error;
+  }
+}
 
 export function setupStop(result: SetupFailure): ExecutionStop {
   const last = result.run.verification.results.at(-1);
@@ -250,7 +283,8 @@ export function runSetup(
   input: SetupInput,
   entries: readonly SetupEntry[],
 ): Promise<SetupResult> {
-  if (input.spans === null) return setUpEntries(input, entries);
+  if (input.spans === null)
+    return untilDeadline(input, () => setUpEntries(input, entries));
   return input.spans.within(
     {
       key: input.spans.key(SpanOperation.Setup),
@@ -263,7 +297,7 @@ export function runSetup(
         ).length,
       },
     },
-    () => setUpEntries(input, entries),
+    () => untilDeadline(input, () => setUpEntries(input, entries)),
     (result) => ({
       status: SpanStatus.Ok,
       attributes: { [SETUP_RESULT]: result.end },
@@ -450,7 +484,7 @@ export class BaseHead {
   }
 
   setup(): Promise<SetupResult> {
-    this.prepared ??= this.prepare();
+    this.prepared ??= untilDeadline(this.input, () => this.prepare());
     return this.prepared;
   }
 
