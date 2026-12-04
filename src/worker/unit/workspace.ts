@@ -49,6 +49,7 @@ import {
   refCommit,
   removeRef,
   scrubTree,
+  timeLeft,
 } from "./local-git.ts";
 import {
   branchKeyOf,
@@ -416,7 +417,7 @@ export class WorkspaceRoot {
     tree: CoderTree,
   ): Promise<TreeSource> {
     const { directory, repository, end } = tree;
-    const remaining = () => end - performance.now();
+    const remaining = () => timeLeft(end, performance.now());
     const call = () => ({
       env: input.env,
       directory,
@@ -717,6 +718,12 @@ export class WorkspaceRoot {
         { ...input, repositories, poolClass: PoolClass.Agent },
         end,
       );
+    } catch (error) {
+      this.reviews.delete(key);
+      this.held.delete(node);
+      throw error;
+    }
+    try {
       this.removeSafely(key);
       ensureDirectory(key);
       for (const { repository, ref } of entries) {
@@ -761,7 +768,7 @@ export class WorkspaceRoot {
   ): Promise<string> {
     const { repository, ref, target, end } = tree;
     const ssh = sshAccessOf(input.sshAccess, repository.binding_id);
-    const remaining = () => end - performance.now();
+    const remaining = () => timeLeft(end, performance.now());
     const call = () => ({
       env: input.env,
       directory: target,

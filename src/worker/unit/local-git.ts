@@ -16,8 +16,12 @@ import {
   GIT_UNSAFE_OPTIONS,
   isolatedGitEnvironment,
 } from "../../kernel/git-environment.ts";
-import { CodedError } from "../../kernel/errors.ts";
+import { CodedError, Diagnostic } from "../../kernel/errors.ts";
 import { ensureDirectory } from "../../kernel/files.ts";
+import {
+  GIT_DEADLINE_EXCEEDED,
+  RepositoryErrorCode,
+} from "../../repository/contract.ts";
 import { GIT_COMMIT_FAILED } from "./stop-codes.ts";
 import { childEnvironment } from "../../agent/environment.ts";
 const EXPIRED = 0;
@@ -301,11 +305,18 @@ function gitTimedOut(error: unknown): boolean {
 }
 
 export function deadlineEnded(error: unknown): boolean {
-  return error instanceof DeadlineExceeded || gitTimedOut(error);
+  return (
+    error instanceof DeadlineExceeded ||
+    gitTimedOut(error) ||
+    (error instanceof Diagnostic &&
+      error.code === RepositoryErrorCode.GitFailed &&
+      error.cause instanceof Error &&
+      error.cause.message.endsWith(GIT_DEADLINE_EXCEEDED))
+  );
 }
 
-export function timeLeft(deadline: number): number {
-  const left = deadline - Date.now();
+export function timeLeft(deadline: number, now = Date.now()): number {
+  const left = deadline - now;
   if (left <= EXPIRED) throw new DeadlineExceeded();
   return left;
 }

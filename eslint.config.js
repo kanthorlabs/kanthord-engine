@@ -277,6 +277,9 @@ const noInlineObjectTypeFiles = [
   "src/worker/unit/step-workspace-review.ts",
   "src/worker/unit/tree-pool.ts",
   "src/worker/unit/workspace.ts",
+  "src/repository/contract.ts",
+  "src/repository/git-failure.ts",
+  "src/repository/connector.ts",
 ];
 
 export const kanthordPlugin = {

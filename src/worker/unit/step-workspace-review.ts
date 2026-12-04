@@ -16,7 +16,7 @@ export const workspaceReviewBase: Step<
   reads: ["claim", "setup", "sshAccess"],
   writes: ["reviewWorkspace"],
   stops: ["operation_failed/repository.connector.git_failed"],
-  note: "one tree per binding at its base head",
+  note: "one tree per binding at its base head; budget end",
   run(ctx, scope, io) {
     const input = hostInputOf(ctx, io);
     return wallDeadlineMapped(io, scope, async () => {
@@ -52,7 +52,7 @@ export const workspaceReviewSnapshot: Step<
     "operation_failed",
     "operation_failed/repository.connector.git_failed",
   ],
-  note: "review trees and the round scope; stop when a snapshot or the tested input is absent",
+  note: "review trees and the round scope; stop when a snapshot or the tested input is absent; budget end",
   run(ctx, scope, io) {
     const input = hostInputOf(ctx, io);
     return wallDeadlineMapped(io, scope, async () => {

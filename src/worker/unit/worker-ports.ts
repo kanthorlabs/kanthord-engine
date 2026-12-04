@@ -209,7 +209,7 @@ export function baseTreePort(host: BaseTreeHost): BaseTreePort {
         });
         return ok({ binding_id: checkout.binding_id, directory, source });
       } catch (error) {
-        give({ ...checkout, directory });
+        if (held.has(directory)) give({ ...checkout, directory });
         if (deadlineEnded(error)) throw error;
         return host.run.failureOf(error);
       }

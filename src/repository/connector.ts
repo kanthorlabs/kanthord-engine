@@ -27,13 +27,13 @@ import {
 } from "../kernel/git-environment.ts";
 import {
   type CheckoutResult,
+  GIT_DEADLINE_EXCEEDED,
   type PushRecord,
   RepositoryErrorCode,
   type RepositoryFile,
   RepositoryFileState,
   type SnapshotRefresh,
 } from "./contract.ts";
-import { GIT_DEADLINE_EXCEEDED } from "./git-failure.ts";
 import { CheckEndState, type CheckFold, ExpectedEndState } from "./github.ts";
 import { NODE_BRANCH_PATTERN } from "./node-branch.ts";
 import {
@@ -1210,12 +1210,15 @@ const LinkStepKind = {
   Unread: "unread",
 } as const;
 type LinkStepKind = (typeof LinkStepKind)[keyof typeof LinkStepKind];
-type LinkStep =
-  | { kind: typeof LinkStepKind.Answered; file: RepositoryFile }
-  | {
-      kind: Exclude<LinkStepKind, typeof LinkStepKind.Answered>;
-      current: string;
-    };
+interface AnsweredLinkStep {
+  kind: typeof LinkStepKind.Answered;
+  file: RepositoryFile;
+}
+interface OpenLinkStep {
+  kind: Exclude<LinkStepKind, typeof LinkStepKind.Answered>;
+  current: string;
+}
+type LinkStep = AnsweredLinkStep | OpenLinkStep;
 
 function addTreeEntries(tree: RepositoryTree, listing: string): void {
   for (const entry of listing.split(LS_TREE_ENTRY_SEPARATOR)) {

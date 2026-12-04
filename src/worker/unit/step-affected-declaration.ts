@@ -17,7 +17,7 @@ export const affectedDeclaration: Step<
   reads: ["claim", "setup", "workspace"],
   writes: ["affectedTests"],
   stops: ["environment_failed/affected_invalid"],
-  note: "per checkout at origin/<base>; an absent declaration gives no entry",
+  note: "per checkout at origin/<base>; an absent declaration gives no entry; budget end",
   run(ctx, scope, io) {
     const deadline = wallDeadlineOf(ctx);
     return wallDeadlineMapped(io, scope, async () => {

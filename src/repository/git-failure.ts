@@ -1,10 +1,12 @@
 import { DEADLINE_EXCEEDED_CODE, DeadlineExceeded } from "../kernel/context.ts";
 import { Diagnostic, OperationError } from "../kernel/errors.ts";
 import { ResourceFailureReason } from "../kernel/health.ts";
-import { HostKeyErrorCode, RepositoryErrorCode } from "./contract.ts";
+import {
+  GIT_DEADLINE_EXCEEDED,
+  HostKeyErrorCode,
+  RepositoryErrorCode,
+} from "./contract.ts";
 import { SshAgentErrorCode } from "./ssh-agent.ts";
-
-export const GIT_DEADLINE_EXCEEDED = "Git deadline exceeded";
 
 export const PushRefusalKind = {
   NonFastForward: "non_fast_forward",

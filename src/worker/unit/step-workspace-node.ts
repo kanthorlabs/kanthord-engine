@@ -25,7 +25,7 @@ export const workspaceNode: Step<
     "operation_failed/repository.node_branch.missing",
     "operation_failed/repository.connector.git_failed",
   ],
-  note: "one coder checkout per binding at the node branch; restore to the read head",
+  note: "one coder checkout per binding at the node branch; restore to the read head; budget end",
   async run(ctx, scope, io) {
     const input = hostInputOf(ctx, io);
     assert.ok(input.setup.repositories.length > NO_CHECKOUTS);

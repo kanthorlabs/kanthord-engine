@@ -34,6 +34,8 @@ export const HostKeySource = {
 } as const;
 export type HostKeySource = (typeof HostKeySource)[keyof typeof HostKeySource];
 
+export const GIT_DEADLINE_EXCEEDED = "Git deadline exceeded";
+
 export const RepositoryErrorCode = {
   SshKeyLegacy: "repository.credential.ssh_key_legacy",
   NodeBranchMissing: "repository.node_branch.missing",
