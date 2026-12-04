@@ -541,7 +541,7 @@ test("L6-U9: excludeUntracked writes a file that only a global ignore file cover
   const home = temporary(t);
   mkdirSync(join(home, ".config", "git"), { recursive: true });
   writeFileSync(join(home, ".config", "git", "ignore"), "global-ignored\n");
-  const userEnv = { ...env, HOME: home };
+  const userEnv: NodeJS.ProcessEnv = { ...env, HOME: home };
   delete userEnv.XDG_CONFIG_HOME;
   const git = simpleGit(directory).env({ PATH: env.PATH, HOME: home });
   await git.init();
