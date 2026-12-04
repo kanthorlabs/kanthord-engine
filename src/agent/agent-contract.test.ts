@@ -120,6 +120,10 @@ const CUSTOM_TYPE_REFUSED =
 const CUSTOM_TYPE_SCAN_FAILED =
   "the custom entry type contains possible sensitive data: scan_failed";
 const PLAIN_PART = "plain";
+const CUSTOM_TYPE_REFUSED_HEAD =
+  "the custom entry type contains possible sensitive data: ";
+const LATE_SECRET = "Zx8qLm3Rt7Vb2Nw9Kp4Hs6Jd";
+const DEEP_NESTING = 3000;
 
 const PI_ROOT = temporaryDirectory();
 const PI_DIRECTORY = join(PI_ROOT, "pi");
@@ -1326,6 +1330,43 @@ test("L6-U5: appendCustom refuses a custom type with K with a reason that names 
     });
   const custom = await customEntriesAfterSend(run, directory);
   assert.equal(custom.length, NO_ENTRIES);
+});
+
+test("L6-U5: appendCustom refuses data nested too deep to scan with scan_failed", async (t) => {
+  const { run, directory } = await openInDirectory(t, {
+    script: [fauxAssistantMessage(DONE_TEXT)],
+  });
+  const levels = Array.from({ length: DEEP_NESTING });
+  const deepObject = levels.reduce<unknown>(
+    (inner) => ({ next: inner }),
+    PLAIN_PART,
+  );
+  const deepArray = levels.reduce<unknown>((inner) => [inner], PLAIN_PART);
+  for (const data of [deepObject, deepArray])
+    assert.deepEqual(await run.appendCustom(PINNED_CONTEXT_TYPE, data), {
+      rule: SCAN_FAILED,
+      reason: CUSTOM_SCAN_FAILED,
+    });
+  const custom = await customEntriesAfterSend(run, directory);
+  assert.equal(custom.length, NO_ENTRIES);
+});
+
+test("L6-U5: appendCustom names no type that a later read of the known secrets finds", async (t) => {
+  const source = { armed: false, reads: 0 };
+  const { run } = await openInDirectory(t, {
+    knownSecrets: async () => {
+      if (!source.armed) return [];
+      source.reads += 1;
+      return source.reads === SINGLE ? [] : [LATE_SECRET];
+    },
+  });
+  source.armed = true;
+  const refused = await run.appendCustom(`kanthord.${LATE_SECRET}`, {
+    part: LATE_SECRET,
+  });
+  assert.ok(refused);
+  assert.equal(refused.reason, `${CUSTOM_TYPE_REFUSED_HEAD}${refused.rule}`);
+  assert.ok(!refused.reason.includes(LATE_SECRET));
 });
 
 function failAtAbort(): FauxResponseStep {

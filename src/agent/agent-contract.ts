@@ -319,11 +319,17 @@ function jsonStrings(value: unknown): string[] {
   ]);
 }
 
-function jsonCopy(data: unknown): unknown {
+interface JsonData {
+  copy: unknown;
+  strings: string[];
+}
+
+function jsonData(data: unknown): JsonData | null {
   try {
-    return JSON.parse(JSON.stringify(data)) as unknown;
+    const copy = JSON.parse(JSON.stringify(data)) as unknown;
+    return { copy, strings: jsonStrings(copy) };
   } catch {
-    return undefined;
+    return null;
   }
 }
 
@@ -337,23 +343,23 @@ async function scannedCustom(
   data: unknown,
   secrets: KnownSecrets,
 ): Promise<CustomScan> {
+  const json = jsonData(data);
+  const dataRule =
+    json === null ? SCAN_FAILED : await blockedRule(json.strings, secrets);
   const typeRule = await blockedRule(customType, secrets);
   if (typeRule !== null)
     return {
       refusal: { rule: typeRule, reason: CUSTOM_TYPE_REFUSED(typeRule) },
       data: null,
     };
-  const copy = jsonCopy(data);
-  const rule =
-    copy === undefined
-      ? SCAN_FAILED
-      : await blockedRule(jsonStrings(copy), secrets);
-  if (rule !== null)
+  if (json === null || dataRule !== null) {
+    const rule = dataRule ?? SCAN_FAILED;
     return {
       refusal: { rule, reason: CUSTOM_ENTRY_REFUSED(customType, rule) },
       data: null,
     };
-  return { refusal: null, data: copy };
+  }
+  return { refusal: null, data: json.copy };
 }
 
 interface RunContext {
