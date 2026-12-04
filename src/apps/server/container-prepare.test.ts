@@ -596,7 +596,7 @@ function framedRuntimeBin(): string {
     join(bin, ContainerRuntime.Podman),
     `#!/bin/sh
 printf '%s\\n' "$@" > "$KANTHORD_TEST_ARGUMENTS"
-exec cat >> "$KANTHORD_TEST_STDIN"
+exec cat 3>&1 >> "$KANTHORD_TEST_STDIN"
 `,
     { mode: 0o755 },
   );
