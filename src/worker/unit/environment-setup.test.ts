@@ -57,6 +57,8 @@ const MAGIC_PATH = ":lock";
 const MAGIC_TEXT = "{}";
 const ONE_CHILD = 1;
 const DIGEST = "d".repeat(64);
+const EXECUTABLE_MODE = 0o755;
+const GIT_WINDOW_MS = 300;
 
 async function commit(directory: string, path: string, content: string) {
   writeFileSync(join(directory, path), content);
@@ -459,6 +461,24 @@ test("a setup git call at a reached wall deadline ends with budget_end and not a
   });
 });
 
+test("a setup git call that outlives the wall deadline ends with budget_end and not a git failure", async (t) => {
+  const { checkout } = await repository(t, { file: "base" });
+  const bin = temporary(t);
+  writeFileSync(join(bin, "git"), "#!/bin/sh\nexec sleep 30\n");
+  chmodSync(join(bin, "git"), EXECUTABLE_MODE);
+  const entries = await setupEntries(input(), [
+    setupCheckout(checkout, stored(PLAIN_SETUP)),
+  ]);
+  const hanging = {
+    ...input(),
+    env: { ...env, PATH: `${bin}:${env.PATH}` },
+    deadline: Date.now() + GIT_WINDOW_MS,
+  };
+  assert.deepEqual(await runSetup(hanging, entries), {
+    end: SetupEnd.BudgetEnd,
+  });
+});
+
 test("a base head setup at a reached wall deadline ends with budget_end and not a git failure", async (t) => {
   const { root, checkout } = await repository(t, { file: "base" });
   const entries = await setupEntries(input(), [
@@ -470,6 +490,35 @@ test("a base head setup at a reached wall deadline ends with budget_end and not 
     entries,
   );
   assert.deepEqual(await base.setup(), { end: SetupEnd.BudgetEnd });
+});
+
+test("a node setup failure with the base head read at a reached wall deadline ends with budget_end and not a git failure", async (t) => {
+  const { root, checkout } = await repository(t, { file: "base" });
+  const entries = await setupEntries(input(), [
+    setupCheckout(checkout, stored({ postCreateCommand: "exit 3" })),
+  ]);
+  const base = new BaseHead(
+    { ...input(), deadline: Date.now() },
+    { directory: join(root, "base") },
+    entries,
+  );
+  const head = await headCommit(env, checkout, background, 10000);
+  assert.deepEqual(await setUpHeads(input(), entries, base, [head]), {
+    end: SetupEnd.BudgetEnd,
+  });
+});
+
+test("the base rerun at a reached wall deadline answers no exit and not a git failure", async (t) => {
+  const { root, checkout } = await repository(t, { file: "base" });
+  const entries = await setupEntries(input(), [
+    setupCheckout(checkout, stored(PLAIN_SETUP)),
+  ]);
+  const base = new BaseHead(
+    { ...input(), deadline: Date.now() },
+    { directory: join(root, "base") },
+    entries,
+  );
+  assert.equal(await base.exitOf("command-absent-x"), null);
 });
 
 test("a setup that changes a tracked file only on the node head is a code failure that names the path", async (t) => {

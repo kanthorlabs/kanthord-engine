@@ -2,11 +2,12 @@ import type { Context } from "../../kernel/context.ts";
 import { DeadlineKind, type FoundryStep } from "./chain.ts";
 import {
   namedCheckouts,
-  setupEntries,
+  setupEntriesUntilDeadline,
   type SetupInput,
 } from "./environment-setup.ts";
 import type { CommonPorts } from "./foundry-ports.ts";
 import {
+  budgetEnd,
   budgetMapped,
   next,
   stopsReturned,
@@ -52,10 +53,14 @@ export const setupEntriesExamine: FoundryStep<
         const { checkouts } = ctx.reviewWorkspace;
         if (!checkouts.length)
           return next(scope, { setupEntries: [], baseHead: null });
-        const entries = await setupEntries(
+        const entries = await setupEntriesUntilDeadline(
           setupInputOf(ctx, io),
           namedCheckouts(ctx.setup.repositories, checkouts),
         );
+        if (entries === null) {
+          io.budget.wallDeadlineReached();
+          return budgetEnd(scope);
+        }
         return next(scope, { setupEntries: entries, baseHead: null });
       }),
     );

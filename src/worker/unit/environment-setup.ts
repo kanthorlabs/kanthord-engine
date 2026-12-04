@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Context } from "../../kernel/context.ts";
+import { type Context, DeadlineExceeded } from "../../kernel/context.ts";
 import {
   DEVCONTAINER_FILE,
   type Environment,
@@ -133,23 +133,24 @@ export interface SetupFailure {
 
 export type SetupResult = SetupPass | SetupBudgetEnd | SetupFailure;
 
+const NO_TIME_LEFT = 0;
+
 function remaining(input: SetupInput): number {
-  return Math.max(1, input.deadline - Date.now());
+  const left = input.deadline - Date.now();
+  if (left <= NO_TIME_LEFT) throw new DeadlineExceeded();
+  return left;
 }
 
-function deadlineReached(input: SetupInput): boolean {
-  return Date.now() >= input.deadline;
-}
+const BUDGET_END: SetupBudgetEnd = { end: SetupEnd.BudgetEnd };
 
-async function untilDeadline(
-  input: SetupInput,
-  work: () => Promise<SetupResult>,
-): Promise<SetupResult> {
+async function untilDeadline<T, E>(
+  work: () => Promise<T>,
+  ended: E,
+): Promise<T | E> {
   try {
     return await work();
   } catch (error) {
-    if (deadlineReached(input) && gitTimedOut(error))
-      return { end: SetupEnd.BudgetEnd };
+    if (error instanceof DeadlineExceeded || gitTimedOut(error)) return ended;
     throw error;
   }
 }
@@ -228,6 +229,13 @@ export interface SetupEntry {
   environment: Environment | null;
 }
 
+export function setupEntriesUntilDeadline(
+  input: SetupInput,
+  checkouts: readonly SetupCheckout[],
+): Promise<SetupEntry[] | null> {
+  return untilDeadline(() => setupEntries(input, checkouts), null);
+}
+
 export async function setupEntries(
   input: SetupInput,
   checkouts: readonly SetupCheckout[],
@@ -284,7 +292,7 @@ export function runSetup(
   entries: readonly SetupEntry[],
 ): Promise<SetupResult> {
   if (input.spans === null)
-    return untilDeadline(input, () => setUpEntries(input, entries));
+    return untilDeadline(() => setUpEntries(input, entries), BUDGET_END);
   return input.spans.within(
     {
       key: input.spans.key(SpanOperation.Setup),
@@ -297,7 +305,7 @@ export function runSetup(
         ).length,
       },
     },
-    () => untilDeadline(input, () => setUpEntries(input, entries)),
+    () => untilDeadline(() => setUpEntries(input, entries), BUDGET_END),
     (result) => ({
       status: SpanStatus.Ok,
       attributes: { [SETUP_RESULT]: result.end },
@@ -484,11 +492,15 @@ export class BaseHead {
   }
 
   setup(): Promise<SetupResult> {
-    this.prepared ??= untilDeadline(this.input, () => this.prepare());
+    this.prepared ??= untilDeadline(() => this.prepare(), BUDGET_END);
     return this.prepared;
   }
 
-  async exitOf(command: string): Promise<number | null> {
+  exitOf(command: string): Promise<number | null> {
+    return untilDeadline(() => this.baseExitOf(command), null);
+  }
+
+  private async baseExitOf(command: string): Promise<number | null> {
     const key = canonicalJSON({
       commits: await this.commits(),
       digests: this.digests(),
@@ -605,11 +617,13 @@ export async function setUpHeads(
   base: BaseHead,
   heads: readonly string[],
 ): Promise<SetupResult> {
-  const result = await runSetup(input, entries);
-  if (result.end !== SetupEnd.Failed) return result;
-  if (await base.holds(heads)) throw setupStop(result);
-  const baseResult = await base.setup();
-  if (baseResult.end === SetupEnd.Failed) throw setupStop(baseResult);
-  if (baseResult.end === SetupEnd.BudgetEnd) return baseResult;
-  return result;
+  return untilDeadline(async () => {
+    const result = await runSetup(input, entries);
+    if (result.end !== SetupEnd.Failed) return result;
+    if (await base.holds(heads)) throw setupStop(result);
+    const baseResult = await base.setup();
+    if (baseResult.end === SetupEnd.Failed) throw setupStop(baseResult);
+    if (baseResult.end === SetupEnd.BudgetEnd) return baseResult;
+    return result;
+  }, BUDGET_END);
 }
