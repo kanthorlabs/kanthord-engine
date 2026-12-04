@@ -8,11 +8,14 @@ import {
   type AssistantMessage,
   getSupportedThinkingLevels,
   type Model,
+  type Usage,
 } from "@earendil-works/pi-ai";
 import type {
+  AgentSessionEvent,
   AgentSessionRuntime,
   InlineExtension,
   ModelRuntime,
+  SessionEntry,
   SessionManager,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
@@ -138,6 +141,79 @@ export interface DirectorySession {
 
 export type SessionRecord = NewFileSession | MemorySession | DirectorySession;
 
+export const AgentEventType = {
+  Session: "session",
+  Entry: "entry",
+  TurnStart: "turn_start",
+  TurnEnd: "turn_end",
+  MessageEnd: "message_end",
+  ToolStart: "tool_start",
+  ToolEnd: "tool_end",
+} as const;
+export type AgentEventType =
+  (typeof AgentEventType)[keyof typeof AgentEventType];
+
+export const AgentMessageRole = {
+  User: "user",
+  Assistant: "assistant",
+  ToolResult: "toolResult",
+} as const;
+export type AgentMessageRole =
+  (typeof AgentMessageRole)[keyof typeof AgentMessageRole];
+
+export interface SessionEvent {
+  type: typeof AgentEventType.Session;
+  id: string;
+  file: string | null;
+  formatVersion: number;
+}
+
+export interface EntryEvent {
+  type: typeof AgentEventType.Entry;
+  entry: SessionEntry;
+}
+
+export interface TurnStartEvent {
+  type: typeof AgentEventType.TurnStart;
+  turn: number;
+}
+
+export interface TurnEndEvent {
+  type: typeof AgentEventType.TurnEnd;
+  turn: number;
+  usage: Usage;
+  stopReason: string;
+}
+
+export interface MessageEndEvent {
+  type: typeof AgentEventType.MessageEnd;
+  role: AgentMessageRole;
+  entryId: string;
+}
+
+export interface ToolStartEvent {
+  type: typeof AgentEventType.ToolStart;
+  toolCallId: string;
+  name: string;
+  entryId: string;
+}
+
+export interface ToolEndEvent {
+  type: typeof AgentEventType.ToolEnd;
+  toolCallId: string;
+  name: string;
+  isError: boolean;
+}
+
+export type AgentEvent =
+  | SessionEvent
+  | EntryEvent
+  | TurnStartEvent
+  | TurnEndEvent
+  | MessageEndEvent
+  | ToolStartEvent
+  | ToolEndEvent;
+
 export interface AgentInput {
   profile: ProfileName;
   model: ModelSelection;
@@ -150,6 +226,7 @@ export interface AgentInput {
   hostHome: string;
   consumerTools: readonly ToolDefinition[];
   extensions?: readonly InlineExtension[];
+  observe?: (event: AgentEvent) => void;
   toolSandbox: ToolSandbox;
   signal: AbortSignal;
 }
@@ -210,7 +287,12 @@ const ABORTED = "aborted";
 const PROVIDER_ERROR = "error";
 const ASSISTANT_ROLE = "assistant";
 const MESSAGE_END = "message_end";
+const TURN_START = "turn_start";
 const TURN_END = "turn_end";
+const TOOL_EXECUTION_START = "tool_execution_start";
+const TOOL_EXECUTION_END = "tool_execution_end";
+const MESSAGE_ENTRY = "message";
+const FORWARDED_ROLES: readonly string[] = Object.values(AgentMessageRole);
 const COMPLETE_STOP = "stop";
 const TOOL_CALL_PART = "toolCall";
 const TEXT_PART = "text";
@@ -319,6 +401,55 @@ function jsonStrings(value: unknown): string[] {
   ]);
 }
 
+function isForwardedRole(role: string): role is AgentMessageRole {
+  return FORWARDED_ROLES.includes(role);
+}
+
+function messageRoleOf(entry: SessionEntry): AgentMessageRole | null {
+  if (entry.type !== MESSAGE_ENTRY) return null;
+  const role: string = entry.message.role;
+  return isForwardedRole(role) ? role : null;
+}
+
+interface EventState {
+  turn: number;
+  assistantEntryId: string | null;
+}
+
+function turnEndEvent(message: AgentMessage, turn: number): TurnEndEvent {
+  const reply = message as AssistantMessage;
+  return {
+    type: AgentEventType.TurnEnd,
+    turn,
+    usage: reply.usage,
+    stopReason: reply.stopReason,
+  };
+}
+
+function contractEvent(
+  event: AgentSessionEvent,
+  state: EventState,
+): AgentEvent | null {
+  if (event.type === TURN_START)
+    return { type: AgentEventType.TurnStart, turn: state.turn + 1 };
+  if (event.type === TURN_END) return turnEndEvent(event.message, state.turn);
+  if (event.type === TOOL_EXECUTION_START && state.assistantEntryId !== null)
+    return {
+      type: AgentEventType.ToolStart,
+      toolCallId: event.toolCallId,
+      name: event.toolName,
+      entryId: state.assistantEntryId,
+    };
+  if (event.type === TOOL_EXECUTION_END)
+    return {
+      type: AgentEventType.ToolEnd,
+      toolCallId: event.toolCallId,
+      name: event.toolName,
+      isError: event.isError,
+    };
+  return null;
+}
+
 interface JsonData {
   copy: unknown;
   strings: string[];
@@ -371,6 +502,8 @@ interface RunContext {
   timer: WallTimer;
   usdTracker: UsdTracker;
   turnLimit: number | undefined;
+  observe: ((event: AgentEvent) => void) | undefined;
+  formatVersion: number;
   model: Model<Api>;
   promptDigest: string;
   inputSignal: AbortSignal;
@@ -388,6 +521,8 @@ function buildRun(ctx: RunContext): AgentRun {
     timer,
     usdTracker,
     turnLimit,
+    observe,
+    formatVersion,
     model,
     promptDigest,
     inputSignal,
@@ -398,6 +533,9 @@ function buildRun(ctx: RunContext): AgentRun {
   let totals: RunTotals = zeroTotals();
   let budgetReached: BudgetLimit | null = null;
   let turnCount = 0;
+  let sentEntries = 0;
+  let assistantEntryId: string | null = null;
+  let observeFailure: string | null = null;
   let failedBeforeLimit = false;
   let failedBeforeStop = false;
   let assistantBeforeSend: AssistantMessage | undefined;
@@ -452,6 +590,38 @@ function buildRun(ctx: RunContext): AgentRun {
     if (event.type === TURN_END) countTurn();
   });
 
+  function emit(event: AgentEvent): void {
+    if (observe === undefined) return;
+    try {
+      observe(event);
+    } catch (error) {
+      observeFailure ??= errorText(error);
+    }
+  }
+
+  function emitEntries(): void {
+    const count = session.sessionManager.getEntryCount();
+    if (observe === undefined || count <= sentEntries) return;
+    const entries = session.sessionManager.getEntries().slice(sentEntries);
+    sentEntries = count;
+    for (const entry of entries) {
+      emit({ type: AgentEventType.Entry, entry });
+      const role = messageRoleOf(entry);
+      if (role === null) continue;
+      if (role === AgentMessageRole.Assistant) assistantEntryId = entry.id;
+      emit({ type: AgentEventType.MessageEnd, role, entryId: entry.id });
+    }
+  }
+
+  const unsubscribeEvents = session.subscribe((event) => {
+    emitEntries();
+    const forwarded = contractEvent(event, {
+      turn: turnCount,
+      assistantEntryId,
+    });
+    if (forwarded !== null) emit(forwarded);
+  });
+
   const unsubscribeMessage = session.subscribe((event) => {
     if (event.type !== MESSAGE_END) return;
     if (event.message.role !== ASSISTANT_ROLE) return;
@@ -468,9 +638,17 @@ function buildRun(ctx: RunContext): AgentRun {
 
   timer.start(() => reach(BudgetLimit.Wall));
 
+  emit({
+    type: AgentEventType.Session,
+    id: session.sessionManager.getSessionId(),
+    file: session.sessionManager.getSessionFile() ?? null,
+    formatVersion,
+  });
+
   function release(): void {
     closed = true;
     unsubscribeMessage();
+    unsubscribeEvents();
     unsubscribeTurns();
     unsubscribeSignal[Symbol.dispose]();
     timer.dispose();
@@ -498,9 +676,15 @@ function buildRun(ctx: RunContext): AgentRun {
     });
   }
 
+  function takeInternalReason(): string | null {
+    const reason = extensionFailure.reason ?? observeFailure;
+    observeFailure = null;
+    return reason;
+  }
+
   async function loopEnd(): Promise<TurnEnd> {
-    if (extensionFailure.reason !== null)
-      return internalEnd(extensionFailure.reason);
+    const internalReason = takeInternalReason();
+    if (internalReason !== null) return internalEnd(internalReason);
     const failure = failureOf(
       lastAssistantOf(session.messages),
       model,
@@ -582,7 +766,11 @@ function buildRun(ctx: RunContext): AgentRun {
         const refusal = await messageRefusal(text, options, secrets);
         if (refusal !== null) return refusedEnd(refusal);
         pins.setWork(options.work === null ? null : { text: options.work });
-        if (budgetReached !== null || inputSignal.aborted)
+        if (
+          observeFailure !== null ||
+          budgetReached !== null ||
+          inputSignal.aborted
+        )
           return await loopEnd();
 
         let forcedResult: TurnEnd | null = null;
@@ -643,6 +831,7 @@ function buildRun(ctx: RunContext): AgentRun {
       const scanned = await scannedCustom(customType, data, secrets);
       if (scanned.refusal !== null) return scanned.refusal;
       session.sessionManager.appendCustomEntry(customType, scanned.data);
+      emitEntries();
       return null;
     },
   };
@@ -827,6 +1016,8 @@ async function openSteps(
     timer: new WallTimer(input.budget.deadline),
     usdTracker: new UsdTracker(input.budget.usd),
     turnLimit: input.budget.turns,
+    observe: input.observe,
+    formatVersion: pi.CURRENT_SESSION_VERSION,
     model: input.model.model,
     promptDigest,
     inputSignal: input.signal,

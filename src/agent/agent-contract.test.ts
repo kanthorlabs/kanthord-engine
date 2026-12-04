@@ -50,6 +50,8 @@ import {
 } from "./hooks/secret-guard.ts";
 import { openContractRuntime } from "./agent-session.ts";
 import {
+  AgentEventType,
+  AgentMessageRole,
   AgentOpenError,
   AgentOpenKind,
   BudgetLimit,
@@ -60,7 +62,12 @@ import {
   RunEnd,
   SessionKind,
 } from "./agent-contract.ts";
-import type { AgentInput, AgentOpened, AgentRun } from "./agent-contract.ts";
+import type {
+  AgentEvent,
+  AgentInput,
+  AgentOpened,
+  AgentRun,
+} from "./agent-contract.ts";
 
 const PROVIDER_ID = "anthropic";
 const MODEL_ID = "claude-sonnet-4-5";
@@ -124,6 +131,9 @@ const CUSTOM_TYPE_REFUSED_HEAD =
   "the custom entry type contains possible sensitive data: ";
 const LATE_SECRET = "Zx8qLm3Rt7Vb2Nw9Kp4Hs6Jd";
 const DEEP_NESTING = 5000;
+const OBSERVE_FAILED = "observe failed";
+const MESSAGE_ENTRY = "message";
+const TOOL_CALL_PART = "toolCall";
 
 const PI_ROOT = temporaryDirectory();
 const PI_DIRECTORY = join(PI_ROOT, "pi");
@@ -146,6 +156,7 @@ interface InputOptions {
   consumerTools?: ToolDefinition[];
   thinkingLevel?: ThinkingLevel;
   listPrice?: boolean;
+  observe?: (event: AgentEvent) => void;
 }
 
 async function commitAll(cwd: string, message: string): Promise<void> {
@@ -215,6 +226,7 @@ async function makeInput(
     childEnvironment: { TMPDIR: tmp },
     hostHome: home,
     consumerTools: options.consumerTools ?? [],
+    observe: options.observe,
     toolSandbox: { credentialPlaces: [], addedPlaces: [] },
     signal: options.signal ?? new AbortController().signal,
   };
@@ -923,6 +935,7 @@ interface TurnsOptions {
   turns?: number;
   extensions?: InlineExtension[];
   knownSecrets?: KnownSecrets;
+  observe?: (event: AgentEvent) => void;
 }
 
 async function openWithTurns(
@@ -936,6 +949,7 @@ async function openWithTurns(
   const { agentInput, scripted } = await makeInput(t, {
     script,
     knownSecrets: options.knownSecrets,
+    observe: options.observe,
   });
   agentInput.budget = {
     deadline: null,
@@ -1719,4 +1733,282 @@ test("L3-U6 endAfterTurn: a flag set in one send does not end the next send", as
   assert.equal(second.end, RunEnd.Completed);
   assert.equal(second.text, DONE_TEXT);
   assert.equal(scripted.calls.length, SINGLE + PAIR);
+});
+
+function eventsOf<T extends AgentEvent["type"]>(
+  events: readonly AgentEvent[],
+  type: T,
+): Extract<AgentEvent, { type: T }>[] {
+  return events.filter(
+    (event): event is Extract<AgentEvent, { type: T }> => event.type === type,
+  );
+}
+
+function eventStep(event: AgentEvent): string | null {
+  if (event.type === AgentEventType.TurnStart)
+    return `${event.type}:${event.turn}`;
+  if (event.type === AgentEventType.TurnEnd)
+    return `${event.type}:${event.turn}`;
+  if (event.type === AgentEventType.MessageEnd)
+    return `${event.type}:${event.role}`;
+  if (event.type === AgentEventType.ToolStart)
+    return `${event.type}:${event.name}`;
+  if (event.type === AgentEventType.ToolEnd)
+    return `${event.type}:${event.name}`;
+  return null;
+}
+
+function sessionFileLines(file: string): SessionFileEntry[] {
+  return readFileSync(file, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as SessionFileEntry);
+}
+
+test("observe: a directory session gives the session event, then each entry as pi wrote it to the session file", async (t) => {
+  const events: AgentEvent[] = [];
+  const { run } = await openInDirectory(t, {
+    script: [
+      fauxAssistantMessage(fauxToolCall("bash", { command: "true" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage(DONE_TEXT),
+    ],
+    observe: (event) => events.push(event),
+  });
+  const result = await run.send("hello", { work: null });
+  assert.equal(result.end, RunEnd.Completed);
+  await run.close();
+  const [session] = events;
+  assert.ok(session?.type === AgentEventType.Session);
+  assert.equal(session.id, SESSION_ID);
+  assert.equal(session.formatVersion, (await loadPi()).CURRENT_SESSION_VERSION);
+  assert.ok(
+    session.file !== null && session.file.endsWith(SESSION_FILE_SUFFIX),
+  );
+  const [header, ...lines] = sessionFileLines(session.file);
+  assert.equal(header?.type, SESSION_HEADER);
+  assert.deepEqual(
+    eventsOf(events, AgentEventType.Entry).map(
+      (event) => JSON.parse(JSON.stringify(event.entry)) as unknown,
+    ),
+    lines,
+  );
+});
+
+test("observe: the turn, message and tool events follow pi order, and the entry of a message comes first", async (t) => {
+  const events: AgentEvent[] = [];
+  const { run } = await openInDirectory(t, {
+    script: [
+      fauxAssistantMessage(fauxToolCall("bash", { command: "true" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage(DONE_TEXT),
+    ],
+    observe: (event) => events.push(event),
+  });
+  await run.send("hello", { work: null });
+  await run.close();
+  assert.deepEqual(
+    events.map(eventStep).filter((step) => step !== null),
+    [
+      "turn_start:1",
+      "message_end:user",
+      "message_end:assistant",
+      "tool_start:bash",
+      "tool_end:bash",
+      "message_end:toolResult",
+      "turn_end:1",
+      "turn_start:2",
+      "message_end:assistant",
+      "turn_end:2",
+    ],
+  );
+  const entries = eventsOf(events, AgentEventType.Entry).map(
+    (event) => event.entry,
+  );
+  for (const ended of eventsOf(events, AgentEventType.MessageEnd)) {
+    const index = events.findIndex(
+      (event) =>
+        event.type === AgentEventType.Entry && event.entry.id === ended.entryId,
+    );
+    const entry = events[index];
+    assert.ok(index < events.indexOf(ended));
+    assert.ok(entry?.type === AgentEventType.Entry);
+    assert.ok(entry.entry.type === MESSAGE_ENTRY);
+    assert.equal(entry.entry.message.role, ended.role);
+  }
+  const [toolStart] = eventsOf(events, AgentEventType.ToolStart);
+  const [toolEnd] = eventsOf(events, AgentEventType.ToolEnd);
+  const holder = entries.find((entry) => entry.id === toolStart?.entryId);
+  assert.ok(holder?.type === MESSAGE_ENTRY);
+  assert.ok(holder.message.role === AgentMessageRole.Assistant);
+  const call = holder.message.content.find(
+    (part) => part.type === TOOL_CALL_PART,
+  );
+  assert.ok(call?.type === TOOL_CALL_PART);
+  assert.equal(toolStart?.toolCallId, call.id);
+  assert.deepEqual(toolEnd, {
+    type: AgentEventType.ToolEnd,
+    toolCallId: call.id,
+    name: "bash",
+    isError: false,
+  });
+  const replies = entries.flatMap((entry) =>
+    entry.type === MESSAGE_ENTRY &&
+    entry.message.role === AgentMessageRole.Assistant
+      ? [entry.message]
+      : [],
+  );
+  assert.deepEqual(
+    eventsOf(events, AgentEventType.TurnEnd).map((event) => [
+      event.usage,
+      event.stopReason,
+    ]),
+    replies.map((reply) => [reply.usage, reply.stopReason]),
+  );
+});
+
+test("observe: turn_end carries the count of the contract across sends, also for a failed run at the turn limit", async (t) => {
+  const events: AgentEvent[] = [];
+  let requests = 0;
+  const failSecondRequest: InlineExtension = (pi) => {
+    pi.on("context", () => {
+      requests += 1;
+      return requests === TURN_LIMIT
+        ? { messages: [retryableMessage()] }
+        : undefined;
+    });
+  };
+  const { run, scripted } = await openWithTurns(
+    t,
+    [fauxAssistantMessage(DONE_TEXT), fauxAssistantMessage(NEVER_SENT)],
+    { extensions: [failSecondRequest], observe: (event) => events.push(event) },
+  );
+  const first = await run.send("hello", { work: null });
+  assert.equal(first.end, RunEnd.Completed);
+  const second = await run.send("again", { work: null });
+  assert.equal(second.end, RunEnd.BudgetEnd);
+  assert.equal(second.budgetReached, BudgetLimit.Turns);
+  assert.deepEqual(
+    eventsOf(events, AgentEventType.TurnEnd).map((event) => event.turn),
+    [SINGLE, TURN_LIMIT],
+  );
+  assert.equal(scripted.calls.length, SINGLE);
+});
+
+test("observe: a throw of observe ends the send with the failure internal, and pi gives one turn_end for the response", async (t) => {
+  const events: AgentEvent[] = [];
+  const armed = { throw: true };
+  const { run, scripted } = await openAndRun(t, {
+    script: [fauxAssistantMessage(DONE_TEXT), fauxAssistantMessage(DONE_TEXT)],
+    observe: (event) => {
+      events.push(event);
+      if (event.type !== AgentEventType.TurnEnd || !armed.throw) return;
+      armed.throw = false;
+      throw new Error(OBSERVE_FAILED);
+    },
+  });
+  const failed = await run.send("hello", { work: null });
+  assert.equal(failed.end, RunEnd.Failed);
+  assert.equal(failed.failure?.kind, InternalFailure.Internal);
+  assert.equal(failed.failure.reason, OBSERVE_FAILED);
+  assert.equal(eventsOf(events, AgentEventType.TurnEnd).length, SINGLE);
+  const next = await run.send("again", { work: null });
+  assert.equal(next.end, RunEnd.Completed);
+  assert.equal(scripted.calls.length, PAIR);
+});
+
+test("observe: a throw of observe at the open ends the next send with the failure internal and no request", async (t) => {
+  const armed = { throw: true };
+  const { run, scripted } = await openAndRun(t, {
+    script: [fauxAssistantMessage(DONE_TEXT)],
+    observe: (event) => {
+      if (event.type !== AgentEventType.Session || !armed.throw) return;
+      armed.throw = false;
+      throw new Error(OBSERVE_FAILED);
+    },
+  });
+  const failed = await run.send("hello", { work: null });
+  assert.equal(failed.end, RunEnd.Failed);
+  assert.equal(failed.failure?.kind, InternalFailure.Internal);
+  assert.equal(scripted.calls.length, NO_CALLS);
+  const next = await run.send("again", { work: null });
+  assert.equal(next.end, RunEnd.Completed);
+  assert.equal(scripted.calls.length, SINGLE);
+});
+
+test("observe: a memory session gives the session event with no file", async (t) => {
+  const events: AgentEvent[] = [];
+  await openAndRun(t, { observe: (event) => events.push(event) });
+  const [session] = events;
+  assert.ok(session?.type === AgentEventType.Session);
+  assert.equal(session.file, null);
+});
+
+test("observe: appendCustom gives the entry event of the custom entry before it returns", async (t) => {
+  const events: AgentEvent[] = [];
+  const { run } = await openInDirectory(t, {
+    observe: (event) => events.push(event),
+  });
+  assert.equal(
+    await run.appendCustom(PINNED_CONTEXT_TYPE, PINNED_CONTEXT_DATA),
+    null,
+  );
+  const last = events.at(-1);
+  assert.ok(last?.type === AgentEventType.Entry);
+  assert.ok(last.entry.type === CUSTOM_ENTRY);
+  assert.equal(last.entry.customType, PINNED_CONTEXT_TYPE);
+  assert.deepEqual(last.entry.data, PINNED_CONTEXT_DATA);
+});
+
+test("observe: the entry of a tool result with K holds the blocked text, and no event holds K", async (t) => {
+  const events: AgentEvent[] = [];
+  const { agentInput } = await makeInput(t, {
+    script: [
+      fauxAssistantMessage(fauxToolCall("read", { path: "key.txt" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage(DONE_TEXT),
+    ],
+    knownSecrets: WITH_SECRET,
+    observe: (event) => events.push(event),
+  });
+  writeFileSync(join(agentInput.workspace.cwd, "key.txt"), `key=${K}\n`);
+  await commitAll(agentInput.workspace.cwd, "add key");
+  const opened = await openAgent(agentInput);
+  assert.equal(opened.kind, AgentOpenKind.Opened);
+  const { run } = opened as AgentOpened;
+  stopAfter(t, () => run.close());
+  const result = await run.send("read key.txt", { work: null });
+  assert.equal(result.end, RunEnd.Completed);
+  const results = eventsOf(events, AgentEventType.Entry).flatMap((event) =>
+    event.entry.type === MESSAGE_ENTRY &&
+    event.entry.message.role === AgentMessageRole.ToolResult
+      ? [contentText(event.entry.message.content)]
+      : [],
+  );
+  assert.deepEqual(results, [TOOL_RESULT_BLOCKED(SensitiveRule.LlmCredential)]);
+  assert.ok(!JSON.stringify(events).includes(K));
+});
+
+test("observe: close gives no event after it starts, also for the send in progress", async (t) => {
+  const events: AgentEvent[] = [];
+  const { run, scripted } = await openAndRun(t, {
+    script: [
+      (_context, options) =>
+        new Promise((resolve) => {
+          options?.signal?.addEventListener("abort", () =>
+            resolve(fauxAssistantMessage("", { stopReason: "aborted" })),
+          );
+        }),
+    ],
+    observe: (event) => events.push(event),
+  });
+  const sending = run.send("hello", { work: null });
+  await untilCalls(scripted, SINGLE);
+  const before = events.length;
+  await run.close();
+  await sending;
+  assert.equal(events.length, before);
 });
