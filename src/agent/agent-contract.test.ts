@@ -825,7 +825,11 @@ function announced(
 }
 
 test("regression: a wall deadline that passes before the open ends gives budget_end with wall at the first send, not agent.open_failed", async (t) => {
-  const { agentInput } = await makeInput(t, { script: [answerAtAbort()] });
+  const { agentInput, scripted } = await makeInput(t, {
+    script: [answerAtAbort()],
+  });
+  const path = join(agentInput.workspace.cwd, "..", "session.jsonl");
+  agentInput.session = { kind: SessionKind.NewFile, path };
   agentInput.budget = { deadline: Date.now() - WALL_MS, usd: null };
   const opened = await openAgent(agentInput);
   assert.equal(opened.kind, AgentOpenKind.Opened);
@@ -834,6 +838,8 @@ test("regression: a wall deadline that passes before the open ends gives budget_
   const result = await run.send("hello", { work: null });
   assert.equal(result.end, RunEnd.BudgetEnd);
   assert.equal(result.budgetReached, BudgetLimit.Wall);
+  assert.equal(scripted.calls.length, NO_CALLS);
+  assert.equal(existsSync(path), false);
 });
 
 test("the wall timer aborts the session at the deadline, and the end is budget_end with wall", async (t) => {
@@ -1550,7 +1556,6 @@ test("forceStop after the wall end returns budget_end with wall", async (t) => {
 });
 
 test("close after the wall end waits for the abort of the send in progress", async (t) => {
-  let settled = false;
   let closed = false;
   const called = Promise.withResolvers<void>();
   const aborted = Promise.withResolvers<void>();
@@ -1561,10 +1566,11 @@ test("close after the wall end waits for the abort of the send in progress", asy
           new Promise((resolve) => {
             options?.signal?.addEventListener("abort", () => {
               aborted.resolve();
-              setTimeout(() => {
-                settled = true;
-                resolve(fauxAssistantMessage("", { stopReason: "aborted" }));
-              }, WALL_MS);
+              setTimeout(
+                () =>
+                  resolve(fauxAssistantMessage("", { stopReason: "aborted" })),
+                WALL_MS,
+              );
             });
           }),
         called,
@@ -1586,7 +1592,6 @@ test("close after the wall end waits for the abort of the send in progress", asy
   assert.equal(closed, false);
   t.mock.timers.tick(WALL_MS);
   await closing;
-  assert.equal(settled, true);
   await sending;
 });
 
@@ -1624,6 +1629,7 @@ test("forceStop during a close in progress ends the cleanup and settles the send
       },
     ],
   });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const opened = await openAgent(agentInput);
   assert.equal(opened.kind, AgentOpenKind.Opened);
   const { run } = opened as AgentOpened;
@@ -1631,14 +1637,7 @@ test("forceStop during a close in progress ends the cleanup and settles the send
   await started.promise;
   const closing = run.close();
   run.forceStop();
-  let closedInTime = false;
-  await Promise.race([
-    closing.then(() => {
-      closedInTime = true;
-    }),
-    new Promise<void>((resolve) => setTimeout(resolve, WALL_MS * 4)),
-  ]);
-  assert.equal(closedInTime, true);
+  await closing;
   await sending;
 });
 

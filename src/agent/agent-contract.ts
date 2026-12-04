@@ -297,6 +297,7 @@ const COMPLETE_STOP = "stop";
 const TOOL_CALL_PART = "toolCall";
 const TEXT_PART = "text";
 const NO_TEXT = "";
+const NO_TIME_LEFT_MS = 0;
 const MESSAGE_REFUSED = "the message contains possible sensitive data";
 const CUSTOM_ENTRY_REFUSED = (customType: string, rule: BlockedRule): string =>
   `the custom entry ${customType} contains possible sensitive data: ${rule}`;
@@ -778,6 +779,7 @@ function buildRun(ctx: RunContext): AgentRun {
         const refusal = await messageRefusal(text, options, secrets);
         if (refusal !== null) return refusedEnd(refusal);
         pins.setWork(options.work === null ? null : { text: options.work });
+        if (timer.remainingMs() === NO_TIME_LEFT_MS) reach(BudgetLimit.Wall);
         if (
           observeFailure !== null ||
           budgetReached !== null ||
