@@ -539,11 +539,10 @@ test("an untracked exclusion keeps the setup output out of a commit and out of t
 test("L6-U9: excludeUntracked writes a file that only a global ignore file covers to .git/info/exclude", async (t) => {
   const directory = temporary(t);
   const home = temporary(t);
-  writeFileSync(join(home, "global-ignore"), "global-ignored\n");
-  writeFileSync(
-    join(home, ".gitconfig"),
-    `[core]\n\texcludesFile = ${join(home, "global-ignore")}\n`,
-  );
+  mkdirSync(join(home, ".config", "git"), { recursive: true });
+  writeFileSync(join(home, ".config", "git", "ignore"), "global-ignored\n");
+  const userEnv = { ...env, HOME: home };
+  delete userEnv.XDG_CONFIG_HOME;
   const git = simpleGit(directory).env({ PATH: env.PATH, HOME: home });
   await git.init();
   writeFileSync(join(directory, "global-ignored"), "setup");
@@ -552,12 +551,7 @@ test("L6-U9: excludeUntracked writes a file that only a global ignore file cover
     NO_UNTRACKED_FILES,
   );
   assert.deepEqual(
-    await excludeUntracked(
-      { ...env, HOME: home },
-      directory,
-      background,
-      10000,
-    ),
+    await excludeUntracked(userEnv, directory, background, 10000),
     ["global-ignored"],
   );
   assert.ok(
