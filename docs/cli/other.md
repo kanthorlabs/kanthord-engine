@@ -554,6 +554,11 @@ for the root and `<base href="B/">` for a prefix, directly after the opening
 `<head>` tag. The server fails the response when the embedded index has no
 `<head>` tag. The index keeps `Cache-Control: no-cache`.
 
+Each dashboard response carries `Content-Security-Policy`, which allows an
+image only from the server origin or a `data:` URL, and
+`X-DNS-Prefetch-Control: off`. Model text can name a URL that holds data, and
+these headers stop the browser from sending it with no click.
+
 ### `config validate`
 
 ```text

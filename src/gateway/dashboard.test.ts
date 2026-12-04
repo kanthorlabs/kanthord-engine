@@ -25,6 +25,8 @@ const HTML_MEDIA_TYPE = "text/html; charset=utf-8";
 const SCRIPT_MEDIA_TYPE = "text/javascript; charset=utf-8";
 const JSON_MEDIA_TYPE = "application/json";
 const NO_CACHE = "no-cache";
+const IMAGE_SOURCES = "img-src 'self' data:";
+const DNS_PREFETCH_OFF = "off";
 const EMPTY_BODY = "";
 
 const encoder = new TextEncoder();
@@ -66,6 +68,19 @@ test("the embedded dashboard answers an asset with its media type", async (t) =>
   assert.equal(response.headers.get("content-type"), SCRIPT_MEDIA_TYPE);
   assert.ok(!response.headers.has("cache-control"));
   assert.equal(await response.text(), SCRIPT);
+});
+
+test("each dashboard response limits images to its own origin and stops DNS prefetch", async (t) => {
+  const { request } = await gatewayFixture(t, { dashboard: loadEmbedded });
+  for (const path of ["/", "/assets/index-abc.js"]) {
+    const response = await request(path);
+    const policy = response.headers.get("content-security-policy") ?? "";
+    assert.ok(policy.split("; ").includes(IMAGE_SOURCES), `${path}: ${policy}`);
+    assert.equal(
+      response.headers.get("x-dns-prefetch-control"),
+      DNS_PREFETCH_OFF,
+    );
+  }
 });
 
 test("a dashboard route with no asset answers the index", async (t) => {
