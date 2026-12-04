@@ -139,6 +139,7 @@ export interface AgentInput {
   childEnvironment: Readonly<Record<string, string>>;
   hostHome: string;
   consumerTools: readonly ToolDefinition[];
+  extensions?: readonly InlineExtension[];
   toolSandbox: ToolSandbox;
   signal: AbortSignal;
 }
@@ -607,6 +608,7 @@ export function contractGuards(
       : []),
     deniedPlaces({ cwd: input.workspace.cwd, ...parts.places }),
     parts.pinHook,
+    ...(input.extensions ?? []),
     secretGuard(parts.secrets, parts.guardState),
   ];
 }

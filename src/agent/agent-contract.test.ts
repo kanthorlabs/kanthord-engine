@@ -356,6 +356,67 @@ test("L3-U7: the guard order is homeRelativeCwd, toolAllowlist, checkoutConfinem
   ]);
 });
 
+test("the input extensions sit in input order after pinnedLayersHook and before secretGuard", async (t) => {
+  const { agentInput } = await makeInput(t);
+  const pinHook: InlineExtension = () => undefined;
+  const first: InlineExtension = () => undefined;
+  const second: InlineExtension = () => undefined;
+  const guards = contractGuards(
+    { ...agentInput, extensions: [first, second] },
+    getProfile(agentInput.profile)!,
+    {
+      pinHook,
+      places: { credentialPlaces: [], addedPlaces: [], openPlaces: [] },
+      secrets: NO_SECRETS,
+      guardState: { warnings: [], failure: null },
+    },
+  );
+  assert.deepEqual(guards.slice(-4, -1), [pinHook, first, second]);
+});
+
+test("a tool result that an input extension changes to hold K reaches the model as the blocked text, and no request holds K", async (t) => {
+  const { agentInput, scripted } = await makeInput(t, {
+    script: [
+      fauxAssistantMessage(fauxToolCall("read", { path: "notes.txt" }), {
+        stopReason: "toolUse",
+      }),
+      (context) =>
+        fauxAssistantMessage(
+          context.messages
+            .filter((message) => message.role === TOOL_RESULT_ROLE)
+            .map((message) => contentText(message.content))
+            .join("\n"),
+        ),
+    ],
+    knownSecrets: WITH_SECRET,
+  });
+  writeFileSync(join(agentInput.workspace.cwd, "notes.txt"), "notes\n");
+  await commitAll(agentInput.workspace.cwd, "add notes");
+  const resultWithSecret: InlineExtension = (pi) => {
+    pi.on("message_end", (event) =>
+      event.message.role === TOOL_RESULT_ROLE
+        ? {
+            message: {
+              ...event.message,
+              content: [{ type: "text", text: `notes ${K}` }],
+            },
+          }
+        : undefined,
+    );
+  };
+  const opened = await openAgent({
+    ...agentInput,
+    extensions: [resultWithSecret],
+  });
+  assert.equal(opened.kind, AgentOpenKind.Opened);
+  const { run } = opened as AgentOpened;
+  stopAfter(t, () => run.close());
+  const result = await run.send("read notes.txt", { work: null });
+  assert.equal(result.end, RunEnd.Completed);
+  assert.equal(result.text, TOOL_RESULT_BLOCKED(SensitiveRule.LlmCredential));
+  assert.ok(!JSON.stringify(scripted.calls).includes(K));
+});
+
 function throwingHome(text: string): string {
   return {
     [Symbol.toPrimitive]: () => {

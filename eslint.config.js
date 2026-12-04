@@ -348,6 +348,19 @@ const syntaxRules = [
   },
 ];
 
+const providerReachBan = ["modelRegistry", "registerProvider"].flatMap((name) =>
+  [
+    `MemberExpression[property.name='${name}']`,
+    `MemberExpression[property.value='${name}']`,
+    `Property[key.name='${name}']`,
+    `Property[key.value='${name}']`,
+  ].map((selector) => ({
+    selector,
+    message:
+      "A capability or a hook reads no model registry and registers no provider.",
+  })),
+);
+
 const consumerEventBan = [
   "tool_result",
   "message_end",
@@ -1138,26 +1151,26 @@ export default tseslint.config(
           selector: "ImportExpression",
           message: "A worker unit imports its modules statically.",
         },
-        ...["modelRegistry", "registerProvider"].flatMap((name) =>
-          [
-            `MemberExpression[property.name='${name}']`,
-            `MemberExpression[property.value='${name}']`,
-            `Property[key.name='${name}']`,
-            `Property[key.value='${name}']`,
-          ].map((selector) => ({
-            selector,
-            message:
-              "A capability reads no model registry and registers no provider.",
-          })),
-        ),
+        ...providerReachBan,
         ...consumerEventBan,
       ],
     },
   },
   {
+    files: ["src/agent/hooks/**/*.ts"],
+    rules: {
+      "no-restricted-syntax": ["error", ...syntaxRules, ...providerReachBan],
+    },
+  },
+  {
     files: ["src/agent/hooks/tool-approval.ts"],
     rules: {
-      "no-restricted-syntax": ["error", ...syntaxRules, ...consumerEventBan],
+      "no-restricted-syntax": [
+        "error",
+        ...syntaxRules,
+        ...providerReachBan,
+        ...consumerEventBan,
+      ],
     },
   },
   {
