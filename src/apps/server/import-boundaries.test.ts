@@ -290,6 +290,30 @@ test("key_refused: a capability that reads the model registry or registers a pro
   );
 });
 
+const HOOK_FILES = [
+  "src/agent/hooks/probe.ts",
+  "src/agent/hooks/tool-approval.ts",
+];
+
+test("key_refused: a hook that reads the model registry or registers a provider is a lint error", async () => {
+  for (const file of HOOK_FILES) {
+    for (const source of REFUSED_CAPABILITY_SOURCES)
+      assert.ok(
+        (await ruleErrors(SYNTAX_RULE, file, source)) > NO_REFUSALS,
+        `${file}: ${source}`,
+      );
+    assert.equal(
+      await ruleErrors(
+        SYNTAX_RULE,
+        file,
+        "export const probe = (ctx: { cwd: string }) => ctx.cwd;\n",
+      ),
+      NO_REFUSALS,
+      file,
+    );
+  }
+});
+
 test("an import of a test support file from a worker element is a lint error outside the test files", async () => {
   for (const directory of WORKER_ELEMENT_DIRECTORIES)
     for (const target of [
