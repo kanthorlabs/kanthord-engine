@@ -52,7 +52,6 @@ const FETCH_DEADLINE_MS = 20000;
 const SIDE_BRANCH = "side";
 const FIRST_PARENT_FILE = "first-parent";
 const ONE_RUN = 1;
-const WALL_DEADLINE_MS = 300;
 const FIXED_ROUND = 2;
 const NO_INDEX = 0;
 const LINK_NUMBER = 7;
@@ -423,12 +422,13 @@ suite("steps implement verdict", { concurrency: SUITE_CONCURRENCY }, () => {
       fauxAssistantMessage("addressed"),
       fauxAssistantMessage("never"),
     ]);
+    const reached = join(temporary(t), "reached");
     h.setup = h.setup.map((entry) => ({
       ...entry,
-      environment: { postCreateCommand: "sleep 30" },
+      environment: { postCreateCommand: `touch '${reached}'` },
     }));
     h.setupPending = true;
-    h.agent.budget.wallDeadline = () => Date.now() + WALL_DEADLINE_MS;
+    h.agent.budget.exhausted = () => existsSync(reached);
     const bodies = recordReleases(h);
     recordEvidence(h);
     const end = await executionBoundary(h.run, () => runStepsImplement(h));
@@ -536,13 +536,14 @@ suite("steps implement verdict", { concurrency: SUITE_CONCURRENCY }, () => {
     ]);
     h.verdict = verdictAt(VERDICT, h.checkouts);
     const rerun = join(temporary(t), "rerun");
+    const reached = join(temporary(t), "reached");
     h.setup = h.setup.map((entry) => ({
       ...entry,
       environment: {
-        postCreateCommand: `case "$PWD" in */checkouts/*) test -e '${rerun}' && sleep 30; touch '${rerun}'; exit 1;; esac`,
+        postCreateCommand: `case "$PWD" in */checkouts/*) test -e '${rerun}' && touch '${reached}'; touch '${rerun}'; exit 1;; esac`,
       },
     }));
-    h.agent.budget.wallDeadline = () => Date.now() + WALL_DEADLINE_MS;
+    h.agent.budget.exhausted = () => existsSync(reached);
     const bodies = recordReleases(h);
     recordEvidence(h);
     const end = await executionBoundary(h.run, () => runStepsImplement(h));

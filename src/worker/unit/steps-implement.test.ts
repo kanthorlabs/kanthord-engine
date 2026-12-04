@@ -187,9 +187,11 @@ suite("steps implement task loop", { concurrency: SUITE_CONCURRENCY }, () => {
       [task("slow", "sleep 30")],
       [fauxAssistantMessage("work")],
     );
-    let deadline: number | undefined;
+    const wallDeadline = h.agent.budget.wallDeadline.bind(h.agent.budget);
     h.agent.budget.wallDeadline = () =>
-      (deadline ??= Date.now() + WALL_DEADLINE_MS);
+      h.provider.calls.length === NO_PROVIDER_CALLS
+        ? wallDeadline()
+        : Date.now() + WALL_DEADLINE_MS;
     const bodies = recordReleases(h) as {
       stop: { cause: unknown };
     }[];
