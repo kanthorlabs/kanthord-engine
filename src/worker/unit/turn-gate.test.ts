@@ -284,17 +284,16 @@ function timedStatus(
   return bin;
 }
 
-function countPushes(t: TestContext, h: Fixture): () => number {
+function countPushes(h: Fixture): () => number {
   let pushes = 0;
-  const push = h.input.transport.pushNodeBranch.bind(h.input.transport);
-  t.mock.method(
-    h.input.transport,
-    "pushNodeBranch",
-    async (...args: Parameters<typeof push>) => {
+  const transport = h.input.transport;
+  h.input.transport = {
+    ...transport,
+    pushNodeBranch: async (...args) => {
       pushes++;
-      return push(...args);
+      return transport.pushNodeBranch(...args);
     },
-  );
+  };
   return () => pushes;
 }
 
@@ -1006,7 +1005,7 @@ suite("turn gate", { concurrency: SUITE_CONCURRENCY }, () => {
     await commitOnNode(h.root, "earlier unit commit");
     const before = await headOf(h.root);
     h.checkouts[0]!.head = before;
-    const pushes = countPushes(t, h);
+    const pushes = countPushes(h);
     const bodies = recordReleases(h);
     const end = await executionBoundary(h.run, () => runStepsImplement(h));
     violationEnd(end, bodies, TurnViolation.GitInProgress);
