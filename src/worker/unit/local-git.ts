@@ -18,10 +18,7 @@ import {
 } from "../../kernel/git-environment.ts";
 import { CodedError, Diagnostic } from "../../kernel/errors.ts";
 import { ensureDirectory } from "../../kernel/files.ts";
-import {
-  GIT_DEADLINE_EXCEEDED,
-  RepositoryErrorCode,
-} from "../../repository/contract.ts";
+import { RepositoryErrorCode } from "../../repository/contract.ts";
 import { GIT_COMMIT_FAILED } from "./stop-codes.ts";
 import { childEnvironment } from "../../agent/environment.ts";
 const EXPIRED = 0;
@@ -311,7 +308,7 @@ export function deadlineEnded(error: unknown): boolean {
     (error instanceof Diagnostic &&
       error.code === RepositoryErrorCode.GitFailed &&
       error.cause instanceof Error &&
-      error.cause.message.endsWith(GIT_DEADLINE_EXCEEDED))
+      error.cause.cause instanceof DeadlineExceeded)
   );
 }
 

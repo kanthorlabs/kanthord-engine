@@ -27,13 +27,13 @@ import {
 } from "../kernel/git-environment.ts";
 import {
   type CheckoutResult,
-  GIT_DEADLINE_EXCEEDED,
   type PushRecord,
   RepositoryErrorCode,
   type RepositoryFile,
   RepositoryFileState,
   type SnapshotRefresh,
 } from "./contract.ts";
+import { GIT_DEADLINE_EXCEEDED } from "./git-failure.ts";
 import { CheckEndState, type CheckFold, ExpectedEndState } from "./github.ts";
 import { NODE_BRANCH_PATTERN } from "./node-branch.ts";
 import {
@@ -354,15 +354,28 @@ async function runGitTask<T>(
     if (deadline.signal.aborted) throw new Error("Git aborted");
     return output;
   } catch (error) {
-    const failure = deadlineExpired(error, deadline.signal)
-      ? new Error(GIT_DEADLINE_EXCEEDED)
-      : error;
     throw new Diagnostic(GIT_FAILED, `${operation}: git failed.`, {
-      cause: new Error(gitFailureText(operation, failure)),
+      cause: failureCause(
+        operation,
+        error,
+        deadlineExpired(error, deadline.signal),
+      ),
     });
   } finally {
     deadline.cancel();
   }
+}
+
+function failureCause(
+  operation: string,
+  error: unknown,
+  expired: boolean,
+): Error {
+  if (!expired) return new Error(gitFailureText(operation, error));
+  return new Error(
+    gitFailureText(operation, new Error(GIT_DEADLINE_EXCEEDED)),
+    { cause: new DeadlineExceeded() },
+  );
 }
 
 function deadlineExpired(error: unknown, signal: AbortSignal): boolean {

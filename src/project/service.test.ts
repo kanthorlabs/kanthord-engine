@@ -46,7 +46,7 @@ import {
 import { stopAfter, temporary } from "../kernel/test-support.ts";
 import { IdentityKind } from "../kernel/caller.ts";
 import { Diagnostic, OperationError } from "../kernel/errors.ts";
-import { GIT_DEADLINE_EXCEEDED } from "../repository/contract.ts";
+import { GIT_DEADLINE_EXCEEDED } from "../repository/git-failure.ts";
 import { FootprintErrorCode } from "../footprint/contract.ts";
 import { FOOTPRINT_SERVICE } from "../kernel/cleanup.ts";
 import { HttpStatus } from "../kernel/http.ts";

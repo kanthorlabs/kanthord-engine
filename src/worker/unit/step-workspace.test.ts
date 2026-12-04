@@ -43,6 +43,7 @@ const WALL_TIME_MS = 60000;
 const CLAIM_LIFETIME_MS = 120000;
 const BUDGET_WALL_TIME_MS = 90000;
 const GIT_WINDOW_MS = 1000;
+const TRANSPORT_WINDOW_MS = 5000;
 const EXECUTABLE_MODE = 0o755;
 const NO_PROCESSES = 0;
 const NO_TREES = 0;
@@ -376,7 +377,7 @@ test("regression: a transport clone that outlives the wall deadline ends with bu
   overrideEnvironment(t, { PATH: git.env.PATH });
   const at = stepRun(t, {
     address,
-    wall: shortWall,
+    wall: () => ({ created_at: Date.now(), wall_time_ms: TRANSPORT_WINDOW_MS }),
     transport: localTransport,
   });
   assert.equal(await at.run(workspaceNode, git.env), StepKind.BudgetEnd);
@@ -392,4 +393,22 @@ test("a transport clone that fails before the wall deadline stops with git_faile
   await assert.rejects(at.run(workspaceNode, hostEnvironment()), {
     code: RepositoryErrorCode.GitFailed,
   });
+});
+
+test("regression: a transport git failure whose stderr names a git deadline stops with git_failed", async (t) => {
+  const address = await origin(t);
+  const git = fakeGit(
+    t,
+    "echo 'fatal: remote says: Git deadline exceeded' >&2\nexit 128\n",
+  );
+  overrideEnvironment(t, { PATH: git.env.PATH });
+  const at = stepRun(t, {
+    address,
+    wall: () => ({ created_at: Date.now(), wall_time_ms: WALL_TIME_MS }),
+    transport: localTransport,
+  });
+  await assert.rejects(at.run(workspaceNode, git.env), {
+    code: RepositoryErrorCode.GitFailed,
+  });
+  assert.equal(at.budget.exhausted(), false);
 });
