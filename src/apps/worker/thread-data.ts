@@ -11,6 +11,11 @@ const portSchema = z.custom<MessagePort>(
   (value) => isObject(value) && "postMessage" in value && "on" in value,
 );
 
+export const serverPlacesSchema = z.strictObject({
+  credentialPlaces: z.array(z.string().min(1)).readonly(),
+  addedPlaces: z.array(z.string().min(1)).readonly(),
+});
+
 export const threadEntrySchema = z.strictObject({
   client_id: z.string().min(1),
   port: portSchema.nullable(),
@@ -22,6 +27,7 @@ export type ThreadEntry = z.infer<typeof threadEntrySchema>;
 export const threadDataSchema = z.strictObject({
   entries: z.array(threadEntrySchema),
   log: z.enum(LogDestination),
+  server_places: serverPlacesSchema,
 });
 export type ThreadData = z.infer<typeof threadDataSchema>;
 

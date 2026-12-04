@@ -9,7 +9,7 @@ import {
   BindingEntryState,
   stopOrderEntrySchema,
 } from "../../worker/contract.ts";
-import { SlotControl } from "./thread-data.ts";
+import { serverPlacesSchema, SlotControl } from "./thread-data.ts";
 
 const KIBIBYTE = 1024;
 const MEBIBYTE = KIBIBYTE * KIBIBYTE;
@@ -46,6 +46,7 @@ export const serverFrameSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal(FrameKind.Init),
     entries: z.array(frameEntrySchema),
+    server_places: serverPlacesSchema,
   }),
   z.strictObject({
     kind: z.literal(FrameKind.Bindings),
@@ -63,6 +64,7 @@ export const serverFrameSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal(FrameKind.Ping) }),
 ]);
 export type ServerFrame = z.infer<typeof serverFrameSchema>;
+export type InitFrame = Extract<ServerFrame, { kind: typeof FrameKind.Init }>;
 
 export const instanceFrameSchema = z.discriminatedUnion("kind", [
   portFrameSchema,

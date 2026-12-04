@@ -62,6 +62,7 @@ const EMPTY_OBJECT = "{}";
 const FAILING_SIGNER = "false";
 const SIGNER_FAILURE = "failed to sign the data";
 const REAL_CONTENT = "real";
+const NO_UNTRACKED_FILES = "";
 
 function writeRefusingHook(hooks: string, marker: string): void {
   mkdirSync(hooks, { recursive: true });
@@ -532,6 +533,31 @@ test("an untracked exclusion keeps the setup output out of a commit and out of t
   assert.deepEqual(
     await excludeUntracked(env, directory, background, 10000),
     [],
+  );
+});
+
+test("L6-U9: excludeUntracked writes a file that only a global ignore file covers to .git/info/exclude", async (t) => {
+  const directory = temporary(t);
+  const home = temporary(t);
+  mkdirSync(join(home, ".config", "git"), { recursive: true });
+  writeFileSync(join(home, ".config", "git", "ignore"), "global-ignored\n");
+  const userEnv: NodeJS.ProcessEnv = { ...env, HOME: home };
+  delete userEnv.XDG_CONFIG_HOME;
+  const git = simpleGit(directory).env({ PATH: env.PATH, HOME: home });
+  await git.init();
+  writeFileSync(join(directory, "global-ignored"), "setup");
+  assert.equal(
+    await git.raw(["ls-files", "--others", "--exclude-standard"]),
+    NO_UNTRACKED_FILES,
+  );
+  assert.deepEqual(
+    await excludeUntracked(userEnv, directory, background, 10000),
+    ["global-ignored"],
+  );
+  assert.ok(
+    readFileSync(join(directory, ".git", "info", "exclude"), "utf8")
+      .split("\n")
+      .includes("/global-ignored"),
   );
 });
 

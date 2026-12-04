@@ -2,8 +2,14 @@ import { addAbortListener } from "node:events";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { writeFile } from "node:fs/promises";
-import { mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { simpleGit } from "simple-git";
 import {
   background,
@@ -23,6 +29,7 @@ import { OperationResultType } from "../../kernel/operation.ts";
 import {
   EndReason,
   ExecutionEndKind,
+  executionScratchDirectory,
   ExecutionStop,
   type NativeExecutionInput,
   WorkspaceRoot,
@@ -63,6 +70,9 @@ function revokedCodeOf(revocation: { signal: AbortSignal }): string | null {
   return reason.code;
 }
 const SESSION_ROOT = "/test/session-root";
+const SCRATCH_REMOVAL_FAILED = "execution scratch removal failed";
+const LOCKED_DIRECTORY_MODE = 0o500;
+const PRIVATE_DIRECTORY_MODE = 0o700;
 const NO_ENTRIES = 0;
 const ONE_ENTRY = 1;
 const LINK_UPDATE_PAGE_LIMIT = 20;
@@ -71,7 +81,7 @@ const REGISTRATION = {
   resource_identity: "worker:kanthord:test",
   worker_name: "coder@1",
 };
-test("host takes handover before setup and method, discards on every method end", async (t) => {
+test("host takes handover before setup and method, discards on every method end, removes the execution scratch, and logs a failed removal", async (t) => {
   const api = httpTransport("http://127.0.0.1:1");
   const claim = testClaim();
   const events: string[] = [];
@@ -158,22 +168,56 @@ test("host takes handover before setup and method, discards on every method end"
       throw new Error("Unexpected inference");
     },
     hostHome: temporary(t),
+    toolSandbox: { credentialPlaces: ["/config"], addedPlaces: ["/data"] },
     env: hostEnvironment(),
     sessionRoot: SESSION_ROOT,
     log: () => {},
   };
+  const scratch = executionScratchDirectory(
+    dirname(input.workspaces.root),
+    claim.execution_id,
+  );
   let stored: NativeExecutionInput["credentials"] | undefined;
   assert.equal(
     await hostExecution(input, async (native) => {
       events.push("method");
       stored = native.credentials;
       assert.equal(native.sessionRoot, SESSION_ROOT);
+      assert.deepEqual(native.toolSandbox, input.toolSandbox);
+      assert.equal(native.scratchDirectory, scratch);
       assert.ok(native.hostTools(temporary(t)).evidenceUpload);
+      mkdirSync(join(scratch, "session", "home"), { recursive: true });
       return { kind: "released", furtherWork: false };
     }),
     null,
   );
   assert.deepEqual(events, ["handover", "setup", "method"]);
+  assert.equal(existsSync(scratch), false);
+  const logs: Record<string, unknown>[] = [];
+  const locked = dirname(scratch);
+  try {
+    assert.equal(
+      await hostExecution(
+        { ...input, log: (record) => void logs.push(record) },
+        async () => {
+          mkdirSync(join(scratch, "session", "home"), { recursive: true });
+          chmodSync(locked, LOCKED_DIRECTORY_MODE);
+          return { kind: "released", furtherWork: false };
+        },
+      ),
+      null,
+    );
+  } finally {
+    chmodSync(locked, PRIVATE_DIRECTORY_MODE);
+  }
+  assert.deepEqual(
+    logs.find((record) => record.msg === SCRATCH_REMOVAL_FAILED),
+    {
+      msg: SCRATCH_REMOVAL_FAILED,
+      execution_id: claim.execution_id,
+      code: "EACCES",
+    },
+  );
   const stop = {
     reason: EndReason.OperationFailed,
     code: "llm.provider.unavailable",
@@ -479,6 +523,7 @@ test("host builds the SSH access of each repository from the handover and leaves
         throw new Error("Unexpected inference");
       },
       hostHome: temporary(t),
+      toolSandbox: { credentialPlaces: [], addedPlaces: [] },
       env: hostEnvironment(),
       sessionRoot: SESSION_ROOT,
       log: () => {},
@@ -597,6 +642,7 @@ test("host builds a relay SSH access for a repository whose handover holds no SS
         throw new Error("Unexpected inference");
       },
       hostHome: temporary(t),
+      toolSandbox: { credentialPlaces: [], addedPlaces: [] },
       env: hostEnvironment(),
       sessionRoot: SESSION_ROOT,
       log: () => {},
@@ -833,6 +879,7 @@ function refusedSetupHost(
             throw new Error("Unexpected inference");
           },
           hostHome: temporary(t),
+          toolSandbox: { credentialPlaces: [], addedPlaces: [] },
           env: hostEnvironment(),
           sessionRoot: SESSION_ROOT,
           log: (record) => logs.push(record),
@@ -1077,6 +1124,7 @@ test("a stop context reaches the execution with the given stop and keeps the con
         throw new Error("Unexpected inference");
       },
       hostHome: temporary(t),
+      toolSandbox: { credentialPlaces: [], addedPlaces: [] },
       env: hostEnvironment(),
       log: () => {},
     },
@@ -1179,6 +1227,7 @@ test("an execution-end answer of an agent tool call ends the execution as revoke
       transport: new RepositoryComponent(),
       modelRuntimeFactory: scriptedModelRuntime(provider),
       hostHome: temporary(t),
+      toolSandbox: { credentialPlaces: [], addedPlaces: [] },
       env: hostEnvironment(),
       log: (record) => records.push(record),
     }),
@@ -1257,6 +1306,7 @@ test("the host log of a no_progress stop holds the stop detail with no agent_rea
           throw new Error("Unexpected inference");
         },
         hostHome: temporary(t),
+        toolSandbox: { credentialPlaces: [], addedPlaces: [] },
         env: hostEnvironment(),
         log: (record) => records.push(record),
       },

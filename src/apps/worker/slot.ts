@@ -1,4 +1,4 @@
-import { createWriteStream, mkdirSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { performance } from "node:perf_hooks";
 import type { Readable, Writable } from "node:stream";
@@ -13,6 +13,7 @@ import {
   type FrameEntry,
   frameInvalid,
   FrameKind,
+  type InitFrame,
   type ServerFrame,
   serverFrameSchema,
 } from "./frames.ts";
@@ -22,6 +23,7 @@ import {
   type ThreadEntry,
   ThreadMessageKind,
 } from "./thread-data.ts";
+import type { ToolSandbox } from "../../agent/agent-contract.ts";
 import { startThread } from "./thread-start.ts";
 
 const INIT_DEADLINE_MS = 10000;
@@ -57,6 +59,15 @@ function channelClosed(reason: string): Diagnostic {
 function errorCode(error: unknown): string {
   const code: unknown = isObject(error) ? Reflect.get(error, "code") : null;
   return isString(code) ? code : UNKNOWN_ERROR_CODE;
+}
+
+function presentPlaces(places: ToolSandbox): ToolSandbox {
+  return {
+    credentialPlaces: places.credentialPlaces.filter((place) =>
+      existsSync(place),
+    ),
+    addedPlaces: places.addedPlaces.filter((place) => existsSync(place)),
+  };
 }
 
 function initAbsent(): Diagnostic {
@@ -120,7 +131,7 @@ export class SlotSession {
 
   private receive(frame: ServerFrame): void {
     this.lastFrame = performance.now();
-    if (frame.kind === FrameKind.Init) return this.launch(frame.entries);
+    if (frame.kind === FrameKind.Init) return this.launch(frame);
     if (!this.thread) throw frameInvalid("the first frame is no init frame");
     if (frame.kind === FrameKind.Control)
       this.thread.postMessage({ kind: frame.control });
@@ -159,12 +170,13 @@ export class SlotSession {
     ]);
   }
 
-  private launch(frameEntries: readonly FrameEntry[]): void {
+  private launch(frame: InitFrame): void {
     if (this.thread) throw frameInvalid("a second init frame arrived");
     const thread = this.options.start(
       {
-        entries: frameEntries.map((entry) => this.open(entry)),
+        entries: frame.entries.map((entry) => this.open(entry)),
         log: LogDestination.StandardError,
+        server_places: presentPlaces(frame.server_places),
       },
       this.options.env,
     );

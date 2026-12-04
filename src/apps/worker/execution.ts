@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { rm } from "node:fs/promises";
+import { dirname } from "node:path";
+import type { ToolSandbox } from "../../agent/agent-contract.ts";
 import { CancellationContext, type Context } from "../../kernel/context.ts";
 import { CodedError, Diagnostic } from "../../kernel/errors.ts";
 import {
@@ -11,6 +14,7 @@ import {
   EndReason,
   type ExecutionEnd,
   ExecutionEndKind,
+  executionScratchDirectory,
   ExecutionStop,
   handedSshAccess,
   isExecutionEnd,
@@ -41,6 +45,7 @@ export interface HostExecutionInput {
   modelRuntimeFactory: ModelRuntimeFactory;
   hostHome: string;
   env: NodeJS.ProcessEnv;
+  toolSandbox: ToolSandbox;
   context: Context;
   stop?: Context;
   revocation?: CancellationContext;
@@ -50,6 +55,7 @@ export interface HostExecutionInput {
 
 const GATEWAY_CODE_PREFIX = "gateway.";
 const SETUP_UNAVAILABLE_RECORD = "worker.execution.setup_unavailable";
+const SCRATCH_REMOVAL_FAILED = "execution scratch removal failed";
 const NO_CREDENTIALS = { items: [], release: async () => {} };
 
 function setupRefusalOf(answer: OperationResult<unknown>): Diagnostic | null {
@@ -128,6 +134,7 @@ interface HostExecutionState {
 
 interface HostRun {
   input: HostExecutionInput;
+  scratchDirectory: string;
   context: CancellationContext;
   revocation: CancellationContext;
   telemetry: HttpTelemetrySink;
@@ -241,6 +248,7 @@ function executeSetup(
     revocation: run.revocation,
     telemetry: run.telemetry,
     hostTools: hostToolsOf(run),
+    scratchDirectory: run.scratchDirectory,
   });
 }
 
@@ -310,6 +318,19 @@ function provedInput(
   };
 }
 
+async function removeScratch(run: HostRun): Promise<void> {
+  const { input } = run;
+  try {
+    await rm(run.scratchDirectory, { recursive: true, force: true });
+  } catch (error) {
+    input.log({
+      msg: SCRATCH_REMOVAL_FAILED,
+      execution_id: input.claim.execution_id,
+      code: (error as NodeJS.ErrnoException).code ?? null,
+    });
+  }
+}
+
 export async function hostExecution(
   hostInput: HostExecutionInput,
   execute = runNativeExecution,
@@ -324,6 +345,10 @@ export async function hostExecution(
   const input = provedInput(hostInput, revocation);
   const run: HostRun = {
     input,
+    scratchDirectory: executionScratchDirectory(
+      dirname(input.workspaces.root),
+      input.claim.execution_id,
+    ),
     context,
     revocation,
     execute,
@@ -350,5 +375,6 @@ export async function hostExecution(
     run.state.handover?.credentials.discard();
     run.telemetry.close();
     context.cancel();
+    await removeScratch(run);
   }
 }

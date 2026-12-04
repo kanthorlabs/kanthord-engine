@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { credentialSecrets, mergedSecrets } from "../../agent/known-secrets.ts";
+import type { ToolSandbox } from "../../agent/agent-contract.ts";
 import type { ExecutionRun } from "./execution-run.ts";
 import { EndReason, type ExecutionEnd } from "./execution-stop.ts";
 import { nativeSessionTrace, openNativeAgent } from "./native-agent.ts";
@@ -65,6 +66,8 @@ export interface NativeExecutionInput {
   workspaces: WorkspaceRoot;
   hostHome: string;
   env: NodeJS.ProcessEnv;
+  toolSandbox: ToolSandbox;
+  scratchDirectory: string;
   modelRuntimeFactory: ModelRuntimeFactory;
   sessionRoot?: string;
   hostTools: SessionHostTools;
@@ -117,6 +120,7 @@ export async function runNativeExecution(
     budget,
     env: input.env,
     hostHome: input.hostHome,
+    scratchDirectory: input.scratchDirectory,
   });
   try {
     using watch = new ClaimWatch(run);

@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readdirSync,
   realpathSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -56,6 +57,8 @@ const CLEANUP_MS = 200;
 const ONE_CALL = 1;
 const CLOSE_LIMIT_MS = 5000;
 const FORBIDDEN_FILES = ["auth.json", "settings.json", "mcp-auth.json"];
+const PRIVATE_DIRECTORY_MODE = 0o700;
+const MODE_BITS = 0o777;
 
 type Script = Parameters<typeof scriptedProvider>[0];
 
@@ -77,6 +80,7 @@ async function opened(t: TestContext, script: Script, options: PortOptions) {
   const workspace = realpathSync(temporary(t));
   const hostHome = realpathSync(temporary(t));
   const sessionRoot = temporary(t);
+  const scratchDirectory = join(temporary(t), "scratch");
   const provider = scriptedProvider(script);
   const store = new InMemoryCredentialStore();
   await store.modify("anthropic", async () => ({
@@ -111,6 +115,7 @@ async function opened(t: TestContext, script: Script, options: PortOptions) {
       }),
     env: hostEnvironment(),
     hostHome,
+    scratchDirectory,
   });
   const context = new CancellationContext(background);
   stopAfter(t, () => context.cancel());
@@ -128,7 +133,15 @@ async function opened(t: TestContext, script: Script, options: PortOptions) {
     session.session.messages.filter(
       (message) => message.role === TOOL_RESULT,
     ) as unknown as { isError: boolean; content: unknown }[];
-  return { session, provider, workspace, hostHome, sessionRoot, results };
+  return {
+    session,
+    provider,
+    workspace,
+    hostHome,
+    sessionRoot,
+    scratchDirectory,
+    results,
+  };
 }
 
 function reviewLayout(t: TestContext) {
@@ -377,6 +390,29 @@ test("a capability resource starts at the open and stops at the close, and the s
     [],
   );
   assert.ok(filesUnder(h.sessionRoot).some((name) => name.endsWith(".jsonl")));
+});
+
+test("a bash child of a worker session gets the scratch HOME and TMPDIR of its session and the fixed git environment", async (t) => {
+  const h = await opened(
+    t,
+    [
+      tool("bash", {
+        command: 'printf "%s|%s|%s" "$HOME" "$TMPDIR" "$GIT_CONFIG_NOSYSTEM"',
+      }),
+      fauxAssistantMessage("done"),
+    ],
+    {},
+  );
+  await h.session.session.prompt("work");
+  const scratch = join(h.scratchDirectory, h.session.session.sessionId);
+  const home = join(scratch, "home");
+  const tmp = join(scratch, "tmp");
+  const [result] = h.results();
+  assert.ok(result);
+  assert.equal(result.isError, false);
+  assert.ok(JSON.stringify(result.content).includes(`${home}|${tmp}|1`));
+  for (const directory of [h.scratchDirectory, scratch, home, tmp])
+    assert.equal(statSync(directory).mode & MODE_BITS, PRIVATE_DIRECTORY_MODE);
 });
 
 test("the close ends at the cleanup deadline when a capability does not stop", async (t) => {

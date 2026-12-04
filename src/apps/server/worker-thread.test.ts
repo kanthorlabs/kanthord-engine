@@ -39,7 +39,7 @@ import {
 } from "./test-support.ts";
 
 const CLIENT_SECRET_BYTES = 32;
-const DATA_KEYS = ["entries", "log"];
+const DATA_KEYS = ["entries", "log", "server_places"];
 const ENTRY_KEYS = ["client_id", "client_secret", "port", "state"];
 const TWO_INSTANCES = 2;
 const SINGLE_INSTANCE = 1;
@@ -81,7 +81,11 @@ function entryOf(
 }
 
 function threadData(...entries: ThreadEntry[]) {
-  return { entries, log: LogDestination.File };
+  return {
+    entries,
+    log: LogDestination.File,
+    server_places: { credentialPlaces: [], addedPlaces: [] },
+  };
 }
 
 function startThread(
@@ -95,7 +99,7 @@ function startThread(
   });
 }
 
-test("the worker data of a thread holds an entry list and a log destination only", () => {
+test("the worker data of a thread holds an entry list, a log destination and the server places only", () => {
   const { port1, port2 } = new MessageChannel();
   try {
     const data = threadData(entryOf(port1));

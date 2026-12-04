@@ -39,7 +39,11 @@ const ENTRIES = [
   },
 ];
 const SERVER_FRAMES: ServerFrame[] = [
-  { kind: FrameKind.Init, entries: ENTRIES },
+  {
+    kind: FrameKind.Init,
+    entries: ENTRIES,
+    server_places: { credentialPlaces: ["/config"], addedPlaces: ["/data"] },
+  },
   { kind: FrameKind.Bindings, entries: [] },
   {
     kind: FrameKind.Port,

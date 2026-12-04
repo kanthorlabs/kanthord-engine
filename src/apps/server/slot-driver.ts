@@ -10,6 +10,7 @@ import type {
   StopOrderEntry,
 } from "../../worker/contract.ts";
 import type { SlotControl } from "../worker/thread-data.ts";
+import type { ToolSandbox } from "../../agent/agent-contract.ts";
 
 export interface SlotEntry extends PoolEntry {
   readonly channel: MessagePort | null;
@@ -22,6 +23,7 @@ export interface SlotLaunch {
   readonly root: string;
   readonly output: Writable;
   readonly environment: NodeJS.ProcessEnv;
+  readonly serverPlaces: ToolSandbox;
 }
 
 export interface SlotExit {

@@ -222,6 +222,12 @@ const STATE_CREDENTIAL_PLACES: readonly string[] = [
   "kanthord.log",
 ];
 
+export function serverConfigFilePlaces(
+  configFile: string | undefined,
+): string[] {
+  return configFile === undefined ? [] : [resolve(configFile)];
+}
+
 export function serverCredentialPlaces(
   stateDirectory: string,
   configFile: string | undefined,
@@ -231,7 +237,7 @@ export function serverCredentialPlaces(
     paths.config,
     paths.data,
     ...STATE_CREDENTIAL_PLACES.map((name) => join(stateDirectory, name)),
-    ...(configFile === undefined ? [] : [resolve(configFile)]),
+    ...serverConfigFilePlaces(configFile),
   ];
 }
 
@@ -532,6 +538,7 @@ export function composeServices(options: ComposeServicesOptions) {
     authVersion: options.config.gateway.auth.version,
     instanceLimit: options.config.worker.server_instance_limit,
     stateDirectory: options.stateDirectory,
+    configFilePlaces: serverConfigFilePlaces(options.configPath),
     logger: options.logger,
   });
   const missionClient = directClient(missionOperations, invocation);

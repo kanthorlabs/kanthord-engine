@@ -151,6 +151,7 @@ export class ThreadDriver implements SlotDriver {
       {
         entries: threadEntries(launch.entries),
         log: LogDestination.File,
+        server_places: launch.serverPlaces,
       },
       launchEnvironment(launch.environment, launch.root),
     );

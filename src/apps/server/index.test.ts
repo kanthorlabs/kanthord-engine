@@ -40,6 +40,7 @@ import {
 } from "../../gateway/index.ts";
 import {
   projectScopedIntakeInventory,
+  serverConfigFilePlaces,
   serverCredentialPlaces,
   serverMigrations,
   trackingDatabaseMigrations,
@@ -1496,4 +1497,8 @@ test("the env@1 credential places hold config, data, the state places of the Pro
     join(state, "projects"),
     join(state, "kanthord.log"),
   ]);
+  assert.deepEqual(serverConfigFilePlaces("server.yaml"), [
+    join(process.cwd(), "server.yaml"),
+  ]);
+  assert.deepEqual(serverConfigFilePlaces(undefined), []);
 });

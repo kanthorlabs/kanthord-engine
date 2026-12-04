@@ -159,6 +159,11 @@ function entryOf(
   };
 }
 
+const SERVER_PLACES = {
+  credentialPlaces: ["/server/config"],
+  addedPlaces: ["/server/data", "/server/state"],
+};
+
 function launchOf(
   environment: NodeJS.ProcessEnv = {},
   entries: SlotEntry[] = [entryOf()],
@@ -174,6 +179,7 @@ function launchOf(
     root: scratch(),
     output: new Writable({ write: (_chunk, _encoding, done) => done() }),
     environment,
+    serverPlaces: SERVER_PLACES,
   };
 }
 
@@ -686,6 +692,7 @@ test("the init frame carries the entries, a bindings frame changes them and a po
         state: BindingEntryState.Serving,
       },
     ],
+    server_places: SERVER_PLACES,
   });
   const next = [
     entryOf(CLIENT_ID, null, BindingEntryState.Draining),

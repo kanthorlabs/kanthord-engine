@@ -402,6 +402,7 @@ class ContainerInstance implements SlotInstance {
     writeFrame(client.stdin, {
       kind: FrameKind.Init,
       entries: frameEntries(this.entries),
+      server_places: this.launch.serverPlaces,
     });
     for (const frame of this.queued.splice(0)) writeFrame(client.stdin, frame);
     const ping = setInterval(() => {

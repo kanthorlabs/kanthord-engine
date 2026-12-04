@@ -1,5 +1,5 @@
 import type { ChainNode, ExecutionCtx, FoundryEnd } from "./chain.ts";
-import { parallelNode, soloBranch, stepNode } from "./chain.ts";
+import { stepNode } from "./chain.ts";
 import type { ExaminePorts } from "./foundry-ports.ts";
 import {
   type FoundryControl,
@@ -31,10 +31,8 @@ export type ExamineResult = Partial<
 
 export function examineTasksNodes(): ChainNode[] {
   return [
-    parallelNode("tasks.inputs", [
-      soloBranch(stepNode(agentOpenExamine)),
-      soloBranch(stepNode(verifyNode)),
-    ]),
+    stepNode(agentOpenExamine),
+    stepNode(verifyNode),
     stepNode(examineTurn),
   ];
 }

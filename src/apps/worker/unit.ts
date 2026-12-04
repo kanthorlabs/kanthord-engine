@@ -30,6 +30,8 @@ import {
 import { packageVersion } from "../../kernel/version.ts";
 import { RepositoryComponent } from "../../repository/index.ts";
 import { PI_DIRECTORY_NAME, usePiDirectory } from "../../agent/pi.ts";
+import type { ToolSandbox } from "../../agent/agent-contract.ts";
+import { directories } from "../../kernel/xdg.ts";
 import { Backoff } from "./api.ts";
 import type { WorkerTransport } from "./transport.ts";
 import {
@@ -64,6 +66,18 @@ const ANSWER_INVALID = "gateway.client.answer_invalid";
 const RESUME_PULL_WAIT_MS = 5000;
 const FOOTPRINT_REPORT_FAILED = "Worker footprint report failed";
 const FOOTPRINT_MEASURE_FAILED = "Worker footprint measure failed";
+const NO_SERVER_PLACES: ToolSandbox = { credentialPlaces: [], addedPlaces: [] };
+
+export function hostToolSandbox(
+  env: NodeJS.ProcessEnv,
+  server: ToolSandbox = NO_SERVER_PLACES,
+): ToolSandbox {
+  const own = directories(env);
+  return {
+    credentialPlaces: [own.config, ...server.credentialPlaces],
+    addedPlaces: [own.data, own.state, ...server.addedPlaces],
+  };
+}
 
 export interface UnitBinding {
   transport: WorkerTransport;
@@ -93,6 +107,11 @@ export interface WorkerUnitOptions {
   copy_keys?: CopyKeys;
   claim_gate?: () => boolean;
   footprint?: UnitFootprintScope;
+  server_places?: ToolSandbox;
+}
+
+interface HeartbeatLoop {
+  stop(): void;
 }
 
 interface Entry {
@@ -101,7 +120,7 @@ interface Entry {
   pulls: CancellationContext;
   registration?: Registration;
   registering?: Promise<Registration>;
-  heartbeat?: { stop(): void };
+  heartbeat?: HeartbeatLoop;
   pulling?: Promise<unknown>;
   loop?: Promise<Diagnostic | null>;
   kept: boolean;
@@ -721,6 +740,10 @@ export class WorkerUnit {
         this.options.model_runtime_factory ?? defaultModelRuntimeFactory,
       hostHome: this.options.env.HOME ?? homedir(),
       env: this.options.env,
+      toolSandbox: hostToolSandbox(
+        this.options.env,
+        this.options.server_places,
+      ),
       context,
       stop,
       revocation,
