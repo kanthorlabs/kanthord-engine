@@ -1,16 +1,20 @@
 import type { Schema } from "convict";
 import { isString } from "../kernel/values.ts";
 
+interface AgentPromptConfig {
+  agent_directory: string;
+}
+
+interface AgentCooldownConfig {
+  rate_limited_ms: number;
+  unavailable_ms: number;
+  quota_exhausted_ms: number;
+  max_ms: number;
+}
+
 export interface AgentConfig {
-  prompt: {
-    agent_directory: string;
-  };
-  cooldown: {
-    rate_limited_ms: number;
-    unavailable_ms: number;
-    quota_exhausted_ms: number;
-    max_ms: number;
-  };
+  prompt: AgentPromptConfig;
+  cooldown: AgentCooldownConfig;
 }
 
 export const COOLDOWN_DEFAULTS: AgentConfig["cooldown"] = {
@@ -27,7 +31,7 @@ function pathFormat(value: unknown): void {
 export const agentConfigSchema: Schema<AgentConfig> = {
   prompt: {
     agent_directory: {
-      doc: "Prompt override directory path, relative to the data directory; base.md, <agent>.md, workbench.md and prompts/<template>.md there replace the shipped text; empty means shipped text only.",
+      doc: "Prompt override directory path, relative to the data directory; base.md, coding.md, role/<agent>.md, <agent>.md, workbench.md and prompts/<template>.md there replace the shipped text of the same relative name; empty means shipped text only.",
       format: pathFormat,
       default: "agents",
     },

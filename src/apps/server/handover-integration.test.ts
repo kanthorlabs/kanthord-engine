@@ -57,6 +57,7 @@ import {
   agentOperations,
   ChainLevel,
   PromptPart,
+  PromptTemplate,
 } from "../../agent/contract.ts";
 import { Intent, missionOperations } from "../../mission/contract.ts";
 import {
@@ -72,8 +73,8 @@ import {
   OperationResultType,
 } from "../../kernel/operation.ts";
 import { HttpStatus } from "../../kernel/http.ts";
-import { SWE_AGENT_PROMPT } from "../../agent/prompt-assets.ts";
-import { framing, PromptConsumer } from "../../agent/prompt-render.ts";
+import { SWE_ROLE_PROMPT } from "../../agent/prompt-assets.ts";
+import { framing } from "../../agent/prompt-render.ts";
 import { createIdempotencyKey, createIdentity } from "../../kernel/identity.ts";
 import { canonicalJSON, digest } from "../../kernel/json.ts";
 import {
@@ -196,10 +197,10 @@ for (const adapter of ["direct", "http"] as const) {
     assert.equal(answer.agents[0]!.metadata, null);
     assert.ok(
       answer.agents[0]!.prompt.final.endsWith(
-        `Binding prompt of repository repo:\n\nFollow repository conventions.\n\n${framing(SHIPPED_TEMPLATES, PromptConsumer.Worker)}`,
+        `Binding prompt of repository repo:\n\nFollow repository conventions.\n\n${framing(SHIPPED_TEMPLATES, PromptTemplate.FramingWorker)}`,
       ),
     );
-    assert.ok(answer.agents[0]!.prompt.final.includes(SWE_AGENT_PROMPT));
+    assert.ok(answer.agents[0]!.prompt.final.includes(SWE_ROLE_PROMPT));
     assert.deepEqual(answer.repositories[0], {
       binding_id: answer.repositories[0]!.binding_id,
       name: "repo",
@@ -1878,7 +1879,7 @@ test("the server setup stores the agent.prompt span with the references and the 
       .sort(),
     ["kanthord.prompt.sources", "kanthord.prompt.templates_digest"],
   );
-  assert.ok(!rows[0]!.attributes.includes(SWE_AGENT_PROMPT));
+  assert.ok(!rows[0]!.attributes.includes(SWE_ROLE_PROMPT));
 });
 
 const INSTRUCTION_PATH = "AGENTS.md";

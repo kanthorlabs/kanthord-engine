@@ -53,6 +53,7 @@ import type { PromptPartAnswer, PromptTemplates } from "../agent/contract.ts";
 import {
   finalPrompt,
   framingPartFromTemplates,
+  framingTemplate,
   PromptConsumer,
 } from "../agent/prompt-render.ts";
 import {
@@ -382,7 +383,10 @@ export class WorkbenchService implements Service {
       const templates = await this.dependencies.agentPrompt.templates(context);
       const prompt = finalPrompt([
         ...parts,
-        framingPartFromTemplates(templates, PromptConsumer.Workbench),
+        framingPartFromTemplates(
+          templates,
+          framingTemplate(PromptConsumer.Workbench, session.agentName),
+        ),
       ]);
       assert.ok(prompt !== null);
       const builtin = builtinTools(

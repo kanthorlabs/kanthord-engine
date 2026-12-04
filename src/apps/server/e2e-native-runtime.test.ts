@@ -40,9 +40,9 @@ import {
   type RepositoryTransport,
   workerOperations,
 } from "../../worker/contract.ts";
-import { ChainLevel } from "../../agent/contract.ts";
-import { SWE_AGENT_PROMPT } from "../../agent/prompt-assets.ts";
-import { framing, PromptConsumer } from "../../agent/prompt-render.ts";
+import { ChainLevel, PromptTemplate } from "../../agent/contract.ts";
+import { SWE_ROLE_PROMPT } from "../../agent/prompt-assets.ts";
+import { framing } from "../../agent/prompt-render.ts";
 import {
   discardChanges,
   ExecutionBudget,
@@ -399,11 +399,11 @@ test(
       });
       assert.ok(
         runtimeX.setup.agents[0]!.prompt.final.endsWith(
-          `Binding prompt of repository repo:\n\n${PROJECT}\n\n${framing(SHIPPED_TEMPLATES, PromptConsumer.Worker)}`,
+          `Binding prompt of repository repo:\n\n${PROJECT}\n\n${framing(SHIPPED_TEMPLATES, PromptTemplate.FramingWorker)}`,
         ),
       );
       assert.ok(
-        runtimeX.setup.agents[0]!.prompt.final.includes(SWE_AGENT_PROMPT),
+        runtimeX.setup.agents[0]!.prompt.final.includes(SWE_ROLE_PROMPT),
       );
       assert.equal(
         runtimeX.setup.agents[0]!.credential_id,
@@ -498,7 +498,7 @@ test(
           assert.equal(call.apiKey, SECRET);
           assert.ok(
             call.systemPrompt?.includes(
-              framing(SHIPPED_TEMPLATES, PromptConsumer.Worker),
+              framing(SHIPPED_TEMPLATES, PromptTemplate.FramingWorker),
             ),
           );
           assert.ok(
@@ -512,7 +512,10 @@ test(
           assert.ok(
             call.systemPrompt?.includes(
               readFileSync(
-                new URL("../../../static/prompt/swe@1.md", import.meta.url),
+                new URL(
+                  "../../../static/prompt/role/swe@1.md",
+                  import.meta.url,
+                ),
                 "utf8",
               ),
             ),

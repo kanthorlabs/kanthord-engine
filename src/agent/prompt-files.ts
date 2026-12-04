@@ -11,16 +11,15 @@ import {
   type PromptPartAnswer,
   PromptPartState,
   type PromptReference,
+  type PromptTemplate,
 } from "./contract.ts";
-import { BASE_PROMPT, WORKBENCH_PROMPT } from "./prompt-assets.ts";
-import { digest } from "./prompt-composer.ts";
 import {
-  framing,
-  framingTemplate,
-  isFramingTemplate,
-  type PromptConsumer,
-  promptPart,
-} from "./prompt-render.ts";
+  BASE_PROMPT,
+  CODING_PROMPT,
+  WORKBENCH_PROMPT,
+} from "./prompt-assets.ts";
+import { digest } from "./prompt-composer.ts";
+import { framing, isFramingTemplate, promptPart } from "./prompt-render.ts";
 import { readAgentFile, SourceState } from "./prompt-source.ts";
 import {
   renderTemplate,
@@ -30,6 +29,8 @@ import {
 } from "./prompt-templates.ts";
 
 const STANDARD_FILE = "base.md";
+const CODING_FILE = "coding.md";
+const ROLE_DIRECTORY = "role/";
 const WORKBENCH_FILE = "workbench.md";
 const MARKDOWN_EXTENSION = ".md";
 
@@ -59,17 +60,32 @@ function promptFileInvalid(
   );
 }
 
+function roleFiles(agent: AgentDeclaration, workbench: boolean): PromptFile[] {
+  if (workbench || agent.role_prompt === null)
+    return [
+      {
+        part: PromptPart.Role,
+        name: `${agent.agent_name}${MARKDOWN_EXTENSION}`,
+        shipped: agent.agent_prompt,
+      },
+    ];
+  return [
+    { part: PromptPart.Coding, name: CODING_FILE, shipped: CODING_PROMPT },
+    {
+      part: PromptPart.Role,
+      name: `${ROLE_DIRECTORY}${agent.agent_name}${MARKDOWN_EXTENSION}`,
+      shipped: agent.role_prompt,
+    },
+  ];
+}
+
 function promptFiles(
   agent: AgentDeclaration,
   workbench: boolean,
 ): PromptFile[] {
   return [
     { part: PromptPart.Standard, name: STANDARD_FILE, shipped: BASE_PROMPT },
-    {
-      part: PromptPart.Role,
-      name: `${agent.agent_name}${MARKDOWN_EXTENSION}`,
-      shipped: agent.agent_prompt,
-    },
+    ...roleFiles(agent, workbench),
     ...(workbench
       ? [
           {
@@ -120,10 +136,9 @@ async function resolveFile(
 
 export function framingPart(
   set: TemplateSet,
-  consumer: PromptConsumer,
+  name: PromptTemplate,
   directory: string | null,
 ): PromptPartAnswer {
-  const name = framingTemplate(consumer);
   const templatesDirectory = templateDirectory(directory);
   return filePart(
     { part: PromptPart.Framing, name },
@@ -131,16 +146,21 @@ export function framingPart(
     templatesDirectory === null
       ? null
       : join(templatesDirectory, `${name}${MARKDOWN_EXTENSION}`),
-    framing(set.templates, consumer),
+    framing(set.templates, name),
   );
 }
 
 function shippedRole(name: string): string | null {
   if (!name.endsWith(MARKDOWN_EXTENSION)) return null;
-  return (
-    getAgentDeclaration(name.slice(0, -MARKDOWN_EXTENSION.length))
-      ?.agent_prompt ?? null
+  const roleFile = name.startsWith(ROLE_DIRECTORY);
+  const declaration = getAgentDeclaration(
+    name.slice(
+      roleFile ? ROLE_DIRECTORY.length : 0,
+      -MARKDOWN_EXTENSION.length,
+    ),
   );
+  if (declaration === undefined) return null;
+  return roleFile ? declaration.role_prompt : declaration.agent_prompt;
 }
 
 export function shippedText(
@@ -153,6 +173,8 @@ export function shippedText(
       : null;
   if (part === PromptPart.Standard)
     return name === STANDARD_FILE ? BASE_PROMPT : null;
+  if (part === PromptPart.Coding)
+    return name === CODING_FILE ? CODING_PROMPT : null;
   if (part === PromptPart.Workbench)
     return name === WORKBENCH_FILE ? WORKBENCH_PROMPT : null;
   if (part !== PromptPart.Role) return null;

@@ -241,17 +241,22 @@ async function setupWithin(
   });
   const answered = new Map<string, SetupPrompt>();
   const parts = new Map<string, PromptPartAnswer[]>();
+  const framings = new Map<string, PromptPartAnswer>();
   for (const agentName of nativeAgentNames) {
     const record = dependencies.promptTelemetry.promptRecordOf(
       claim.executionId,
       agentName,
     );
-    if (record === null)
+    if (record === null) {
       parts.set(
         agentName,
         await dependencies.agentPrompt.compose(agentName, caller.context),
       );
-    else
+      framings.set(
+        agentName,
+        await dependencies.agentPrompt.framing(agentName, caller.context),
+      );
+    } else
       answered.set(agentName, await storedPrompt(dependencies, record, reads));
   }
   const composes = parts.size > NO_AGENTS;
@@ -270,9 +275,6 @@ async function setupWithin(
           reads,
         )
       : new Map();
-  const framing = composes
-    ? await dependencies.agentPrompt.framing(caller.context)
-    : null;
   const templates = await dependencies.agentPrompt.templates(caller.context);
   const prompted: AgentPromptFacts[] = [];
   const setup = caller.commit((tx) => {
@@ -330,6 +332,7 @@ async function setupWithin(
       });
     const composedPrompt = (agentName: string): SetupPrompt => {
       const agentParts = parts.get(agentName);
+      const framing = framings.get(agentName);
       assert.ok(agentParts);
       assert.ok(framing);
       const promptParts = [

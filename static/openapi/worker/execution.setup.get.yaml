@@ -222,6 +222,7 @@ components:
                           type: string
                           enum:
                             - standard
+                            - coding
                             - role
                             - workbench
                             - instruction_file
@@ -286,6 +287,10 @@ components:
               type: string
             framing-worker:
               type: string
+            framing-reviewer:
+              type: string
+            framing-environment:
+              type: string
             framing-workbench:
               type: string
             task-revision:
@@ -303,6 +308,8 @@ components:
           required:
             - work
             - framing-worker
+            - framing-reviewer
+            - framing-environment
             - framing-workbench
             - task-revision
             - criterion-revision

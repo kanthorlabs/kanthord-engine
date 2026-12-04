@@ -281,6 +281,16 @@ export function projectScopedIntakeInventory(
   };
 }
 
+interface GitHubServerOptions {
+  baseUrl: string;
+  mergeabilityRetryDelayMs?: number;
+}
+
+interface IntakeOptions {
+  pendingEventLimit?: number;
+  pollIntervalMs?: number;
+}
+
 interface ComposeServicesOptions {
   config: ServerConfig;
   store: Store;
@@ -290,7 +300,7 @@ interface ComposeServicesOptions {
   logger: Logger;
   health: HealthRegistry;
   repositoryConnector?: RepositoryConnector;
-  github?: { baseUrl: string; mergeabilityRetryDelayMs?: number };
+  github?: GitHubServerOptions;
   repositoryTransport?: GitWriter;
   hostKeySources?: HostKeySources;
   oauthProviders?: ConstructorParameters<
@@ -305,7 +315,7 @@ interface ComposeServicesOptions {
   workbenchModelRuntimeFactory?: WorkbenchModelRuntimeFactory;
   environmentModelRuntimeFactory?: EnvironmentModelRuntimeFactory;
   inventoryOverrides?: Partial<ResourceInventories>;
-  intake?: { pendingEventLimit?: number; pollIntervalMs?: number };
+  intake?: IntakeOptions;
   serverSlotDriver?: SlotDriver;
   environmentRuntime?: EnvironmentRuntime;
   containerRuntimeHost?: RuntimeHost;
@@ -956,7 +966,8 @@ export function composeServices(options: ComposeServicesOptions) {
       compose: (name, context) =>
         agent.composePrompt(name, PromptConsumer.Worker, context),
       templates: (context) => agent.promptTemplates(context),
-      framing: (context) => agent.promptFraming(PromptConsumer.Worker, context),
+      framing: (name, context) =>
+        agent.promptFraming(PromptConsumer.Worker, name, context),
     },
     promptTelemetry: {
       agentPrompted: (executionId, facts) => {

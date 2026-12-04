@@ -31,6 +31,7 @@ import {
   PromptPartState,
   type PromptReference,
   promptReferenceSchema,
+  PromptTemplate,
   ToolSource,
 } from "./contract.ts";
 import { PROMPT_SOURCE_READ_MS } from "../kernel/prompt-source.ts";
@@ -53,7 +54,7 @@ import { IN_MEMORY_DATABASE, Store } from "../kernel/store.ts";
 import { HttpStatus } from "../kernel/http.ts";
 import { CodedError, OperationError } from "../kernel/errors.ts";
 import { ProjectErrorCode } from "../project/contract.ts";
-import { framing, PromptConsumer } from "./prompt-render.ts";
+import { framing } from "./prompt-render.ts";
 import {
   SHIPPED_TEMPLATES,
   TemplateInvalidReason,
@@ -275,7 +276,7 @@ test("agent read answers the shipped parts, the workbench part of a workbench ag
   assert.match(parts[0]!.digest!, /^[a-f0-9]{64}$/);
   assert.equal(
     parts[3]!.text,
-    framing(SHIPPED_TEMPLATES, PromptConsumer.Workbench),
+    framing(SHIPPED_TEMPLATES, PromptTemplate.FramingWorkbench),
   );
   assert.equal(answer.prompt.final, parts.map(({ text }) => text).join("\n\n"));
   const final = await read(AGENT, { view: "final" });
@@ -288,7 +289,7 @@ test("agent read answers the shipped parts, the workbench part of a workbench ag
   );
   assert.ok(
     env.prompt.final!.endsWith(
-      framing(SHIPPED_TEMPLATES, PromptConsumer.Worker),
+      framing(SHIPPED_TEMPLATES, PromptTemplate.FramingEnvironment),
     ),
   );
 });
@@ -365,6 +366,13 @@ test("agent read renders the framing from the template files of the agent direct
       text: "Custom framing.",
     },
   );
+  writeFileSync(join(templates, "framing-worker.md"), "Worker framing.\n");
+  writeFileSync(
+    join(templates, "framing-environment.md"),
+    "Environment framing.\n",
+  );
+  const env = await read(ENV_AGENT, { view: "final" });
+  assert.ok(env.prompt.final!.endsWith("Environment framing."));
   writeFileSync(join(templates, "framing-workbench.md"), "{{#if}}");
   await assert.rejects(read(AGENT), (error) => {
     assert.ok(error instanceof OperationError);
@@ -400,11 +408,11 @@ test("agent read with a repository binding answers the binding prompt of the age
       policies[id] ? { binding_id: id, name: "repo", ...policies[id] } : null,
   });
   const operation = agentOperations.get;
-  const read = async (query: Record<string, unknown>) =>
+  const read = async (query: Record<string, unknown>, agentName = AGENT) =>
     operation.output.parse(
       await f.registry.get(operation.id).handler(
         operation.input.parse({
-          params: { agent_name: AGENT },
+          params: { agent_name: agentName },
           query,
           body: null,
         }),
@@ -436,6 +444,15 @@ test("agent read with a repository binding answers the binding prompt of the age
       ],
       [
         PromptLayer.KanthorD,
+        PromptPart.Coding,
+        PromptOrigin.Binary,
+        null,
+        null,
+        null,
+        null,
+      ],
+      [
+        PromptLayer.KanthorD,
         PromptPart.Role,
         PromptOrigin.Binary,
         null,
@@ -457,10 +474,19 @@ test("agent read with a repository binding answers the binding prompt of the age
   );
   assert.ok(
     on.prompt.final!.endsWith(
-      `Binding prompt of repository repo:\n\n${PROJECT_TEXT}\n\n${framing(SHIPPED_TEMPLATES, PromptConsumer.Worker)}`,
+      `Binding prompt of repository repo:\n\n${PROJECT_TEXT}\n\n${framing(SHIPPED_TEMPLATES, PromptTemplate.FramingWorker)}`,
     ),
   );
   assert.ok(!on.prompt.final!.includes(REVIEW_TEXT));
+  const review = await read(
+    { project_id: "project-a", binding_id: "binding-on" },
+    "re@1",
+  );
+  assert.ok(
+    review.prompt.final!.endsWith(
+      `Binding prompt of repository repo:\n\n${REVIEW_TEXT}\n\n${framing(SHIPPED_TEMPLATES, PromptTemplate.FramingReviewer)}`,
+    ),
+  );
   const blank = await read({
     project_id: "project-a",
     binding_id: "binding-blank",
@@ -595,6 +621,7 @@ test("agent get --node answers the stack that the agent of the node reads at the
         null,
         PromptPartState.Resolved,
       ],
+      [PromptLayer.KanthorD, PromptPart.Coding, null, PromptPartState.Resolved],
       [PromptLayer.KanthorD, PromptPart.Role, null, PromptPartState.Resolved],
       [
         PromptLayer.Repository,
@@ -647,6 +674,7 @@ test("agent get --node with an absent instruction file answers no instruction fi
     answer.prompt.parts!.map(({ part }) => part),
     [
       PromptPart.Standard,
+      PromptPart.Coding,
       PromptPart.Role,
       PromptPart.Repository,
       PromptPart.Binding,
