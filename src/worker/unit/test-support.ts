@@ -430,6 +430,7 @@ async function openExecution(
       knownSecrets,
       budget,
       hostHome: temporary(t),
+      scratchDirectory: temporary(t),
     }),
     request: workspaceRequest(setup, claim, workspace.root),
     knownSecrets,
@@ -695,6 +696,7 @@ export interface TestSessionsInput {
   knownSecrets: KnownSecrets;
   budget: ExecutionBudget;
   hostHome: string;
+  scratchDirectory: string;
   hostTools?: HostTools;
   spans?: SpanRecorder;
   sessionRoot?: string;
@@ -718,6 +720,7 @@ export function testSessions(
     budget: input.budget,
     env: hostEnvironment(),
     hostHome: input.hostHome,
+    scratchDirectory: input.scratchDirectory,
   });
 }
 

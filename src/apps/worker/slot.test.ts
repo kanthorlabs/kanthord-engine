@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { statSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
@@ -39,6 +39,7 @@ const DIRECT_LINE = "stray direct line";
 const CLIENT_ID = "client_identity_a";
 const SECOND_CLIENT_ID = "client_identity_b";
 const PROBE = { call_id: "probe", cancel: true };
+const NO_PLACES = { credentialPlaces: [], addedPlaces: [] };
 const THREAD_SOURCE = `
 const { parentPort, workerData } = require("node:worker_threads");
 const { writeSync } = require("node:fs");
@@ -47,6 +48,8 @@ writeSync(1, ${JSON.stringify(`${DIRECT_LINE}\n`)});
 const host = (entry) => {
   entry.port.on("message", (message) => entry.port.postMessage({ echo: message }));
   entry.port.postMessage(${JSON.stringify(PROBE)});
+  if (workerData.server_places.credentialPlaces.length)
+    entry.port.postMessage({ places: workerData.server_places });
 };
 for (const entry of workerData.entries) host(entry);
 parentPort.on("message", (message) => {
@@ -165,7 +168,11 @@ const entryOf = (
 ) => ({ client_id: clientId, client_secret: secret, state });
 
 function init(secret = CLIENT_SECRET): ServerFrame {
-  return { kind: FrameKind.Init, entries: [entryOf(CLIENT_ID, secret)] };
+  return {
+    kind: FrameKind.Init,
+    entries: [entryOf(CLIENT_ID, secret)],
+    server_places: NO_PLACES,
+  };
 }
 
 function portFrames(stdout: string) {
@@ -292,6 +299,7 @@ test("serve slot accepts the entry list of the init frame and gives each entry i
   instance.send({
     kind: FrameKind.Init,
     entries: [entryOf(CLIENT_ID), entryOf(SECOND_CLIENT_ID, "other")],
+    server_places: NO_PLACES,
   });
   await framesCount(instance, 2);
   instance.send({
@@ -312,6 +320,29 @@ test("serve slot accepts the entry list of the init frame and gives each entry i
   assert.deepEqual(frames.find((frame) => "echo" in frame.message)?.message, {
     echo: { call_id: "to-second" },
   });
+});
+
+test("serve slot gives the thread only the server places that exist in the slot", async (t) => {
+  const present = join(temporary(t), "present");
+  mkdirSync(present);
+  const absent = join(present, "absent");
+  const instance = slot(t, {});
+  instance.send({
+    kind: FrameKind.Init,
+    entries: [entryOf(CLIENT_ID)],
+    server_places: {
+      credentialPlaces: [absent, present],
+      addedPlaces: [present, absent],
+    },
+  });
+  await framesCount(instance, 2);
+  instance.send({ kind: FrameKind.Control, control: SlotControl.Stop });
+  const exit = await instance.exited;
+  assert.equal(exit.code, THREAD_STOPPED);
+  assert.deepEqual(
+    portFrames(exit.stdout).find((frame) => "places" in frame.message)?.message,
+    { places: { credentialPlaces: [present], addedPlaces: [present] } },
+  );
 });
 
 test("serve slot applies a bindings frame and opens a port for the new entry only", async (t) => {

@@ -142,6 +142,7 @@ async function startedSession(t: TestContext, clients: MethodClients) {
       knownSecrets,
       budget,
       hostHome: temporary(t),
+      scratchDirectory: temporary(t),
       spans: run.spans,
     }),
     request: workspaceRequest(setup, claim, workspace),
@@ -335,6 +336,7 @@ test("S1 native reviewer evaluates even when the attempt already contains an exp
     sshAccess: everyBindingSshAccess,
     workspaces: WorkspaceRoot.open(temporary(t)),
     hostHome: temporary(t),
+    toolSandbox: { credentialPlaces: [], addedPlaces: [] },
     env: hostEnvironment(),
     modelRuntimeFactory: scriptedModelRuntime(provider),
     hostTools: () => unusedHostTools,
@@ -425,6 +427,7 @@ test("an agent open that throws in the prepare runs no setup and leaves no base 
     sshAccess: testSshAccess(setup.repositories),
     workspaces,
     hostHome: temporary(t),
+    toolSandbox: { credentialPlaces: [], addedPlaces: [] },
     env: hostEnvironment(),
     modelRuntimeFactory: async () => {
       throw new Error("open failed");
@@ -537,6 +540,7 @@ test("the pinned revision read runs while the workspace branch prepares the chec
     sshAccess: testSshAccess(setup.repositories),
     workspaces: WorkspaceRoot.open(temporary(t)),
     hostHome: temporary(t),
+    toolSandbox: { credentialPlaces: [], addedPlaces: [] },
     env: hostEnvironment(),
     modelRuntimeFactory: async () => {
       throw new Error("open failed");
@@ -609,6 +613,7 @@ test("an invalid affected declaration at the base stops with environment_failed 
     sshAccess: testSshAccess(setup.repositories),
     workspaces: WorkspaceRoot.open(temporary(t)),
     hostHome: temporary(t),
+    toolSandbox: { credentialPlaces: [], addedPlaces: [] },
     env: hostEnvironment(),
     modelRuntimeFactory: scriptedModelRuntime(provider),
     hostTools: () => unusedHostTools,
@@ -709,6 +714,7 @@ async function examineRun(
     sshAccess: everyBindingSshAccess,
     workspaces: WorkspaceRoot.open(temporary(t)),
     hostHome: temporary(t),
+    toolSandbox: { credentialPlaces: [], addedPlaces: [] },
     env: hostEnvironment(),
     modelRuntimeFactory: scriptedModelRuntime(provider),
     hostTools: () => unusedHostTools,
@@ -983,6 +989,7 @@ async function watchedImplementRun(t: TestContext, run: WatchedRun) {
     sshAccess: testSshAccess(setup.repositories),
     workspaces: WorkspaceRoot.open(temporary(t)),
     hostHome: temporary(t),
+    toolSandbox: { credentialPlaces: [], addedPlaces: [] },
     env: hostEnvironment(),
     modelRuntimeFactory: scriptedModelRuntime(provider),
     hostTools: () => unusedHostTools,

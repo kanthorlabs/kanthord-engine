@@ -24,7 +24,11 @@ import { loadPi, type PiCodingAgent } from "../../agent/pi.ts";
 import { pinnedLayers } from "../../agent/pinned-layers.ts";
 import { sessionTools, ToolProcesses } from "../../agent/tool-table.ts";
 import { type ReviewRoots, reviewRootsOf } from "./review-roots.ts";
-import { executionSessionDirectory } from "./session-directory.ts";
+import { scratchChildEnvironment } from "../../agent/environment.ts";
+import {
+  executionSessionDirectory,
+  sessionScratch,
+} from "./session-directory.ts";
 
 const WORKING_AGENT = 0;
 const SINGLE_CHECKOUT = 1;
@@ -67,10 +71,15 @@ export interface AgentPortInput<T extends SessionTrace> {
   budget: SessionBudget;
   env: NodeJS.ProcessEnv;
   hostHome: string;
+  scratchDirectory: string;
+}
+
+export interface SessionClaim {
+  execution_id: string;
 }
 
 export interface SessionOpenRequest {
-  claim: { execution_id: string };
+  claim: SessionClaim;
   setup: Pick<ExecutionSetup, "agents">;
   checkouts: readonly { directory: string }[];
   reviewWorkspace: ReviewRoots | null;
@@ -170,11 +179,20 @@ export function agentPort<T extends SessionTrace>(
           agent,
           formatVersion: pi.CURRENT_SESSION_VERSION,
         });
+        const sessionManager = sessionManagerOf(pi, input.sessionRoot, {
+          cwd,
+          executionId: request.claim.execution_id,
+          trace,
+        });
+        const scratch = sessionScratch(
+          input.scratchDirectory,
+          sessionManager.getSessionId(),
+        );
         const processes = new ToolProcesses(pi.getShellConfig());
         const tools = sessionTools(pi, agent.agent_name, {
           cwd,
           budget: input.budget,
-          env: input.env,
+          env: scratchChildEnvironment(input.env, scratch),
           processes,
         });
         const opened = await openSessionRuntime({
@@ -191,11 +209,7 @@ export function agentPort<T extends SessionTrace>(
             ...input.capabilities,
           ],
           context,
-          sessionManager: sessionManagerOf(pi, input.sessionRoot, {
-            cwd,
-            executionId: request.claim.execution_id,
-            trace,
-          }),
+          sessionManager,
           knownSecrets: input.knownSecrets,
         });
         runtime = opened.runtime;

@@ -427,6 +427,7 @@ async function methodsFixture(t: TestContext) {
         sshAccess: handedSshAccess(payload.ssh_identities, setup.repositories),
         workspaces,
         hostHome: temporary(t),
+        toolSandbox: { credentialPlaces: [], addedPlaces: [] },
         env: hostEnvironment(),
         modelRuntimeFactory: scriptedModelRuntime(provider),
         hostTools: () => unusedHostTools,

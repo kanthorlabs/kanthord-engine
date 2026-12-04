@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { childEnvironment } from "../../agent/environment.ts";
+import { childEnvironment, FIXED_GIT_ENV } from "../../agent/environment.ts";
 
 const AWS_DIRECTORY = ".aws";
 const AWS_CONFIG = "config";
@@ -82,11 +82,6 @@ export const START_ENVIRONMENT_NAMES: readonly string[] = [
 ];
 
 const SHELL_NAMES: readonly string[] = ["PATH", "LANG"];
-const FIXED_GIT_ENV = {
-  GIT_CONFIG_NOSYSTEM: "1",
-  GIT_SSH_COMMAND:
-    "ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityFile=none",
-} as const;
 
 export function toolChildEnvironment(
   shellEnv: NodeJS.ProcessEnv,

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { dirname } from "node:path";
+import type { ToolSandbox } from "../../agent/agent-contract.ts";
 import { CancellationContext, type Context } from "../../kernel/context.ts";
 import { CodedError, Diagnostic } from "../../kernel/errors.ts";
 import {
@@ -11,6 +14,7 @@ import {
   EndReason,
   type ExecutionEnd,
   ExecutionEndKind,
+  executionScratchDirectory,
   ExecutionStop,
   handedSshAccess,
   isExecutionEnd,
@@ -41,6 +45,7 @@ export interface HostExecutionInput {
   modelRuntimeFactory: ModelRuntimeFactory;
   hostHome: string;
   env: NodeJS.ProcessEnv;
+  toolSandbox: ToolSandbox;
   context: Context;
   stop?: Context;
   revocation?: CancellationContext;
@@ -50,6 +55,7 @@ export interface HostExecutionInput {
 
 const GATEWAY_CODE_PREFIX = "gateway.";
 const SETUP_UNAVAILABLE_RECORD = "worker.execution.setup_unavailable";
+const SCRATCH_REMOVAL_FAILED = "execution scratch removal failed";
 const NO_CREDENTIALS = { items: [], release: async () => {} };
 
 function setupRefusalOf(answer: OperationResult<unknown>): Diagnostic | null {
@@ -310,6 +316,24 @@ function provedInput(
   };
 }
 
+function removeScratch(input: HostExecutionInput): void {
+  try {
+    rmSync(
+      executionScratchDirectory(
+        dirname(input.workspaces.root),
+        input.claim.execution_id,
+      ),
+      { recursive: true, force: true },
+    );
+  } catch (error) {
+    input.log({
+      msg: SCRATCH_REMOVAL_FAILED,
+      execution_id: input.claim.execution_id,
+      code: (error as NodeJS.ErrnoException).code ?? null,
+    });
+  }
+}
+
 export async function hostExecution(
   hostInput: HostExecutionInput,
   execute = runNativeExecution,
@@ -350,5 +374,6 @@ export async function hostExecution(
     run.state.handover?.credentials.discard();
     run.telemetry.close();
     context.cancel();
+    removeScratch(input);
   }
 }

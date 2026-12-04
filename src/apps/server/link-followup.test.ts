@@ -856,6 +856,7 @@ test(
           ),
           workspaces,
           hostHome: temporary(t),
+          toolSandbox: { credentialPlaces: [], addedPlaces: [] },
           env: hostEnvironment(),
           modelRuntimeFactory: scriptedModelRuntime(provider),
           hostTools: () => unusedHostTools,

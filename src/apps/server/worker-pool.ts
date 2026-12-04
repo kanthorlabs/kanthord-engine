@@ -7,6 +7,7 @@ import { deriveClientSecret, generateSlotJWT } from "../../gateway/auth/jwt.ts";
 import { type createInvocation, servePort } from "../../gateway/index.ts";
 import { ensureDirectory, openPrivate } from "../../kernel/files.ts";
 import { directories } from "../../kernel/xdg.ts";
+import type { ToolSandbox } from "../../agent/agent-contract.ts";
 import {
   BindingEntryState,
   type FootprintItem,
@@ -383,6 +384,14 @@ export class WorkerPool implements PoolHost {
     return driver;
   }
 
+  private serverPlaces(environment: NodeJS.ProcessEnv): ToolSandbox {
+    const server = directories(environment);
+    return {
+      credentialPlaces: [server.config],
+      addedPlaces: [server.data, this.options.stateDirectory],
+    };
+  }
+
   private launch(hosted: Hosted): void {
     if (this.stopping) return;
     const { instance } = hosted;
@@ -406,12 +415,14 @@ export class WorkerPool implements PoolHost {
         ),
         channel: this.open(hosted, entry),
       }));
+      const environment = this.options.environment ?? process.env;
       const running = this.driver(instance.placement).launch({
         instance,
         entries,
         root,
         output: log,
-        environment: this.options.environment ?? process.env,
+        environment,
+        serverPlaces: this.serverPlaces(environment),
       });
       hosted.running = running;
       if (hosted.orders.length) running.stopOrders(hosted.orders);

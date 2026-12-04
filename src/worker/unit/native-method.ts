@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { dirname } from "node:path";
 import { credentialSecrets, mergedSecrets } from "../../agent/known-secrets.ts";
+import type { ToolSandbox } from "../../agent/agent-contract.ts";
 import type { ExecutionRun } from "./execution-run.ts";
 import { EndReason, type ExecutionEnd } from "./execution-stop.ts";
 import { nativeSessionTrace, openNativeAgent } from "./native-agent.ts";
 import type { NativeAgent } from "./native-agent-session.ts";
 import { agentPort, type SessionModelFactory } from "./agent-port.ts";
+import { executionScratchDirectory } from "./session-directory.ts";
 import { executionEvidence } from "./capabilities/execution-evidence.ts";
 import { linkUpdates } from "./capabilities/link-updates.ts";
 import type { SessionHostTools } from "./capabilities/host-tools.ts";
@@ -65,6 +68,7 @@ export interface NativeExecutionInput {
   workspaces: WorkspaceRoot;
   hostHome: string;
   env: NodeJS.ProcessEnv;
+  toolSandbox: ToolSandbox;
   modelRuntimeFactory: ModelRuntimeFactory;
   sessionRoot?: string;
   hostTools: SessionHostTools;
@@ -117,6 +121,10 @@ export async function runNativeExecution(
     budget,
     env: input.env,
     hostHome: input.hostHome,
+    scratchDirectory: executionScratchDirectory(
+      dirname(input.workspaces.root),
+      input.claim.execution_id,
+    ),
   });
   try {
     using watch = new ClaimWatch(run);

@@ -12,7 +12,7 @@ import { packageVersion } from "../../kernel/version.ts";
 import { HttpStatus } from "../../kernel/http.ts";
 import { WorkPullKind } from "../../scheduler/contract.ts";
 import { installPiTools } from "../../agent/pi-tools.ts";
-import { WorkerUnit } from "./unit.ts";
+import { hostToolSandbox, WorkerUnit } from "./unit.ts";
 import type { WorkerTransport } from "./transport.ts";
 import { testClaim } from "./test-support.ts";
 import { existsSync, mkdirSync, readFileSync, utimesSync } from "node:fs";
@@ -958,4 +958,31 @@ test("a stop whose release fails answers worker.stop.execution_live with the exe
   assert.ok(error.message.includes(live.claim.execution_id));
   await live.running;
   assert.deepEqual(live.events, ["push", "release"]);
+});
+
+test("the tool sandbox of a worker host holds its configuration directory as a credential place and its data and state directories and the server places as added places", () => {
+  const env = {
+    XDG_CONFIG_HOME: "/host/config",
+    XDG_DATA_HOME: "/host/data",
+    XDG_STATE_HOME: "/host/state",
+  };
+  assert.deepEqual(hostToolSandbox(env), {
+    credentialPlaces: ["/host/config/kanthord"],
+    addedPlaces: ["/host/data/kanthord", "/host/state/kanthord"],
+  });
+  assert.deepEqual(
+    hostToolSandbox(env, {
+      credentialPlaces: ["/server/config/kanthord"],
+      addedPlaces: ["/server/data/kanthord", "/server/state"],
+    }),
+    {
+      credentialPlaces: ["/host/config/kanthord", "/server/config/kanthord"],
+      addedPlaces: [
+        "/host/data/kanthord",
+        "/host/state/kanthord",
+        "/server/data/kanthord",
+        "/server/state",
+      ],
+    },
+  );
 });

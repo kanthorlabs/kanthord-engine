@@ -10,6 +10,7 @@ import { deriveClientSecret } from "../../gateway/auth/jwt.ts";
 import type { createInvocation } from "../../gateway/index.ts";
 import { createIdentity } from "../../kernel/identity.ts";
 import { stopAfter, temporary } from "../../kernel/test-support.ts";
+import { directories } from "../../kernel/xdg.ts";
 import {
   BindingEntryState,
   PlacementIssue,
@@ -264,6 +265,11 @@ test("the pool host starts an instance through the driver with exactly the docum
   assert.equal(launch.root, join(f.stateDirectory, "workers", "coder-1"));
   assert.equal(statSync(launch.root).mode & MODE_MASK, SLOT_ROOT_MODE);
   assert.ok(launch.output instanceof Writable);
+  const server = directories(process.env);
+  assert.deepEqual(launch.serverPlaces, {
+    credentialPlaces: [server.config],
+    addedPlaces: [server.data, f.stateDirectory],
+  });
   assert.ok(!JSON.stringify(Object.keys(launch)).includes("master_key"));
   assert.ok(!Object.values(launch).includes(f.masterKey));
 });

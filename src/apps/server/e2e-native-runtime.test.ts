@@ -474,6 +474,7 @@ test(
         knownSecrets: agentSecrets,
         budget: agentBudget,
         hostHome,
+        scratchDirectory: temporary(t),
       }),
       request: workspaceRequest(
         runtimeX.setup,
@@ -659,6 +660,7 @@ test(
           knownSecrets: labAgentSecrets,
           budget: labAgentBudget,
           hostHome,
+          scratchDirectory: temporary(t),
         }),
         request: workspaceRequest(runtimeY.setup, y.execution, lab.directory),
         knownSecrets: labAgentSecrets,

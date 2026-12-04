@@ -284,6 +284,18 @@ const noInlineObjectTypeFiles = [
   "src/worker/execution-setup.ts",
   "src/apps/server/index.ts",
   "src/agent/config.ts",
+  "src/agent/environment.ts",
+  "src/worker/unit/session-directory.ts",
+  "src/worker/unit/agent-port.ts",
+  "src/worker/unit/index.ts",
+  "src/apps/worker/unit.ts",
+  "src/apps/worker/thread.ts",
+  "src/apps/worker/thread-data.ts",
+  "src/apps/worker/frames.ts",
+  "src/apps/worker/slot.ts",
+  "src/apps/server/slot-driver.ts",
+  "src/apps/server/worker-pool.ts",
+  "src/apps/server/container-driver.ts",
 ];
 
 export const kanthordPlugin = {
@@ -672,6 +684,7 @@ export default tseslint.config(
                     fileInternalPath: `{${[
                       "pi",
                       "pi-tools",
+                      "agent-contract",
                       "bash-process",
                       "agent-session",
                       "tool-table",

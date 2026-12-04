@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { simpleGit } from "simple-git";
 import {
   hostEnvironment,
@@ -31,8 +32,8 @@ import {
   transport,
 } from "./test-support.ts";
 import { FrameOutcome } from "./chain.ts";
-import { Phase } from "./telemetry.ts";
-import type { TelemetryRecord } from "../../tracking/contract.ts";
+import { Phase, SpanOperation } from "./telemetry.ts";
+import { RecordKind, type TelemetryRecord } from "../../tracking/contract.ts";
 import { WorkspaceRoot } from "./workspace.ts";
 import { CHECKOUTS_DIRECTORY, REVIEW_DIRECTORY } from "./workspace-layout.ts";
 import { PoolClass } from "./tree-pool.ts";
@@ -865,5 +866,123 @@ test("an examine checkout resolves origin/<upstream_branch>", async (t) => {
   assert.equal(
     (await simpleGit(examine.directory).revparse(["origin/feat"])).trim(),
     upstreamHead,
+  );
+});
+
+const OPEN_DELAY_MS = 100;
+
+function stepEvents(records: readonly TelemetryRecord[]): string[] {
+  const names = new Map<string, unknown>();
+  return records.flatMap((record) => {
+    if (
+      record.kind !== RecordKind.Span ||
+      record.operation !== SpanOperation.Step
+    )
+      return [];
+    if (record.start_time !== undefined) {
+      names.set(record.span_id, record.attributes?.["kanthord.step.id"]);
+      return [`${String(names.get(record.span_id))}:start`];
+    }
+    return [`${String(names.get(record.span_id))}:end`];
+  });
+}
+
+test("L6-U10: in examineChain, agent.open ends before verify.node starts", async (t) => {
+  const setup = anthropicSetup({ repositories: [repositorySetup()] });
+  const claim = {
+    execution_id: setup.execution_id,
+    node_id: createIdentity("node"),
+    attempt: 1,
+    pinned_revision: 1,
+    node_branch: "kanthord/node_01ARZ3NDEKTSV4RRFFQ69G5FAA",
+    created_at: Date.now(),
+    expired_at: Date.now() + 60000,
+    trace_id: "trace",
+    root_span_id: "1".repeat(16),
+  };
+  const page = async () => ({
+    type: "completed",
+    status: 200,
+    data: { items: [], next_cursor: null },
+  });
+  const clients = {
+    mission: {
+      "execution.pinnedRevision.get": async () => ({
+        type: "completed",
+        status: 200,
+        data: {
+          content: {
+            name: "examine",
+            requirement: "examine",
+            criterion: "examine",
+            verifications: ["true"],
+          },
+        } as unknown as Revision,
+      }),
+      "execution.dependency.list": page,
+      "execution.dependency.outcome.list": page,
+      "execution.dependency.evidence.list": page,
+    },
+    scheduler: {
+      executionRelease: async () => ({
+        type: "completed",
+        status: 200,
+        data: {},
+      }),
+    },
+  } as unknown as MethodClients;
+  const records: TelemetryRecord[] = [];
+  const run = new ExecutionRun({
+    claim,
+    clients,
+    credentials: { release: async () => {} },
+    context: background,
+    telemetry: {
+      write: (batch) => void records.push(...batch),
+      flush: async () => {},
+    },
+  });
+  stopAfter(t, () => run.dispose());
+  const budget = new ExecutionBudget({
+    ...claim,
+    resource_budget: setup.resource_budget,
+  });
+  const open = async () => {
+    await delay(OPEN_DELAY_MS);
+    return {
+      budget,
+      instruct: async () => {},
+      completeReply: () => false,
+    } as unknown as NativeAgent;
+  };
+  const transport = {
+    cloneSnapshot: async (
+      _address: string,
+      _revision: string,
+      directory: string,
+    ) => {
+      await simpleGit(directory).init();
+      return "a".repeat(40);
+    },
+  } as unknown as RepositoryTransport;
+  await executionBoundary(run, () =>
+    runStepsExamine(
+      {
+        setup,
+        claim,
+        workspaces: WorkspaceRoot.open(realpathSync(temporary(t))),
+        transport,
+        sshAccess: everyBindingSshAccess,
+        env: hostEnvironment(),
+      },
+      run,
+      budget,
+      open,
+    ),
+  );
+  const events = stepEvents(records);
+  assert.ok(events.includes("verify.node:start"));
+  assert.ok(
+    events.indexOf("agent.open:end") < events.indexOf("verify.node:start"),
   );
 });

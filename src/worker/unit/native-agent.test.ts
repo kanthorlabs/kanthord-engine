@@ -152,6 +152,7 @@ async function fixture(
       knownSecrets,
       budget,
       hostHome,
+      scratchDirectory: temporary(t),
       hostTools,
       spans,
       sessionRoot,

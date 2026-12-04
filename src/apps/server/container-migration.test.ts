@@ -278,6 +278,7 @@ function rig(t: TestContext, scenario: Scenario = {}) {
         KANTHORD_TEST_FRAME: files.frame,
         KANTHORD_TEST_RELEASE: files.release,
       },
+      serverPlaces: { credentialPlaces: [], addedPlaces: [] },
     };
     const instance = (options.driver ?? driver).launch(slotLaunch);
     stops.push(async () => {

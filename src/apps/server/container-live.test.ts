@@ -476,6 +476,7 @@ test(
       root,
       output: createWriteStream(join(root, "stderr.log")),
       environment: process.env,
+      serverPlaces: { credentialPlaces: [], addedPlaces: [] },
     });
     const name = slotName(slot.name);
     await waitUntil(() => running(runtime, name), Boolean, t.signal);

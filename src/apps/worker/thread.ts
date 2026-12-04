@@ -41,6 +41,7 @@ async function main(): Promise<void> {
         residue_root: dirname(process.env.XDG_STATE_HOME!),
         worker_placement: false,
       },
+      server_places: data.server_places,
     });
     bindings.bind(unit);
     parentPort?.on("message", (message: unknown) => {
