@@ -123,7 +123,7 @@ const PLAIN_PART = "plain";
 const CUSTOM_TYPE_REFUSED_HEAD =
   "the custom entry type contains possible sensitive data: ";
 const LATE_SECRET = "Zx8qLm3Rt7Vb2Nw9Kp4Hs6Jd";
-const DEEP_NESTING = 3000;
+const DEEP_NESTING = 5000;
 
 const PI_ROOT = temporaryDirectory();
 const PI_DIRECTORY = join(PI_ROOT, "pi");
