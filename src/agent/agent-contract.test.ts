@@ -115,6 +115,11 @@ const CUSTOM_REFUSED =
   "the custom entry kanthord.pinned_context contains possible sensitive data: llm_credential";
 const CUSTOM_SCAN_FAILED =
   "the custom entry kanthord.pinned_context contains possible sensitive data: scan_failed";
+const CUSTOM_TYPE_REFUSED =
+  "the custom entry type contains possible sensitive data: llm_credential";
+const CUSTOM_TYPE_SCAN_FAILED =
+  "the custom entry type contains possible sensitive data: scan_failed";
+const PLAIN_PART = "plain";
 
 const PI_ROOT = temporaryDirectory();
 const PI_DIRECTORY = join(PI_ROOT, "pi");
@@ -1217,7 +1222,10 @@ test("L6-U5: appendCustom refuses a string of data with K and a failed scan, and
     rule: SensitiveRule.LlmCredential,
     reason: CUSTOM_REFUSED,
   });
-  assert.deepEqual(failed, { rule: SCAN_FAILED, reason: CUSTOM_SCAN_FAILED });
+  assert.deepEqual(failed, {
+    rule: SCAN_FAILED,
+    reason: CUSTOM_TYPE_SCAN_FAILED,
+  });
   await run.send("hello", { work: null });
   await run.close();
   const entries = directorySessionEntries(directory);
@@ -1227,6 +1235,97 @@ test("L6-U5: appendCustom refuses a string of data with K and a failed scan, and
   );
   assert.ok(!JSON.stringify(entries).includes(K));
   assert.equal(scripted.calls.length, SINGLE);
+});
+
+async function customEntriesAfterSend(
+  run: AgentRun,
+  directory: string,
+): Promise<SessionFileEntry[]> {
+  const result = await run.send("hello", { work: null });
+  assert.equal(result.end, RunEnd.Completed);
+  await run.close();
+  const entries = directorySessionEntries(directory);
+  assert.ok(!JSON.stringify(entries).includes(K));
+  return entries.filter((entry) => entry.type === CUSTOM_ENTRY);
+}
+
+test("L6-U5: appendCustom writes the scanned copy of data, so a later change, a getter or toJSON never writes K", async (t) => {
+  const { run, directory } = await openInDirectory(t, {
+    script: [fauxAssistantMessage(DONE_TEXT)],
+    knownSecrets: WITH_SECRET,
+  });
+  const changed = { part: PINNED_CONTEXT_DATA.part };
+  const reads = { count: 0 };
+  const getter = {
+    get part(): string {
+      reads.count += 1;
+      return reads.count === SINGLE ? PINNED_CONTEXT_DATA.part : K;
+    },
+  };
+  assert.equal(await run.appendCustom(PINNED_CONTEXT_TYPE, changed), null);
+  assert.equal(await run.appendCustom(PINNED_CONTEXT_TYPE, getter), null);
+  const toJson = await run.appendCustom(PINNED_CONTEXT_TYPE, {
+    part: PLAIN_PART,
+    toJSON: () => ({ part: K }),
+  });
+  changed.part = K;
+  assert.deepEqual(toJson, {
+    rule: SensitiveRule.LlmCredential,
+    reason: CUSTOM_REFUSED,
+  });
+  const custom = await customEntriesAfterSend(run, directory);
+  assert.deepEqual(
+    custom.map((entry) => entry.data),
+    [PINNED_CONTEXT_DATA, PINNED_CONTEXT_DATA],
+  );
+});
+
+test("L6-U5: appendCustom refuses data that JSON cannot write with scan_failed, and a later send completes", async (t) => {
+  const { run, directory } = await openInDirectory(t, {
+    script: [fauxAssistantMessage(DONE_TEXT)],
+  });
+  const refused = await run.appendCustom(PINNED_CONTEXT_TYPE, { count: 1n });
+  assert.deepEqual(refused, { rule: SCAN_FAILED, reason: CUSTOM_SCAN_FAILED });
+  const custom = await customEntriesAfterSend(run, directory);
+  assert.equal(custom.length, NO_ENTRIES);
+});
+
+test("L6-U5: appendCustom scans each key of data and each string under a structural key", async (t) => {
+  const { run, directory } = await openInDirectory(t, {
+    script: [fauxAssistantMessage(DONE_TEXT)],
+    knownSecrets: WITH_SECRET,
+  });
+  const values: unknown[] = [
+    { id: K },
+    { nested: { model: K } },
+    { type: "image", data: K },
+    { [K]: PLAIN_PART },
+  ];
+  for (const data of values)
+    assert.deepEqual(await run.appendCustom(PINNED_CONTEXT_TYPE, data), {
+      rule: SensitiveRule.LlmCredential,
+      reason: CUSTOM_REFUSED,
+    });
+  const custom = await customEntriesAfterSend(run, directory);
+  assert.equal(custom.length, NO_ENTRIES);
+});
+
+test("L6-U5: appendCustom refuses a custom type with K with a reason that names no type", async (t) => {
+  const { run, directory } = await openInDirectory(t, {
+    script: [fauxAssistantMessage(DONE_TEXT)],
+    knownSecrets: WITH_SECRET,
+  });
+  const refusals = [
+    await run.appendCustom(K, { part: PLAIN_PART }),
+    await run.appendCustom(K, { part: K }),
+  ];
+  for (const refused of refusals)
+    assert.deepEqual(refused, {
+      rule: SensitiveRule.LlmCredential,
+      reason: CUSTOM_TYPE_REFUSED,
+    });
+  const custom = await customEntriesAfterSend(run, directory);
+  assert.equal(custom.length, NO_ENTRIES);
 });
 
 function failAtAbort(): FauxResponseStep {

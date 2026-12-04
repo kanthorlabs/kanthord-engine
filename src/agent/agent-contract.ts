@@ -25,6 +25,7 @@ import {
   CancellationContext,
   type Context,
 } from "../kernel/context.ts";
+import { isObject, isString } from "../kernel/values.ts";
 import {
   BuiltinTool,
   getProfile,
@@ -41,6 +42,7 @@ import { checkoutConfinement } from "./hooks/checkout-confinement.ts";
 import { deniedPlaces, type ToolPlaces } from "./hooks/denied-places.ts";
 import { pinnedLayers } from "./pinned-layers.ts";
 import {
+  type BlockedRule,
   blockedRule,
   FAILURE_REASON_BLOCKED,
   secretGuard,
@@ -79,6 +81,7 @@ import {
   zeroTotals,
 } from "./run-outcome.ts";
 import { systemPromptDigest } from "./prompt-chain.ts";
+import { SCAN_FAILED } from "./sensitive-text.ts";
 import { providerFailureOf } from "../scheduler/contract.ts";
 
 export type { RunBudget } from "./run-budget.ts";
@@ -213,7 +216,10 @@ const TOOL_CALL_PART = "toolCall";
 const TEXT_PART = "text";
 const NO_TEXT = "";
 const MESSAGE_REFUSED = "the message contains possible sensitive data";
-const CUSTOM_REFUSED = "contains possible sensitive data";
+const CUSTOM_ENTRY_REFUSED = (customType: string, rule: BlockedRule): string =>
+  `the custom entry ${customType} contains possible sensitive data: ${rule}`;
+const CUSTOM_TYPE_REFUSED = (rule: BlockedRule): string =>
+  `the custom entry type contains possible sensitive data: ${rule}`;
 const HOME_CREDENTIAL_PLACES: readonly (readonly string[])[] = [
   [".config", "kanthord"],
   [".pi", "agent"],
@@ -303,18 +309,51 @@ async function messageRefusal(
   return rule === null ? null : { rule, reason: `${MESSAGE_REFUSED}: ${rule}` };
 }
 
-async function customRefusal(
+function jsonStrings(value: unknown): string[] {
+  if (isString(value)) return [value];
+  if (Array.isArray(value)) return value.flatMap(jsonStrings);
+  if (!isObject(value)) return [];
+  return Object.entries(value).flatMap(([key, item]) => [
+    key,
+    ...jsonStrings(item),
+  ]);
+}
+
+function jsonCopy(data: unknown): unknown {
+  try {
+    return JSON.parse(JSON.stringify(data)) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+interface CustomScan {
+  refusal: MessageRefusal | null;
+  data: unknown;
+}
+
+async function scannedCustom(
   customType: string,
   data: unknown,
   secrets: KnownSecrets,
-): Promise<MessageRefusal | null> {
-  const rule = await blockedRule(data, secrets);
-  return rule === null
-    ? null
-    : {
-        rule,
-        reason: `the custom entry ${customType} ${CUSTOM_REFUSED}: ${rule}`,
-      };
+): Promise<CustomScan> {
+  const typeRule = await blockedRule(customType, secrets);
+  if (typeRule !== null)
+    return {
+      refusal: { rule: typeRule, reason: CUSTOM_TYPE_REFUSED(typeRule) },
+      data: null,
+    };
+  const copy = jsonCopy(data);
+  const rule =
+    copy === undefined
+      ? SCAN_FAILED
+      : await blockedRule(jsonStrings(copy), secrets);
+  if (rule !== null)
+    return {
+      refusal: { rule, reason: CUSTOM_ENTRY_REFUSED(customType, rule) },
+      data: null,
+    };
+  return { refusal: null, data: copy };
 }
 
 interface RunContext {
@@ -595,9 +634,9 @@ function buildRun(ctx: RunContext): AgentRun {
       customType: string,
       data: unknown,
     ): Promise<MessageRefusal | null> {
-      const refusal = await customRefusal(customType, data, secrets);
-      if (refusal !== null) return refusal;
-      session.sessionManager.appendCustomEntry(customType, data);
+      const scanned = await scannedCustom(customType, data, secrets);
+      if (scanned.refusal !== null) return scanned.refusal;
+      session.sessionManager.appendCustomEntry(customType, scanned.data);
       return null;
     },
   };
