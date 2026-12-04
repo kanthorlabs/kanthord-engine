@@ -416,12 +416,16 @@ interface EventState {
   assistantEntryId: string | null;
 }
 
+function jsonCopy<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
 function turnEndEvent(message: AgentMessage, turn: number): TurnEndEvent {
   const reply = message as AssistantMessage;
   return {
     type: AgentEventType.TurnEnd,
     turn,
-    usage: reply.usage,
+    usage: jsonCopy(reply.usage),
     stopReason: reply.stopReason,
   };
 }
@@ -590,12 +594,18 @@ function buildRun(ctx: RunContext): AgentRun {
     if (event.type === TURN_END) countTurn();
   });
 
+  function recordObserveFailure(error: unknown): void {
+    observeFailure ??= errorText(error);
+  }
+
   function emit(event: AgentEvent): void {
     if (observe === undefined) return;
     try {
-      observe(event);
+      const returned: unknown = observe(event);
+      if (returned instanceof Promise)
+        void returned.catch(recordObserveFailure);
     } catch (error) {
-      observeFailure ??= errorText(error);
+      recordObserveFailure(error);
     }
   }
 
@@ -605,7 +615,7 @@ function buildRun(ctx: RunContext): AgentRun {
     const entries = session.sessionManager.getEntries().slice(sentEntries);
     sentEntries = count;
     for (const entry of entries) {
-      emit({ type: AgentEventType.Entry, entry });
+      emit({ type: AgentEventType.Entry, entry: jsonCopy(entry) });
       const role = messageRoleOf(entry);
       if (role === null) continue;
       if (role === AgentMessageRole.Assistant) assistantEntryId = entry.id;

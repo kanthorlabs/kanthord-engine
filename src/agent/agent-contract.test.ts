@@ -132,6 +132,9 @@ const CUSTOM_TYPE_REFUSED_HEAD =
 const LATE_SECRET = "Zx8qLm3Rt7Vb2Nw9Kp4Hs6Jd";
 const DEEP_NESTING = 5000;
 const OBSERVE_FAILED = "observe failed";
+const CHANGED_TEXT = "changed by observe";
+const CHANGED_TOKENS = 424242;
+const ECHO_COMMAND = "echo plain";
 const MESSAGE_ENTRY = "message";
 const TOOL_CALL_PART = "toolCall";
 
@@ -1989,6 +1992,13 @@ test("observe: the entry of a tool result with K holds the blocked text, and no 
       : [],
   );
   assert.deepEqual(results, [TOOL_RESULT_BLOCKED(SensitiveRule.LlmCredential)]);
+  assert.deepEqual(
+    eventsOf(events, AgentEventType.ToolEnd).map((event) => [
+      event.name,
+      event.isError,
+    ]),
+    [["read", true]],
+  );
   assert.ok(!JSON.stringify(events).includes(K));
 });
 
@@ -2011,4 +2021,139 @@ test("observe: close gives no event after it starts, also for the send in progre
   await run.close();
   await sending;
   assert.equal(events.length, before);
+});
+
+test("observe: a change of an event value changes no request to the model", async (t) => {
+  const contexts: string[] = [];
+  const recordContext: InlineExtension = (pi) => {
+    pi.on("context", (event) => {
+      contexts.push(JSON.stringify(event.messages));
+      return undefined;
+    });
+  };
+  const { run, scripted } = await openWithTurns(
+    t,
+    [
+      fauxAssistantMessage(fauxToolCall("bash", { command: ECHO_COMMAND }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage(DONE_TEXT),
+    ],
+    {
+      turns: LARGE_TURN_LIMIT,
+      extensions: [recordContext],
+      observe: (event) => {
+        if (event.type === AgentEventType.TurnEnd)
+          event.usage.input = CHANGED_TOKENS;
+        if (
+          event.type === AgentEventType.Entry &&
+          event.entry.type === MESSAGE_ENTRY &&
+          event.entry.message.role === AgentMessageRole.ToolResult
+        )
+          event.entry.message.content = [{ type: "text", text: CHANGED_TEXT }];
+      },
+    },
+  );
+  const result = await run.send("hello", { work: null });
+  assert.equal(result.end, RunEnd.Completed);
+  assert.equal(scripted.calls.length, PAIR);
+  assert.ok(!JSON.stringify(scripted.calls).includes(CHANGED_TEXT));
+  assert.ok(!contexts.join("").includes(CHANGED_TEXT));
+  assert.ok(!contexts.join("").includes(String(CHANGED_TOKENS)));
+});
+
+test("observe: a rejection of an async observe ends a send with the failure internal", async (t) => {
+  const armed = { throw: true };
+  const { run } = await openAndRun(t, {
+    script: [fauxAssistantMessage(DONE_TEXT), fauxAssistantMessage(DONE_TEXT)],
+    observe: async (event) => {
+      await Promise.resolve();
+      if (event.type !== AgentEventType.TurnEnd || !armed.throw) return;
+      armed.throw = false;
+      throw new Error(OBSERVE_FAILED);
+    },
+  });
+  const ends = [
+    await run.send("hello", { work: null }),
+    await run.send("again", { work: null }),
+  ];
+  const failed = ends.filter((end) => end.end === RunEnd.Failed);
+  assert.equal(failed.length, SINGLE);
+  assert.equal(failed[0]?.failure?.kind, InternalFailure.Internal);
+  assert.equal(failed[0]?.failure.reason, OBSERVE_FAILED);
+});
+
+test("observe: each tool_start of a reply with two tool calls names the entry of that reply", async (t) => {
+  const events: AgentEvent[] = [];
+  const { run } = await openAndRun(t, {
+    script: [
+      fauxAssistantMessage(
+        [
+          fauxToolCall("bash", { command: "true" }),
+          fauxToolCall("bash", { command: "true" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage(DONE_TEXT),
+    ],
+    observe: (event) => events.push(event),
+  });
+  await run.send("hello", { work: null });
+  const [reply] = eventsOf(events, AgentEventType.MessageEnd).filter(
+    (event) => event.role === AgentMessageRole.Assistant,
+  );
+  assert.ok(reply);
+  assert.deepEqual(
+    eventsOf(events, AgentEventType.ToolStart).map((event) => event.entryId),
+    [reply.entryId, reply.entryId],
+  );
+});
+
+test("observe: a refused text, work, custom entry and system prompt with K give no event that holds K", async (t) => {
+  const events: AgentEvent[] = [];
+  const observe = (event: AgentEvent): void => {
+    events.push(event);
+  };
+  const { run } = await openInDirectory(t, {
+    script: [fauxAssistantMessage(DONE_TEXT)],
+    knownSecrets: WITH_SECRET,
+    observe,
+  });
+  const refused = [
+    await run.send(`use ${K}`, { work: null }),
+    await run.send("hello", { work: `task ${K}` }),
+  ];
+  for (const end of refused) assert.equal(end.end, RunEnd.Refused);
+  assert.ok(await run.appendCustom(PINNED_CONTEXT_TYPE, { part: `key ${K}` }));
+  assert.ok(await run.appendCustom(`kanthord.${K}`, PINNED_CONTEXT_DATA));
+  const { agentInput } = await makeInput(t, {
+    knownSecrets: WITH_SECRET,
+    observe,
+  });
+  const opened = await openAgent({ ...agentInput, systemPrompt: `use ${K}` });
+  assert.equal(opened.kind, AgentOpenKind.Refused);
+  assert.ok(events.length > NO_CALLS);
+  assert.ok(!JSON.stringify(events).includes(K));
+});
+
+test("observe: a tool input with K sits only in the assistant entry, and no tool_start holds K", async (t) => {
+  const events: AgentEvent[] = [];
+  const { run } = await openAndRun(t, {
+    script: [
+      fauxAssistantMessage(fauxToolCall("bash", { command: `echo ${K}` }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage(DONE_TEXT),
+    ],
+    knownSecrets: WITH_SECRET,
+    observe: (event) => events.push(event),
+  });
+  await run.send("hello", { work: null });
+  const holding = events.filter((event) => JSON.stringify(event).includes(K));
+  assert.equal(holding.length, SINGLE);
+  const [entry] = holding;
+  assert.ok(entry?.type === AgentEventType.Entry);
+  assert.ok(entry.entry.type === MESSAGE_ENTRY);
+  assert.equal(entry.entry.message.role, AgentMessageRole.Assistant);
+  assert.equal(eventsOf(events, AgentEventType.ToolStart).length, SINGLE);
 });
