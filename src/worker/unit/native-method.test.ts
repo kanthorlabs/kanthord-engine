@@ -337,6 +337,7 @@ test("S1 native reviewer evaluates even when the attempt already contains an exp
     workspaces: WorkspaceRoot.open(temporary(t)),
     hostHome: temporary(t),
     toolSandbox: { credentialPlaces: [], addedPlaces: [] },
+    scratchDirectory: temporary(t),
     env: hostEnvironment(),
     modelRuntimeFactory: scriptedModelRuntime(provider),
     hostTools: () => unusedHostTools,
@@ -428,6 +429,7 @@ test("an agent open that throws in the prepare runs no setup and leaves no base 
     workspaces,
     hostHome: temporary(t),
     toolSandbox: { credentialPlaces: [], addedPlaces: [] },
+    scratchDirectory: temporary(t),
     env: hostEnvironment(),
     modelRuntimeFactory: async () => {
       throw new Error("open failed");
@@ -541,6 +543,7 @@ test("the pinned revision read runs while the workspace branch prepares the chec
     workspaces: WorkspaceRoot.open(temporary(t)),
     hostHome: temporary(t),
     toolSandbox: { credentialPlaces: [], addedPlaces: [] },
+    scratchDirectory: temporary(t),
     env: hostEnvironment(),
     modelRuntimeFactory: async () => {
       throw new Error("open failed");
@@ -614,6 +617,7 @@ test("an invalid affected declaration at the base stops with environment_failed 
     workspaces: WorkspaceRoot.open(temporary(t)),
     hostHome: temporary(t),
     toolSandbox: { credentialPlaces: [], addedPlaces: [] },
+    scratchDirectory: temporary(t),
     env: hostEnvironment(),
     modelRuntimeFactory: scriptedModelRuntime(provider),
     hostTools: () => unusedHostTools,
@@ -715,6 +719,7 @@ async function examineRun(
     workspaces: WorkspaceRoot.open(temporary(t)),
     hostHome: temporary(t),
     toolSandbox: { credentialPlaces: [], addedPlaces: [] },
+    scratchDirectory: temporary(t),
     env: hostEnvironment(),
     modelRuntimeFactory: scriptedModelRuntime(provider),
     hostTools: () => unusedHostTools,
@@ -990,6 +995,7 @@ async function watchedImplementRun(t: TestContext, run: WatchedRun) {
     workspaces: WorkspaceRoot.open(temporary(t)),
     hostHome: temporary(t),
     toolSandbox: { credentialPlaces: [], addedPlaces: [] },
+    scratchDirectory: temporary(t),
     env: hostEnvironment(),
     modelRuntimeFactory: scriptedModelRuntime(provider),
     hostTools: () => unusedHostTools,

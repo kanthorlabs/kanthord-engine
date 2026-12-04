@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { ToolSandbox } from "../../agent/agent-contract.ts";
 import { CancellationContext, type Context } from "../../kernel/context.ts";
@@ -134,6 +134,7 @@ interface HostExecutionState {
 
 interface HostRun {
   input: HostExecutionInput;
+  scratchDirectory: string;
   context: CancellationContext;
   revocation: CancellationContext;
   telemetry: HttpTelemetrySink;
@@ -247,6 +248,7 @@ function executeSetup(
     revocation: run.revocation,
     telemetry: run.telemetry,
     hostTools: hostToolsOf(run),
+    scratchDirectory: run.scratchDirectory,
   });
 }
 
@@ -316,15 +318,10 @@ function provedInput(
   };
 }
 
-function removeScratch(input: HostExecutionInput): void {
+async function removeScratch(run: HostRun): Promise<void> {
+  const { input } = run;
   try {
-    rmSync(
-      executionScratchDirectory(
-        dirname(input.workspaces.root),
-        input.claim.execution_id,
-      ),
-      { recursive: true, force: true },
-    );
+    await rm(run.scratchDirectory, { recursive: true, force: true });
   } catch (error) {
     input.log({
       msg: SCRATCH_REMOVAL_FAILED,
@@ -348,6 +345,10 @@ export async function hostExecution(
   const input = provedInput(hostInput, revocation);
   const run: HostRun = {
     input,
+    scratchDirectory: executionScratchDirectory(
+      dirname(input.workspaces.root),
+      input.claim.execution_id,
+    ),
     context,
     revocation,
     execute,
@@ -374,6 +375,6 @@ export async function hostExecution(
     run.state.handover?.credentials.discard();
     run.telemetry.close();
     context.cancel();
-    removeScratch(input);
+    await removeScratch(run);
   }
 }

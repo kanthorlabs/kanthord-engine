@@ -2,7 +2,13 @@ import { addAbortListener } from "node:events";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { writeFile } from "node:fs/promises";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { simpleGit } from "simple-git";
 import {
@@ -64,6 +70,9 @@ function revokedCodeOf(revocation: { signal: AbortSignal }): string | null {
   return reason.code;
 }
 const SESSION_ROOT = "/test/session-root";
+const SCRATCH_REMOVAL_FAILED = "execution scratch removal failed";
+const LOCKED_DIRECTORY_MODE = 0o500;
+const PRIVATE_DIRECTORY_MODE = 0o700;
 const NO_ENTRIES = 0;
 const ONE_ENTRY = 1;
 const LINK_UPDATE_PAGE_LIMIT = 20;
@@ -72,7 +81,7 @@ const REGISTRATION = {
   resource_identity: "worker:kanthord:test",
   worker_name: "coder@1",
 };
-test("host takes handover before setup and method, discards on every method end, and removes the execution scratch", async (t) => {
+test("host takes handover before setup and method, discards on every method end, removes the execution scratch, and logs a failed removal", async (t) => {
   const api = httpTransport("http://127.0.0.1:1");
   const claim = testClaim();
   const events: string[] = [];
@@ -175,6 +184,7 @@ test("host takes handover before setup and method, discards on every method end,
       stored = native.credentials;
       assert.equal(native.sessionRoot, SESSION_ROOT);
       assert.deepEqual(native.toolSandbox, input.toolSandbox);
+      assert.equal(native.scratchDirectory, scratch);
       assert.ok(native.hostTools(temporary(t)).evidenceUpload);
       mkdirSync(join(scratch, "session", "home"), { recursive: true });
       return { kind: "released", furtherWork: false };
@@ -183,6 +193,31 @@ test("host takes handover before setup and method, discards on every method end,
   );
   assert.deepEqual(events, ["handover", "setup", "method"]);
   assert.equal(existsSync(scratch), false);
+  const logs: Record<string, unknown>[] = [];
+  const locked = dirname(scratch);
+  try {
+    assert.equal(
+      await hostExecution(
+        { ...input, log: (record) => void logs.push(record) },
+        async () => {
+          mkdirSync(join(scratch, "session", "home"), { recursive: true });
+          chmodSync(locked, LOCKED_DIRECTORY_MODE);
+          return { kind: "released", furtherWork: false };
+        },
+      ),
+      null,
+    );
+  } finally {
+    chmodSync(locked, PRIVATE_DIRECTORY_MODE);
+  }
+  assert.deepEqual(
+    logs.find((record) => record.msg === SCRATCH_REMOVAL_FAILED),
+    {
+      msg: SCRATCH_REMOVAL_FAILED,
+      execution_id: claim.execution_id,
+      code: "EACCES",
+    },
+  );
   const stop = {
     reason: EndReason.OperationFailed,
     code: "llm.provider.unavailable",
