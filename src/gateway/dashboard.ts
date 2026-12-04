@@ -8,6 +8,19 @@ const API_PATH = "/api";
 const DASHBOARD_INDEX = "index.html";
 const HEAD_METHOD = "HEAD";
 const HEAD_OPEN_TAG = /<head(?:\s[^>]*)?>/i;
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "font-src 'self' data:",
+  "connect-src 'self' http: https:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+const DNS_PREFETCH_OFF = "off";
 
 function isDashboardRequest(method: string, path: string): boolean {
   return (
@@ -34,6 +47,8 @@ function assetResponse(
 ): Response {
   const headers = new Headers({
     "Content-Type": getMimeType(name) ?? MediaType.Binary,
+    "Content-Security-Policy": CONTENT_SECURITY_POLICY,
+    "X-DNS-Prefetch-Control": DNS_PREFETCH_OFF,
   });
   if (name === DASHBOARD_INDEX) headers.set("Cache-Control", "no-cache");
   const body =
