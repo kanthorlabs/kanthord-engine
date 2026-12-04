@@ -54,7 +54,6 @@ import {
 
 const NO_REFS: readonly string[] = [];
 const NO_TREES = 0;
-const MIN_DEADLINE_MS = 1;
 const NO_TIME_LEFT = 0;
 const PARENT = "..";
 const TREE_DELETED = "tree deleted";
@@ -164,7 +163,7 @@ export function baseTreePort(host: BaseTreeHost): BaseTreePort {
       const remaining = () => {
         const left = call.deadline - Date.now();
         if (left <= NO_TIME_LEFT) throw new DeadlineExceeded();
-        return Math.max(MIN_DEADLINE_MS, left);
+        return left;
       };
       const git = () => ({ env, directory, context, deadlineMs: remaining() });
       try {
