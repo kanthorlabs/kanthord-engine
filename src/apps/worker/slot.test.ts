@@ -27,6 +27,7 @@ const SHORT_DEADLINE_MS = 300;
 const POLL_MS = 20;
 const LONG_DEADLINE_MS = 60000;
 const DEADLINE_MARGIN_MS = 5000;
+const READY_LINE = "slot test ready";
 const PRIVATE_DIRECTORY_MODE = 0o700;
 const MODE_BITS = 0o777;
 const SLOT_FAILURE = 1;
@@ -85,6 +86,7 @@ class SlotProcess {
     });
     child.stderr.on("data", (chunk: Buffer) => {
       this.stderr += chunk.toString();
+      for (const wake of this.waiting.splice(0)) wake();
     });
     this.exited = new Promise((resolve) =>
       child.once("close", (code) =>
@@ -99,6 +101,11 @@ class SlotProcess {
 
   async firstFrame(): Promise<void> {
     while (!this.stdout.includes("\n"))
+      await new Promise<void>((resolve) => this.waiting.push(resolve));
+  }
+
+  async ready(): Promise<void> {
+    while (!this.stderr.includes(READY_LINE))
       await new Promise<void>((resolve) => this.waiting.push(resolve));
   }
 }
@@ -134,6 +141,7 @@ function slot(
   const script = `
 const { Worker } = await import("node:worker_threads");
 const { runSlot } = await import(${JSON.stringify(SLOT_URL)});
+process.stderr.write(${JSON.stringify(`${READY_LINE}\n`)});
 await runSlot({
   ...${JSON.stringify(options)},
   start: (data, env) => new Worker(${JSON.stringify(THREAD_SOURCE)}, { eval: true, execArgv: [], workerData: data, transferList: data.entries.map((entry) => entry.port), env, stdout: true, stderr: true }),
@@ -187,13 +195,18 @@ test("serve slot exits 1 with worker.slot.channel_closed when no frame arrives w
   const instance = slot(t, { frameDeadlineMs: SHORT_DEADLINE_MS });
   const started = performance.now();
   instance.send(init());
+  await instance.ready();
+  const ready = performance.now();
   const exit = await instance.exited;
-  const elapsed = performance.now() - started;
+  const ended = performance.now();
   assert.equal(exit.code, SLOT_FAILURE);
   assert.match(exit.stderr, /worker\.slot\.channel_closed/);
   assert.match(exit.stderr, /no frame arrived before the deadline/);
-  assert.ok(elapsed >= SHORT_DEADLINE_MS, String(elapsed));
-  assert.ok(elapsed < SHORT_DEADLINE_MS + DEADLINE_MARGIN_MS, String(elapsed));
+  assert.ok(ended - started >= SHORT_DEADLINE_MS, String(ended - started));
+  assert.ok(
+    ended - ready < SHORT_DEADLINE_MS + DEADLINE_MARGIN_MS,
+    String(ended - ready),
+  );
 });
 
 test("serve slot exits 1 with worker.slot.frame_invalid on an invalid line, a first frame other than init and a second init", async (t) => {
