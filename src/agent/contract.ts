@@ -42,6 +42,7 @@ export type PromptOrigin = (typeof PromptOrigin)[keyof typeof PromptOrigin];
 
 export const PromptPart = {
   Standard: "standard",
+  Coding: "coding",
   Role: "role",
   Workbench: "workbench",
   InstructionFile: "instruction_file",
@@ -106,6 +107,7 @@ export type PromptView = (typeof PromptView)[keyof typeof PromptView];
 export const PromptTemplate = {
   Work: "work",
   FramingWorker: "framing-worker",
+  FramingReviewer: "framing-reviewer",
   FramingWorkbench: "framing-workbench",
   TaskRevision: "task-revision",
   CriterionRevision: "criterion-revision",
@@ -219,15 +221,17 @@ export type CopyHeldFn = (
   holder: string,
 ) => boolean;
 
+export interface EffectiveAgentConfiguration {
+  agent_provider: string;
+  provider: string;
+  credential: string;
+  model_identifier: string;
+  reasoning_effort: string;
+}
+
 export type AgentView = {
   defaults: DefaultConfiguration | null;
-  effective: {
-    agent_provider: string;
-    provider: string;
-    credential: string;
-    model_identifier: string;
-    reasoning_effort: string;
-  } | null;
+  effective: EffectiveAgentConfiguration | null;
   chain: ChainEntry[];
   active_position: number | null;
   cooling: ChainCooling | null;

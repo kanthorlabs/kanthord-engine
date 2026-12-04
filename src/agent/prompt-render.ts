@@ -21,31 +21,43 @@ export const PromptConsumer = {
 export type PromptConsumer =
   (typeof PromptConsumer)[keyof typeof PromptConsumer];
 
-const FRAMING_TEMPLATES: Record<PromptConsumer, PromptTemplate> = {
-  [PromptConsumer.Workbench]: PromptTemplate.FramingWorkbench,
-  [PromptConsumer.Worker]: PromptTemplate.FramingWorker,
+const WORKER_FRAMING_TEMPLATES: Readonly<Record<AgentName, PromptTemplate>> = {
+  "swe@1": PromptTemplate.FramingWorker,
+  "re@1": PromptTemplate.FramingReviewer,
+  "env@1": PromptTemplate.FramingWorker,
 };
 
-export function framingTemplate(consumer: PromptConsumer): PromptTemplate {
-  assert.ok(Object.hasOwn(FRAMING_TEMPLATES, consumer));
-  return FRAMING_TEMPLATES[consumer];
+const FRAMING_TEMPLATES: readonly PromptTemplate[] = [
+  PromptTemplate.FramingWorkbench,
+  ...Object.values(WORKER_FRAMING_TEMPLATES),
+];
+
+export function framingTemplate(
+  consumer: PromptConsumer,
+  agentName: string,
+): PromptTemplate {
+  if (consumer === PromptConsumer.Workbench)
+    return PromptTemplate.FramingWorkbench;
+  assert.ok(Object.hasOwn(WORKER_FRAMING_TEMPLATES, agentName));
+  return WORKER_FRAMING_TEMPLATES[agentName as AgentName];
 }
 
 export function isFramingTemplate(name: string): name is PromptTemplate {
-  return Object.values<string>(FRAMING_TEMPLATES).includes(name);
+  return FRAMING_TEMPLATES.includes(name as PromptTemplate);
 }
 
 export function framing(
   templates: PromptTemplates,
-  consumer: PromptConsumer,
+  name: PromptTemplate,
 ): string {
-  return renderTemplate(templates, framingTemplate(consumer), {});
+  return renderTemplate(templates, name, {});
 }
 
 const NO_CHARACTERS = 0;
 
 const PART_LAYERS: Record<PromptPart, PromptLayer | null> = {
   [PromptPart.Standard]: PromptLayer.KanthorD,
+  [PromptPart.Coding]: PromptLayer.KanthorD,
   [PromptPart.Role]: PromptLayer.KanthorD,
   [PromptPart.Workbench]: PromptLayer.KanthorD,
   [PromptPart.InstructionFile]: PromptLayer.Repository,
@@ -226,10 +238,9 @@ export function finalPrompt(parts: readonly PromptPartAnswer[]): string | null {
 
 export function framingPartFromTemplates(
   templates: PromptTemplates,
-  consumer: PromptConsumer,
+  name: PromptTemplate,
 ): PromptPartAnswer {
-  const name = framingTemplate(consumer);
-  const text = framing(templates, consumer);
+  const text = framing(templates, name);
   return promptPart(
     {
       part: PromptPart.Framing,

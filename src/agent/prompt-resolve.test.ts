@@ -15,10 +15,10 @@ import {
   type PromptReference,
   PromptTemplate,
 } from "./contract.ts";
-import { WORKBENCH_PROMPT } from "./prompt-assets.ts";
+import { BASE_PROMPT, WORKBENCH_PROMPT } from "./prompt-assets.ts";
 import { digest } from "./prompt-composer.ts";
 import { framingPart, resolveAgentPrompt } from "./prompt-files.ts";
-import { bindingParts, finalPrompt, PromptConsumer } from "./prompt-render.ts";
+import { bindingParts, finalPrompt } from "./prompt-render.ts";
 import {
   type InstructionFileRead,
   type PromptReaders,
@@ -39,6 +39,9 @@ const INSTRUCTION_PATH = "AGENTS.md";
 const INSTRUCTION_TEXT = "Write every name outside the code in snake_case.";
 const BINDING_TEXT = "Keep each change small.";
 const OVERRIDE_TEXT = "Write the smallest complete change.";
+const ROLE_FILE = `role/${AGENT}.md`;
+const CODING_OVERRIDE_TEXT = "Keep each function small.";
+const WORKBENCH_ROLE_TEXT = "Answer the human.";
 
 function referenceOf(part: PromptPartAnswer): PromptReference {
   return {
@@ -100,7 +103,8 @@ const bindingReference: PromptReference = {
 
 test("the references of a composition resolve to the composed text", async (t) => {
   const directory = temporary(t);
-  writeFileSync(join(directory, `${AGENT}.md`), OVERRIDE_TEXT);
+  mkdirSync(join(directory, "role"));
+  writeFileSync(join(directory, ROLE_FILE), OVERRIDE_TEXT);
   mkdirSync(join(directory, "prompts"));
   writeFileSync(
     join(directory, "prompts", "framing-worker.md"),
@@ -127,12 +131,13 @@ test("the references of a composition resolve to the composed text", async (t) =
       ],
       AGENT,
     ),
-    framingPart(templates, PromptConsumer.Worker, directory),
+    framingPart(templates, PromptTemplate.FramingWorker, directory),
   ];
   assert.deepEqual(
     composed.map(({ part, origin }) => [part, origin]),
     [
       [PromptPart.Standard, PromptOrigin.Binary],
+      [PromptPart.Coding, PromptOrigin.Binary],
       [PromptPart.Role, PromptOrigin.File],
       [PromptPart.Binding, PromptOrigin.Database],
       [PromptPart.Framing, PromptOrigin.File],
@@ -146,7 +151,7 @@ test("the references of a composition resolve to the composed text", async (t) =
 test("each origin resolves its text and its layer and heading", async () => {
   const shipped = framingPart(
     SHIPPED_TEMPLATE_SET,
-    PromptConsumer.Workbench,
+    PromptTemplate.FramingWorkbench,
     null,
   );
   const source = readers();
@@ -249,11 +254,44 @@ test("each origin resolves its text and its layer and heading", async () => {
   );
 });
 
+test("the agent directory overrides the worker Role and the coding text by their relative names and the old Role name only for the Workbench", async (t) => {
+  const directory = temporary(t);
+  mkdirSync(join(directory, "role"));
+  writeFileSync(join(directory, ROLE_FILE), OVERRIDE_TEXT);
+  writeFileSync(join(directory, "coding.md"), CODING_OVERRIDE_TEXT);
+  writeFileSync(join(directory, `${AGENT}.md`), WORKBENCH_ROLE_TEXT);
+  const partsOf = async (workbench: boolean) =>
+    (
+      await resolveAgentPrompt({
+        agent: getAgentDeclaration(AGENT)!,
+        directory,
+        workbench,
+        context: background,
+      })
+    ).map(({ part, name, origin, text }) => [part, name, origin, text]);
+  assert.deepEqual(await partsOf(false), [
+    [PromptPart.Standard, "base.md", PromptOrigin.Binary, BASE_PROMPT],
+    [PromptPart.Coding, "coding.md", PromptOrigin.File, CODING_OVERRIDE_TEXT],
+    [PromptPart.Role, ROLE_FILE, PromptOrigin.File, OVERRIDE_TEXT],
+  ]);
+  assert.deepEqual(await partsOf(true), [
+    [PromptPart.Standard, "base.md", PromptOrigin.Binary, BASE_PROMPT],
+    [PromptPart.Role, `${AGENT}.md`, PromptOrigin.File, WORKBENCH_ROLE_TEXT],
+    [
+      PromptPart.Workbench,
+      "workbench.md",
+      PromptOrigin.Binary,
+      WORKBENCH_PROMPT,
+    ],
+  ]);
+});
+
 test("a text whose digest or source changed resolves as changed with no text and no final", async (t) => {
   const directory = temporary(t);
-  const path = join(directory, `${AGENT}.md`);
+  mkdirSync(join(directory, "role"));
+  const path = join(directory, ROLE_FILE);
   writeFileSync(path, OVERRIDE_TEXT);
-  const [, role] = await resolveAgentPrompt({
+  const [, , role] = await resolveAgentPrompt({
     agent: getAgentDeclaration(AGENT)!,
     directory,
     workbench: false,
@@ -285,7 +323,7 @@ test("a text whose digest or source changed resolves as changed with no text and
     { ...referenceOf(role!), origin: PromptOrigin.Binary, name: "x@1.md" },
     {
       ...referenceOf(
-        framingPart(SHIPPED_TEMPLATE_SET, PromptConsumer.Worker, null),
+        framingPart(SHIPPED_TEMPLATE_SET, PromptTemplate.FramingWorker, null),
       ),
       name: "work",
     },
@@ -303,7 +341,7 @@ test("a text whose digest or source changed resolves as changed with no text and
     [
       { ...bindingReference, digest: digest("Another text.") },
       referenceOf(
-        framingPart(SHIPPED_TEMPLATE_SET, PromptConsumer.Worker, null),
+        framingPart(SHIPPED_TEMPLATE_SET, PromptTemplate.FramingWorker, null),
       ),
     ],
     readers(),
@@ -314,12 +352,13 @@ test("a text whose digest or source changed resolves as changed with no text and
 
 test("an invalid source resolves as invalid and an unreachable remote as unreachable", async (t) => {
   const directory = temporary(t);
-  const path = join(directory, `${AGENT}.md`);
+  mkdirSync(join(directory, "role"));
+  const path = join(directory, ROLE_FILE);
   writeFileSync(path, OVERRIDE_TEXT);
   mkdirSync(join(directory, "prompts"));
   const framingPath = join(directory, "prompts", "framing-worker.md");
   writeFileSync(framingPath, "Custom framing.");
-  const [, role] = await resolveAgentPrompt({
+  const [, , role] = await resolveAgentPrompt({
     agent: getAgentDeclaration(AGENT)!,
     directory,
     workbench: false,
@@ -327,7 +366,7 @@ test("an invalid source resolves as invalid and an unreachable remote as unreach
   });
   const framing = framingPart(
     await resolveTemplateSet(join(directory, "prompts"), background),
-    PromptConsumer.Worker,
+    PromptTemplate.FramingWorker,
     directory,
   );
   writeFileSync(path, "bell\u0007");
@@ -352,7 +391,7 @@ test("an invalid source resolves as invalid and an unreachable remote as unreach
     [
       instructionReference,
       referenceOf(
-        framingPart(SHIPPED_TEMPLATE_SET, PromptConsumer.Worker, null),
+        framingPart(SHIPPED_TEMPLATE_SET, PromptTemplate.FramingWorker, null),
       ),
     ],
     readers({}, { state: InstructionFileState.Unreachable }),
@@ -371,12 +410,12 @@ test("an override template whose text equals the shipped text reports origin fil
   writeFileSync(path, SHIPPED_TEMPLATE_SET.templates["framing-worker"]);
   const part = framingPart(
     await resolveTemplateSet(join(directory, "prompts"), background),
-    PromptConsumer.Worker,
+    PromptTemplate.FramingWorker,
     directory,
   );
   const shipped = framingPart(
     SHIPPED_TEMPLATE_SET,
-    PromptConsumer.Worker,
+    PromptTemplate.FramingWorker,
     directory,
   );
   assert.deepEqual(
@@ -398,12 +437,30 @@ test("the resolved swe@1 prompt forbids a merge of another branch and the resolv
       workbench: false,
       context: background,
     });
-    const role = await resolveReference(referenceOf(parts[1]!), readers());
+    const role = await resolveReference(referenceOf(parts[2]!), readers());
     return role.text;
   };
   assert.ok(
     (await roleText("swe@1"))!.includes(
-      "**Merge no branch.** Merge, rebase or cherry-pick no other branch into the node branch. The worker merges the base branch itself.",
+      "**Merge no branch.** Merge, rebase or cherry-pick no other branch into the branch of the workspace.",
+    ),
+  );
+  assert.ok(
+    framingPart(
+      SHIPPED_TEMPLATE_SET,
+      PromptTemplate.FramingWorker,
+      null,
+    ).text!.includes("The worker merges the base branch itself."),
+  );
+  const reviewerFraming = await resolveReference(
+    referenceOf(
+      framingPart(SHIPPED_TEMPLATE_SET, PromptTemplate.FramingReviewer, null),
+    ),
+    readers(),
+  );
+  assert.ok(
+    reviewerFraming.text!.includes(
+      "An unrequested change to a gate input is a blocker.",
     ),
   );
   assert.ok(

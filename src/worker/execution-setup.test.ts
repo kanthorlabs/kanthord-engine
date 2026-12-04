@@ -14,7 +14,7 @@ import type { CallerContext } from "../kernel/operation.ts";
 import { OperationError } from "../kernel/errors.ts";
 import { executionSetup } from "./execution-setup.ts";
 import { getWorkerDeclaration } from "./catalog.ts";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   AgentErrorCode,
@@ -26,13 +26,14 @@ import {
   type PromptPartAnswer,
   PromptPartState,
   PromptSourceReason,
+  PromptTemplate,
 } from "../agent/contract.ts";
 import type { PromptCommits } from "./contract.ts";
 import { packageVersion } from "../kernel/version.ts";
 import { getAgentDeclaration } from "../agent/declarations.ts";
 import { resolveAgentPrompt } from "../agent/prompt-files.ts";
 import { stopAfter, temporary } from "../kernel/test-support.ts";
-import { framing, PromptConsumer, promptPart } from "../agent/prompt-render.ts";
+import { framing, promptPart } from "../agent/prompt-render.ts";
 import {
   anthropicSetup,
   memoryPromptTelemetry,
@@ -286,13 +287,13 @@ test("setup answers the system and agent prompt after its single snapshot and su
     final: [
       STANDARD_TEXT,
       AGENT_TEXT,
-      framing(SHIPPED_TEMPLATES, PromptConsumer.Worker),
+      framing(SHIPPED_TEMPLATES, PromptTemplate.FramingWorker),
     ].join("\n\n"),
     sources: [...promptParts, shippedFraming()].map(promptReference),
   });
   assert.ok(
     answered.prompt.final.endsWith(
-      framing(SHIPPED_TEMPLATES, PromptConsumer.Worker),
+      framing(SHIPPED_TEMPLATES, PromptTemplate.FramingWorker),
     ),
   );
   assert.ok(answered.prompt.final.includes(STANDARD_TEXT));
@@ -327,7 +328,8 @@ test("setup answers the system and agent prompt after its single snapshot and su
       error.code === WorkerErrorCode.ExecutionNoNativeAgent,
   );
   const promptDirectory = temporary(t);
-  const overridePath = join(promptDirectory, `${agent.agent_name}.md`);
+  mkdirSync(join(promptDirectory, "role"));
+  const overridePath = join(promptDirectory, "role", `${agent.agent_name}.md`);
   writeFileSync(overridePath, OVERRIDE_TEXT);
   const resolving = {
     ...dependencies,
@@ -349,7 +351,7 @@ test("setup answers the system and agent prompt after its single snapshot and su
   assert.ok(overridden.agents[0]!.prompt.final.includes(OVERRIDE_TEXT));
   assert.ok(
     !overridden.agents[0]!.prompt.final.includes(
-      getAgentDeclaration(agent.agent_name)!.agent_prompt,
+      getAgentDeclaration(agent.agent_name)!.role_prompt!,
     ),
   );
   writeFileSync(overridePath, INVALID_OVERRIDE_TEXT);
@@ -358,7 +360,7 @@ test("setup answers the system and agent prompt after its single snapshot and su
     status: HttpStatus.Conflict,
     code: AgentErrorCode.PromptTemplateInvalid,
     details: {
-      file: `${agent.agent_name}.md`,
+      file: `role/${agent.agent_name}.md`,
       path: overridePath,
       reason: "control_character",
     },
@@ -993,7 +995,7 @@ function twoAgentFixture(t: TestContext, options: TwoAgentOptions = {}) {
         },
         agentPrompt: {
           templates: async () => SHIPPED_TEMPLATES,
-          framing: async () => shippedFraming(),
+          framing: async (agentName: string) => shippedFraming(agentName),
           compose: async (agentName: string) => {
             composed.push(agentName);
             return (
@@ -1114,7 +1116,7 @@ test("setup answers one entry per agent of a two-agent worker with its own promp
     [workerBindingId, workerBindingId],
   );
   const [swe, re] = answer.agents.map((agent) => agent.prompt.final);
-  const worker = framing(SHIPPED_TEMPLATES, PromptConsumer.Worker);
+  const worker = framing(SHIPPED_TEMPLATES, PromptTemplate.FramingWorker);
   assert.equal(
     swe,
     [
@@ -1129,7 +1131,7 @@ test("setup answers one entry per agent of a two-agent worker with its own promp
     [
       "re@1",
       `Binding prompt of repository api:\n\n${RE_BINDING_TEXT}`,
-      worker,
+      framing(SHIPPED_TEMPLATES, PromptTemplate.FramingReviewer),
     ].join("\n\n"),
   );
   assert.ok(!re!.includes(SWE_BINDING_TEXT));
@@ -1158,7 +1160,7 @@ test("setup records the references of each native agent once, with the engine ve
     [
       [PromptPart.Role, "re@1.md", empty],
       [PromptPart.Binding, "api", digest(RE_BINDING_TEXT)],
-      [PromptPart.Framing, "framing-worker", framingDigest],
+      [PromptPart.Framing, "framing-reviewer", shippedFraming("re@1").digest],
     ],
   );
   assert.deepEqual(
@@ -1560,7 +1562,7 @@ test("a concurrent first setup that stored other sources makes the setup answer 
       agent.prompt.final,
       [
         getAgentDeclaration(agent.agent_name)!.agent_prompt,
-        framing(SHIPPED_TEMPLATES, PromptConsumer.Worker),
+        framing(SHIPPED_TEMPLATES, PromptTemplate.FramingWorker),
       ].join("\n\n"),
     );
     assert.deepEqual(

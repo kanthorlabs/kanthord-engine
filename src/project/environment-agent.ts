@@ -35,6 +35,7 @@ import {
   bindingParts,
   finalPrompt,
   framingPartFromTemplates,
+  framingTemplate,
   PromptConsumer,
 } from "../agent/prompt-render.ts";
 import { pinnedInstructionFiles } from "../agent/instruction-files.ts";
@@ -301,7 +302,10 @@ export class EnvironmentAgent {
     const envPromptParts = [
       ...parts,
       ...bindingParts(repository ? [repository] : [], ENV_AGENT_NAME, files),
-      framingPartFromTemplates(templates, PromptConsumer.Worker),
+      framingPartFromTemplates(
+        templates,
+        framingTemplate(PromptConsumer.Worker, ENV_AGENT_NAME),
+      ),
     ];
     const envPrompt = finalPrompt(envPromptParts);
     assert.ok(envPrompt !== null);

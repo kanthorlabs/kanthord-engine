@@ -212,7 +212,7 @@ function orderUnknown(): OperationError {
 interface WorkerAgentPrompt {
   compose(agentName: string, context: Context): Promise<PromptPartAnswer[]>;
   templates(context: Context): Promise<PromptTemplates>;
-  framing(context: Context): Promise<PromptPartAnswer>;
+  framing(agentName: string, context: Context): Promise<PromptPartAnswer>;
 }
 
 interface WorkerPromptTelemetry {

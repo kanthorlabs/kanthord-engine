@@ -26,7 +26,7 @@ export const unusedHostTools: HostTools = {
 };
 import { ChainLevel, type PromptPartAnswer } from "../agent/contract.ts";
 import { framingPart } from "../agent/prompt-files.ts";
-import { PromptConsumer } from "../agent/prompt-render.ts";
+import { framingTemplate, PromptConsumer } from "../agent/prompt-render.ts";
 import {
   SHIPPED_TEMPLATE_SET,
   SHIPPED_TEMPLATES,
@@ -51,8 +51,12 @@ export function twoAgentDeclarationOf(name: string): WorkerDeclaration | null {
 
 export const SETUP_PROMPT = "setup prompt";
 
-export function shippedFraming(): PromptPartAnswer {
-  return framingPart(SHIPPED_TEMPLATE_SET, PromptConsumer.Worker, null);
+export function shippedFraming(agentName = "swe@1"): PromptPartAnswer {
+  return framingPart(
+    SHIPPED_TEMPLATE_SET,
+    framingTemplate(PromptConsumer.Worker, agentName),
+    null,
+  );
 }
 
 export function memoryPromptTelemetry(): {

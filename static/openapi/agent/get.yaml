@@ -150,6 +150,7 @@ components:
                     type: string
                     enum:
                       - standard
+                      - coding
                       - role
                       - workbench
                       - instruction_file

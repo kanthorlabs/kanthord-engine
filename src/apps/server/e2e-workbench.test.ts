@@ -27,7 +27,11 @@ import {
   temporaryDirectory,
 } from "../../kernel/test-support.ts";
 import { isString } from "../../kernel/values.ts";
-import { AgentErrorCode, agentOperations } from "../../agent/contract.ts";
+import {
+  AgentErrorCode,
+  agentOperations,
+  PromptTemplate,
+} from "../../agent/contract.ts";
 import { loadPi } from "../../agent/pi.ts";
 import { REDACTION_LOG_MESSAGE, RestoreReason } from "../../agent/redaction.ts";
 import {
@@ -49,7 +53,7 @@ import {
   type WorkbenchModelRuntimeFactory,
 } from "../../workbench/index.ts";
 import { gatewayFixture } from "./test-support.ts";
-import { framing, PromptConsumer } from "../../agent/prompt-render.ts";
+import { framing } from "../../agent/prompt-render.ts";
 import { SHIPPED_TEMPLATES } from "../../agent/prompt-templates.ts";
 
 const AGENT = "swe@1";
@@ -756,7 +760,7 @@ test("a message runs the agent while a long poll follows the run to its end", as
   assert.ok(call.systemPrompt?.includes(SWE_AGENT_PROMPT));
   assert.ok(
     call.systemPrompt?.includes(
-      `${WORKBENCH_PROMPT}\n\n${framing(SHIPPED_TEMPLATES, PromptConsumer.Workbench)}`,
+      `${WORKBENCH_PROMPT}\n\n${framing(SHIPPED_TEMPLATES, PromptTemplate.FramingWorkbench)}`,
     ),
   );
   const [pin] = call.messages;

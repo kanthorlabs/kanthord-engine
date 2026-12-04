@@ -7,6 +7,8 @@ import {
   SWE_AGENT_PROMPT,
   SWE_ROLE_PROMPT,
 } from "./prompt-assets.ts";
+import { PromptTemplate } from "./contract.ts";
+import { SHIPPED_TEMPLATES } from "./prompt-templates.ts";
 
 const FORBIDDEN_ROLE_WORDS = /\b(worker|node branch|gate)\b/i;
 const LAST_RE_JUDGEMENT_ITEM = 7;
@@ -66,6 +68,20 @@ function judgementItemsOneToSeven(heading: string, section: string): string {
 }
 
 const SHARED_CODING_HEADINGS = ["## Code principles", "## Code", "## Tests"];
+const SWE_PROTOCOL_SENTENCES = [
+  "The worker runs the verifications after the turn.",
+  "The worker merges the base branch itself.",
+];
+const PROTOCOL_JUDGEMENT_ITEM = 8;
+
+function judgementItem(text: string, item: number): string {
+  const line = sectionsOf(text)
+    .get(JUDGEMENT_HEADING)
+    ?.split("\n")
+    .find((candidate) => candidate.startsWith(`${item}. `));
+  assert.ok(line, `missing judgement item ${item}`);
+  return line;
+}
 
 test("coding.md equals the three shared sections of swe@1.md and re@1.md", () => {
   assert.equal(
@@ -103,4 +119,18 @@ test("role/re@1.md equals re@1.md Role and Judgement items 1 to 7", () => {
 test("no Role holds the words worker, node branch or gate", () => {
   for (const role of [SWE_ROLE_PROMPT, RE_ROLE_PROMPT])
     assert.doesNotMatch(role, FORBIDDEN_ROLE_WORDS);
+});
+
+test("the framing templates hold the protocol text that leaves the Roles", () => {
+  for (const sentence of SWE_PROTOCOL_SENTENCES) {
+    assert.ok(SWE_AGENT_PROMPT.includes(sentence));
+    assert.ok(
+      SHIPPED_TEMPLATES[PromptTemplate.FramingWorker].includes(sentence),
+    );
+  }
+  const reviewer = SHIPPED_TEMPLATES[PromptTemplate.FramingReviewer];
+  assert.ok(
+    reviewer.includes(judgementItem(RE_AGENT_PROMPT, PROTOCOL_JUDGEMENT_ITEM)),
+  );
+  assert.ok(reviewer.includes(sectionsOf(RE_AGENT_PROMPT).get("## Findings")!));
 });

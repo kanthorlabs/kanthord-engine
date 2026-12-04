@@ -95,6 +95,7 @@ import {
 import {
   bindingParts,
   finalPrompt,
+  framingTemplate,
   type InstructionFilePart,
   PromptConsumer,
 } from "./prompt-render.ts";
@@ -309,6 +310,20 @@ function headPrompts(repository: RepositoryPrompts): {
   };
 }
 
+interface PromptBaseReader {
+  baseCommitOf(bindingId: string, context: Context): Promise<string>;
+  instructionFileOf: InstructionFileReader;
+}
+
+interface PromptRecordReader {
+  executionTraceOf(executionId: string): ExecutionTrace | null;
+  promptRecordOf(trace: ExecutionTrace, agentName: string): PromptRecord | null;
+}
+
+type ConfigurationDependent = {
+  kind: string;
+};
+
 export interface Dependencies {
   store: Store;
   config: AgentConfig;
@@ -325,22 +340,13 @@ export interface Dependencies {
     RepositoryPolicy,
     "binding_id" | "project_id" | "name" | "prompts"
   > | null;
-  promptBase: {
-    baseCommitOf(bindingId: string, context: Context): Promise<string>;
-    instructionFileOf: InstructionFileReader;
-  };
+  promptBase: PromptBaseReader;
   attemptPromptStackOf(
     tx: Transaction,
     nodeId: string,
     attempt: number | null,
   ): AttemptPromptStack;
-  promptRecords: {
-    executionTraceOf(executionId: string): ExecutionTrace | null;
-    promptRecordOf(
-      trace: ExecutionTrace,
-      agentName: string,
-    ): PromptRecord | null;
-  };
+  promptRecords: PromptRecordReader;
   providerHealthCheck: ProviderHealthCheckFn;
   providerCapability: ProviderCapabilityFn;
   toolDeclarations: ToolDeclarationsFn;
@@ -354,14 +360,22 @@ export const SelectionKind = {
   Invalid: "invalid",
 } as const;
 
-export type AgentSelectionResult =
-  | {
-      kind: typeof SelectionKind.Selected;
-      selection: AgentSelection;
-      enablement_id: string;
-    }
-  | { kind: typeof SelectionKind.Cooling; available_at: number }
-  | { kind: typeof SelectionKind.Invalid };
+interface SelectedAgent {
+  kind: typeof SelectionKind.Selected;
+  selection: AgentSelection;
+  enablement_id: string;
+}
+
+interface CoolingAgent {
+  kind: typeof SelectionKind.Cooling;
+  available_at: number;
+}
+
+interface InvalidAgent {
+  kind: typeof SelectionKind.Invalid;
+}
+
+export type AgentSelectionResult = SelectedAgent | CoolingAgent | InvalidAgent;
 
 function uniqueCredentials(selections: readonly AgentSelection[]): string[] {
   return [...new Set(selections.map(({ credential }) => credential))];
@@ -577,7 +591,7 @@ export class AgentComponent {
       throw configurationError(agentName, AgentErrorCode.ProviderRequired);
     const entries = this.dependencies.entriesOfAgent(tx, agentName);
     const dependents: Array<
-      { kind: string } | ReturnType<typeof bindingIdentity>
+      ConfigurationDependent | ReturnType<typeof bindingIdentity>
     > = [];
     const removed = new Set([providerName]);
     if (current.default_configuration.agent_provider === providerName)
@@ -1287,11 +1301,12 @@ export class AgentComponent {
 
   async promptFraming(
     consumer: PromptConsumer,
+    agentName: string,
     context: Context,
   ): Promise<PromptPartAnswer> {
     return framingPart(
       await this.templateSet(context),
-      consumer,
+      framingTemplate(consumer, agentName),
       this.agentDirectory(),
     );
   }
@@ -1379,7 +1394,7 @@ export class AgentComponent {
             caller.context,
           )),
           ...bindingParts(stack?.repositories ?? [], params.agent_name, files),
-          await this.promptFraming(consumer, caller.context),
+          await this.promptFraming(consumer, params.agent_name, caller.context),
         ];
         const final = finalPrompt(parts);
         return caller.commit((tx) => {

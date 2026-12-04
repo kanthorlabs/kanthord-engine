@@ -138,20 +138,21 @@ KanthorD reads only the one repository file that `prompts.instruction_file` of a
 `parts` holds the parts of the system prompt in reading order:
 
 1. `standard`: the file `base.md`, for every agent.
-2. `role`: the file `<agent-name>.md`, for example `swe@1.md`.
-3. `workbench`: the file `workbench.md`, only in the Workbench system prompt.
-4. For each repository binding, in binding order:
+2. `coding`: the file `coding.md`, only in the worker system prompt of `swe@1` and `re@1`.
+3. `role`: the file `role/<agent-name>.md` in the worker system prompt of `swe@1` and `re@1`, for example `role/swe@1.md`. Else the file `<agent-name>.md`, for example `swe@1.md` in the Workbench system prompt.
+4. `workbench`: the file `workbench.md`, only in the Workbench system prompt.
+5. For each repository binding, in binding order:
    1. `instruction_file`: the file that `prompts.instruction_file` names. An absent file adds no part.
    2. `repository`: the nonblank text of `prompts.repository`.
    3. `binding`: the nonblank text of `prompts.agents[<agent-name>]`.
-5. `framing`: the rendered framing template, `framing-worker` or `framing-workbench`. It closes the system prompt.
+6. `framing`: the rendered framing template. It closes the system prompt. The Workbench system prompt has `framing-workbench`. The worker system prompt has `framing-reviewer` for `re@1` and `framing-worker` for each other agent.
 
 Each part holds the following fields:
 
 | Part field   | Type and meaning                                                                                                                                                                                                                                                                              |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `layer`      | The prompt layer: `1` for `standard`, `role` and `workbench`, `2` for `instruction_file` and `repository`, `3` for `binding`. `null` for `framing`.                                                                                                                                           |
-| `part`       | One of `standard`, `role`, `workbench`, `instruction_file`, `repository`, `binding` and `framing`.                                                                                                                                                                                            |
+| `layer`      | The prompt layer: `1` for `standard`, `coding`, `role` and `workbench`, `2` for `instruction_file` and `repository`, `3` for `binding`. `null` for `framing`.                                                                                                                                 |
+| `part`       | One of `standard`, `coding`, `role`, `workbench`, `instruction_file`, `repository`, `binding` and `framing`.                                                                                                                                                                                  |
 | `name`       | The file name of a layer 1 part, for example `base.md`. The template name of `framing`. The repository name of a layer 2 or layer 3 part.                                                                                                                                                     |
 | `origin`     | `binary` for a shipped text, `file` for an override file, `database` for `repository` and `binding`, and `repository` for `instruction_file`.                                                                                                                                                 |
 | `path`       | The override path that the server looked up, also for `binary`. The repository path for `instruction_file`. `null` for `repository` and `binding`, and when `agent_directory` is empty.                                                                                                       |
@@ -162,11 +163,11 @@ Each part holds the following fields:
 | `state`      | `resolved`, or for an `instruction_file` part `unreachable` when the read of the remote fails or exceeds its deadline, and `invalid` when the file is too large, not UTF-8, unreadable or holds a control character. [`prompt resolve`](#prompt-resolve) also answers `changed`.              |
 | `text`       | The text of a `resolved` part. `null` otherwise.                                                                                                                                                                                                                                              |
 
-A file of the same name in `agent.prompt.agent_directory` replaces the shipped text. The default directory is `<data>/agents` on the server host.
+A file of the same relative name in `agent.prompt.agent_directory` replaces the shipped text, for example `role/swe@1.md` or `coding.md`. So an override file `swe@1.md` replaces only the Role of the Workbench system prompt. The default directory is `<data>/agents` on the server host.
 An empty `agent_directory` selects the shipped texts only.
 A part with a heading renders as the heading, a blank line and the text.
 `final` holds every part in reading order, and it is `null` when a part is not `resolved`. The `framing` part comes from the [prompt templates](#prompt-templates).
-The precedence is framing, then binding, then the stored repository prompt, then the instruction file, then workbench, then role, then standard. A later text governs an earlier one.
+The precedence is framing, then binding, then the stored repository prompt, then the instruction file, then workbench, then role, then coding, then standard. A later text governs an earlier one.
 With `--view final`, `parts` is absent.
 
 An override file that is not a regular UTF-8 file, exceeds 32768 bytes or holds a control character answers `409 agent.prompt.template_invalid`.
