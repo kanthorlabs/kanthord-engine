@@ -133,6 +133,7 @@ const LATE_SECRET = "Zx8qLm3Rt7Vb2Nw9Kp4Hs6Jd";
 const DEEP_NESTING = 5000;
 const OBSERVE_FAILED = "observe failed";
 const CHANGED_TEXT = "changed by observe";
+const SYSTEM_ROLE = "system";
 const CHANGED_TOKENS = 424242;
 const ECHO_COMMAND = "echo plain";
 const MESSAGE_ENTRY = "message";
@@ -2156,4 +2157,59 @@ test("observe: a tool input with K sits only in the assistant entry, and no tool
   assert.ok(entry.entry.type === MESSAGE_ENTRY);
   assert.equal(entry.entry.message.role, AgentMessageRole.Assistant);
   assert.equal(eventsOf(events, AgentEventType.ToolStart).length, SINGLE);
+});
+
+function bigIntTool(): ToolDefinition {
+  return {
+    name: WorkerTool.LinkUpdateList,
+    label: WorkerTool.LinkUpdateList,
+    description: "Give details that JSON cannot write.",
+    parameters: Type.Object({}),
+    async execute() {
+      return {
+        content: [{ type: "text", text: DONE_TEXT }],
+        details: { count: 1n },
+      };
+    },
+  } as unknown as ToolDefinition;
+}
+
+test("observe: an entry that JSON cannot copy ends the send with the failure internal, with one turn_end for each response and the later entries", async (t) => {
+  const events: AgentEvent[] = [];
+  const { run, scripted } = await openAndRun(t, {
+    script: [
+      fauxAssistantMessage(fauxToolCall(WorkerTool.LinkUpdateList, {}), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage(DONE_TEXT),
+    ],
+    consumerTools: [bigIntTool()],
+    observe: (event) => events.push(event),
+  });
+  const result = await run.send("hello", { work: null });
+  assert.equal(result.end, RunEnd.Failed);
+  assert.equal(result.failure?.kind, InternalFailure.Internal);
+  assert.equal(scripted.calls.length, PAIR);
+  assert.deepEqual(
+    eventsOf(events, AgentEventType.TurnEnd).map((event) => event.turn),
+    [SINGLE, PAIR],
+  );
+  assert.deepEqual(
+    eventsOf(events, AgentEventType.MessageEnd).map((event) => event.role),
+    [
+      AgentMessageRole.User,
+      AgentMessageRole.Assistant,
+      AgentMessageRole.ToolResult,
+      AgentMessageRole.Assistant,
+    ],
+  );
+  const roles = eventsOf(events, AgentEventType.Entry).flatMap((event) =>
+    event.entry.type === MESSAGE_ENTRY ? [event.entry.message.role] : [],
+  );
+  assert.deepEqual(roles, [
+    SYSTEM_ROLE,
+    AgentMessageRole.User,
+    AgentMessageRole.Assistant,
+    AgentMessageRole.Assistant,
+  ]);
 });

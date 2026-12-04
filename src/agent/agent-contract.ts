@@ -598,9 +598,11 @@ function buildRun(ctx: RunContext): AgentRun {
     observeFailure ??= errorText(error);
   }
 
-  function emit(event: AgentEvent): void {
+  function emit(build: () => AgentEvent | null): void {
     if (observe === undefined) return;
     try {
+      const event = build();
+      if (event === null) return;
       const returned: unknown = observe(event);
       if (returned instanceof Promise)
         void returned.catch(recordObserveFailure);
@@ -615,21 +617,21 @@ function buildRun(ctx: RunContext): AgentRun {
     const entries = session.sessionManager.getEntries().slice(sentEntries);
     sentEntries = count;
     for (const entry of entries) {
-      emit({ type: AgentEventType.Entry, entry: jsonCopy(entry) });
+      emit(() => ({ type: AgentEventType.Entry, entry: jsonCopy(entry) }));
       const role = messageRoleOf(entry);
       if (role === null) continue;
       if (role === AgentMessageRole.Assistant) assistantEntryId = entry.id;
-      emit({ type: AgentEventType.MessageEnd, role, entryId: entry.id });
+      emit(() => ({
+        type: AgentEventType.MessageEnd,
+        role,
+        entryId: entry.id,
+      }));
     }
   }
 
   const unsubscribeEvents = session.subscribe((event) => {
     emitEntries();
-    const forwarded = contractEvent(event, {
-      turn: turnCount,
-      assistantEntryId,
-    });
-    if (forwarded !== null) emit(forwarded);
+    emit(() => contractEvent(event, { turn: turnCount, assistantEntryId }));
   });
 
   const unsubscribeMessage = session.subscribe((event) => {
@@ -648,12 +650,12 @@ function buildRun(ctx: RunContext): AgentRun {
 
   timer.start(() => reach(BudgetLimit.Wall));
 
-  emit({
+  emit(() => ({
     type: AgentEventType.Session,
     id: session.sessionManager.getSessionId(),
     file: session.sessionManager.getSessionFile() ?? null,
     formatVersion,
-  });
+  }));
 
   function release(): void {
     closed = true;
