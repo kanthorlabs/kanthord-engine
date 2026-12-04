@@ -981,6 +981,7 @@ test("L6-U10: in examineChain, agent.open ends before verify.node starts", async
     ),
   );
   const events = stepEvents(records);
+  assert.ok(events.includes("agent.open:end"));
   assert.ok(events.includes("verify.node:start"));
   assert.ok(
     events.indexOf("agent.open:end") < events.indexOf("verify.node:start"),
