@@ -115,6 +115,7 @@ export interface Workspace {
 export const SessionKind = {
   NewFile: "new_file",
   Memory: "memory",
+  Directory: "directory",
 } as const;
 
 export interface NewFileSession {
@@ -126,7 +127,13 @@ export interface MemorySession {
   kind: typeof SessionKind.Memory;
 }
 
-export type SessionRecord = NewFileSession | MemorySession;
+export interface DirectorySession {
+  kind: typeof SessionKind.Directory;
+  directory: string;
+  id: string;
+}
+
+export type SessionRecord = NewFileSession | MemorySession | DirectorySession;
 
 export interface AgentInput {
   profile: ProfileName;
@@ -178,6 +185,10 @@ export interface AgentRun {
   endAfterTurn(): void;
   forceStop(): TurnEnd;
   close(): Promise<void>;
+  appendCustom(
+    customType: string,
+    data: unknown,
+  ): Promise<MessageRefusal | null>;
 }
 
 export class AgentOpenError extends Error {
@@ -202,6 +213,7 @@ const TOOL_CALL_PART = "toolCall";
 const TEXT_PART = "text";
 const NO_TEXT = "";
 const MESSAGE_REFUSED = "the message contains possible sensitive data";
+const CUSTOM_REFUSED = "contains possible sensitive data";
 const HOME_CREDENTIAL_PLACES: readonly (readonly string[])[] = [
   [".config", "kanthord"],
   [".pi", "agent"],
@@ -231,6 +243,10 @@ function sessionManagerOf(
     const stat = lstatSync(record.path, { throwIfNoEntry: false });
     assert.equal(stat, undefined, "session file already exists");
     return pi.SessionManager.open(record.path, dirname(record.path), cwd);
+  }
+  if (record.kind === SessionKind.Directory) {
+    assert.ok(record.directory);
+    return pi.SessionManager.create(cwd, record.directory, { id: record.id });
   }
   return pi.SessionManager.inMemory(cwd);
 }
@@ -285,6 +301,20 @@ async function messageRefusal(
   const scanned = options.work === null ? [text] : [text, options.work];
   const rule = await blockedRule(scanned, secrets);
   return rule === null ? null : { rule, reason: `${MESSAGE_REFUSED}: ${rule}` };
+}
+
+async function customRefusal(
+  customType: string,
+  data: unknown,
+  secrets: KnownSecrets,
+): Promise<MessageRefusal | null> {
+  const rule = await blockedRule(data, secrets);
+  return rule === null
+    ? null
+    : {
+        rule,
+        reason: `the custom entry ${customType} ${CUSTOM_REFUSED}: ${rule}`,
+      };
 }
 
 interface RunContext {
@@ -559,6 +589,16 @@ function buildRun(ctx: RunContext): AgentRun {
       activeCleanup = ctx;
       await closeRuntime(runtime, ctx);
       activeCleanup = null;
+    },
+
+    async appendCustom(
+      customType: string,
+      data: unknown,
+    ): Promise<MessageRefusal | null> {
+      const refusal = await customRefusal(customType, data, secrets);
+      if (refusal !== null) return refusal;
+      session.sessionManager.appendCustomEntry(customType, data);
+      return null;
     },
   };
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -103,6 +104,17 @@ const TURN_LIMIT = 2;
 const MSG_RETRYABLE = "Too Many Requests";
 const LARGE_TURN_LIMIT = 4;
 const LARGE_OUTPUT_COMMAND = "head -c 60000 /dev/zero | tr '\\0' a";
+const SESSION_ID = "session-1";
+const NO_ENTRIES = 0;
+const SESSION_FILE_SUFFIX = `_${SESSION_ID}.jsonl`;
+const SESSION_HEADER = "session";
+const CUSTOM_ENTRY = "custom";
+const PINNED_CONTEXT_TYPE = "kanthord.pinned_context";
+const PINNED_CONTEXT_DATA = { part: "system_prompt" };
+const CUSTOM_REFUSED =
+  "the custom entry kanthord.pinned_context contains possible sensitive data: llm_credential";
+const CUSTOM_SCAN_FAILED =
+  "the custom entry kanthord.pinned_context contains possible sensitive data: scan_failed";
 
 const PI_ROOT = temporaryDirectory();
 const PI_DIRECTORY = join(PI_ROOT, "pi");
@@ -1088,6 +1100,133 @@ test("L6-U3: TurnEnd.complete is false when the last reply with the stop reason 
   const second = await run.send("again", { work: null });
   assert.equal(second.end, RunEnd.BudgetEnd);
   assert.equal(second.complete, false);
+});
+
+interface SessionFileEntry {
+  type: string;
+  id: string;
+  cwd?: string;
+  customType?: string;
+  data?: unknown;
+}
+
+function directorySessionEntries(directory: string): SessionFileEntry[] {
+  const files = readdirSync(directory);
+  assert.equal(files.length, SINGLE);
+  const [file] = files;
+  assert.ok(file !== undefined && file.endsWith(SESSION_FILE_SUFFIX));
+  return readFileSync(join(directory, file), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as SessionFileEntry);
+}
+
+async function openInDirectory(
+  t: TestContext,
+  options: InputOptions,
+): Promise<{
+  run: AgentRun;
+  scripted: ReturnType<typeof scriptedProvider>;
+  directory: string;
+  cwd: string;
+}> {
+  const { agentInput, scripted } = await makeInput(t, options);
+  const directory = join(agentInput.workspace.cwd, "..", "sessions");
+  const opened = await openAgent({
+    ...agentInput,
+    session: { kind: SessionKind.Directory, directory, id: SESSION_ID },
+  });
+  assert.equal(opened.kind, AgentOpenKind.Opened);
+  const { run } = opened as AgentOpened;
+  stopAfter(t, () => run.close());
+  return { run, scripted, directory, cwd: agentInput.workspace.cwd };
+}
+
+test("the session kind directory writes the session file with the session id in the directory", async (t) => {
+  const { run, directory, cwd } = await openInDirectory(t, {
+    script: [fauxAssistantMessage(DONE_TEXT)],
+  });
+  const result = await run.send("hello", { work: null });
+  assert.equal(result.end, RunEnd.Completed);
+  await run.close();
+  const [header] = directorySessionEntries(directory);
+  assert.equal(header?.type, SESSION_HEADER);
+  assert.equal(header?.id, SESSION_ID);
+  assert.equal(header?.cwd, cwd);
+});
+
+test("the session kind directory with an empty directory throws agent.open_failed", async (t) => {
+  const { agentInput, scripted } = await makeInput(t);
+  await assert.rejects(
+    () =>
+      openAgent({
+        ...agentInput,
+        session: { kind: SessionKind.Directory, directory: "", id: SESSION_ID },
+      }),
+    (err: unknown) => {
+      assert.ok(err instanceof AgentOpenError);
+      assert.equal(err.code, CODE_OPEN_FAILED);
+      return true;
+    },
+  );
+  assert.equal(scripted.calls.length, NO_CALLS);
+});
+
+test("L6-U5: appendCustom with no finding writes the custom entry, returns null, and the model gets no custom entry", async (t) => {
+  const { run, scripted, directory } = await openInDirectory(t, {
+    script: [fauxAssistantMessage(DONE_TEXT)],
+  });
+  assert.equal(
+    await run.appendCustom(PINNED_CONTEXT_TYPE, PINNED_CONTEXT_DATA),
+    null,
+  );
+  await run.send("hello", { work: null });
+  await run.close();
+  const custom = directorySessionEntries(directory).filter(
+    (entry) => entry.type === CUSTOM_ENTRY,
+  );
+  assert.equal(custom.length, SINGLE);
+  assert.equal(custom[0]?.customType, PINNED_CONTEXT_TYPE);
+  assert.deepEqual(custom[0]?.data, PINNED_CONTEXT_DATA);
+  const [call] = scripted.calls;
+  assert.ok(call);
+  assert.ok(!JSON.stringify(call).includes(PINNED_CONTEXT_TYPE));
+  assert.ok(!JSON.stringify(call.messages).includes(PINNED_CONTEXT_DATA.part));
+});
+
+test("L6-U5: appendCustom refuses a string of data with K and a failed scan, and pi writes no entry", async (t) => {
+  const source = { fail: false };
+  const { run, scripted, directory } = await openInDirectory(t, {
+    script: [fauxAssistantMessage(DONE_TEXT)],
+    knownSecrets: async () => {
+      if (source.fail) throw new Error("holder unavailable");
+      return [K];
+    },
+  });
+  const found = await run.appendCustom(PINNED_CONTEXT_TYPE, {
+    part: PINNED_CONTEXT_DATA.part,
+    nested: { list: [`key ${K}`] },
+  });
+  source.fail = true;
+  const failed = await run.appendCustom(
+    PINNED_CONTEXT_TYPE,
+    PINNED_CONTEXT_DATA,
+  );
+  source.fail = false;
+  assert.deepEqual(found, {
+    rule: SensitiveRule.LlmCredential,
+    reason: CUSTOM_REFUSED,
+  });
+  assert.deepEqual(failed, { rule: SCAN_FAILED, reason: CUSTOM_SCAN_FAILED });
+  await run.send("hello", { work: null });
+  await run.close();
+  const entries = directorySessionEntries(directory);
+  assert.equal(
+    entries.filter((entry) => entry.type === CUSTOM_ENTRY).length,
+    NO_ENTRIES,
+  );
+  assert.ok(!JSON.stringify(entries).includes(K));
+  assert.equal(scripted.calls.length, SINGLE);
 });
 
 function failAtAbort(): FauxResponseStep {
