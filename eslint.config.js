@@ -268,6 +268,7 @@ const noInlineObjectTypeFiles = [
   "src/worker/unit/step-setup-entries.ts",
   "src/worker/unit/step-setup-entries-host.ts",
   "src/worker/unit/worker-ports.ts",
+  "src/kernel/process-group.ts",
 ];
 
 export const kanthordPlugin = {
