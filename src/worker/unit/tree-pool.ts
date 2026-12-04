@@ -17,6 +17,7 @@ import {
   writePrivate,
 } from "../../kernel/files.ts";
 import {
+  deadlineEnded,
   GitState,
   normaliseGitState,
   writeConfigTemplate,
@@ -277,7 +278,7 @@ export async function prepareTree(
       reused = true;
     }
   } catch (error) {
-    if (context.signal.aborted) throw error;
+    if (context.signal.aborted || deadlineEnded(error)) throw error;
   }
   if (reused) return { source: TreeSource.Pool };
   pool.remove(target);

@@ -48,6 +48,7 @@ import {
 import { verificationCommands } from "./review-scope.ts";
 import { CODER_REPORT_SUBJECT } from "./coder-report.ts";
 
+const TREE_PREPARED = "tree prepared";
 const FIRST_ROUND = {
   round: 1,
   final: false,
@@ -1146,5 +1147,74 @@ test("a binding with no review-base commit gives the full change", async (t) => 
       .filter((entry) => entry.message === OFF_HISTORY)
       .map((entry) => (entry.fields as { binding: string }).binding),
     ["web"],
+  );
+});
+
+test("regression: a review scope read after the wall deadline ends the preparation with assessment_absent and not an assertion failure", async (t) => {
+  const state = temporary(t);
+  const repo = await roundOrigin(state, "repo");
+  const head = await repo.commit("change.md");
+  await repo.checkout("main");
+  const repository = { ...repositorySetup(), address: repo.origin };
+  const setup = anthropicSetup({
+    intent: ExecutionIntent.Implement,
+    repositories: [repository],
+  });
+  const claim = {
+    execution_id: setup.execution_id,
+    node_id: createIdentity("node"),
+    attempt: 1,
+    pinned_revision: 1,
+    node_branch: "kanthord/node_01ARZ3NDEKTSV4RRFFQ69G5FAA",
+    created_at: Date.now(),
+    expired_at: Date.now() + 60000,
+    trace_id: "trace",
+    root_span_id: "1".repeat(16),
+  };
+  const evidence = [
+    {
+      id: "evidence_1",
+      assets: [
+        {
+          id: createIdentity("evidence_asset"),
+          kind: "repository",
+          address: {
+            kind: "repository",
+            binding_id: repository.binding_id,
+            commit: head,
+          },
+        },
+      ],
+    },
+  ] as Evidence[];
+  const run = new ExecutionRun({
+    claim,
+    clients: {} as MethodClients,
+    credentials: { release: async () => {} },
+    context: background,
+  });
+  const passed = claim.expired_at + 1;
+  t.mock.method(run, "log", (message: string) => {
+    if (message === TREE_PREPARED) t.mock.method(Date, "now", () => passed);
+  });
+  stopAfter(t, () => run.dispose());
+  await assert.rejects(
+    prepareEvaluation(
+      {
+        setup,
+        claim,
+        workspaces: WorkspaceRoot.open(join(state, "workspaces")),
+        transport: localTransport,
+        sshAccess: everyBindingSshAccess,
+        env: hostEnvironment(),
+      },
+      run,
+      ExecutionIntent.Implement,
+      evidence,
+      FIRST_ROUND,
+    ),
+    (error) =>
+      error instanceof ExecutionStop &&
+      error.reason === EndReason.AssessmentAbsent,
   );
 });

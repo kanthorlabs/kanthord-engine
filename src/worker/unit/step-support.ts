@@ -18,6 +18,7 @@ import {
   type ExaminePorts,
   PortResultKind,
 } from "./foundry-ports.ts";
+import { deadlineEnded } from "./local-git.ts";
 
 export function wallDeadlineOf(
   ctx: Pick<ExecutionCtx, "claim" | "setup">,
@@ -99,6 +100,20 @@ export async function budgetMapped<S, R>(
   } catch (error) {
     if (endedByBudget(io, error)) return budgetEnd(scope);
     throw error;
+  }
+}
+
+export async function wallDeadlineMapped<S, R>(
+  io: Pick<BudgetIo, "budget">,
+  scope: S,
+  work: () => Promise<R>,
+): Promise<R | BudgetEndResult<S>> {
+  try {
+    return await work();
+  } catch (error) {
+    if (!deadlineEnded(error)) throw error;
+    io.budget.wallDeadlineReached();
+    return budgetEnd(scope);
   }
 }
 

@@ -13,7 +13,11 @@ import {
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { simpleGit } from "simple-git";
-import { background, CancellationContext } from "../../kernel/context.ts";
+import {
+  background,
+  CancellationContext,
+  DeadlineExceeded,
+} from "../../kernel/context.ts";
 import { hostEnvironment, temporary } from "../../kernel/test-support.ts";
 import { PoolClass, prepareTree, repoKeyOf, TreePool } from "./tree-pool.ts";
 import { TreeSource } from "./foundry-ports.ts";
@@ -407,6 +411,20 @@ test("a failed reuse in an aborted context throws and clones nothing", async (t)
     ),
   );
   assert.deepEqual(calls, ["reuse"]);
+});
+
+test("regression: a reuse that ends at the wall deadline throws, keeps the taken tree and clones nothing", async (t) => {
+  const removed: string[] = [];
+  const at = await gitTree(t, removed);
+  const calls: string[] = [];
+  await assert.rejects(
+    preparation(at, calls, async () => {
+      throw new DeadlineExceeded();
+    }),
+    DeadlineExceeded,
+  );
+  assert.deepEqual(calls, ["reuse"]);
+  assert.deepEqual(removed, []);
 });
 
 async function retakenWith(

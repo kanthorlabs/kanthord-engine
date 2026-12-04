@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type Context, DeadlineExceeded } from "../../kernel/context.ts";
+import type { Context } from "../../kernel/context.ts";
 import {
   DEVCONTAINER_FILE,
   type Environment,
@@ -27,13 +27,14 @@ import {
   checkoutDetached,
   cloneLocal,
   commitOf,
+  deadlineEnded,
   excludeUntracked,
   fileAtRevision,
   type GitCall,
-  gitTimedOut,
   headCommit,
   ignoredPaths,
   restoreTracked,
+  timeLeft,
   trackedChanges,
 } from "./local-git.ts";
 import {
@@ -133,24 +134,20 @@ export interface SetupFailure {
 
 export type SetupResult = SetupPass | SetupBudgetEnd | SetupFailure;
 
-const NO_TIME_LEFT = 0;
-
 function remaining(input: SetupInput): number {
-  const left = input.deadline - Date.now();
-  if (left <= NO_TIME_LEFT) throw new DeadlineExceeded();
-  return left;
+  return timeLeft(input.deadline);
 }
 
 const BUDGET_END: SetupBudgetEnd = { end: SetupEnd.BudgetEnd };
 
-async function untilDeadline<T, E>(
+export async function untilDeadline<T, E>(
   work: () => Promise<T>,
   ended: E,
 ): Promise<T | E> {
   try {
     return await work();
   } catch (error) {
-    if (error instanceof DeadlineExceeded || gitTimedOut(error)) return ended;
+    if (deadlineEnded(error)) return ended;
     throw error;
   }
 }
