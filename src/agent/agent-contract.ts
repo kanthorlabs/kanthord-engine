@@ -980,7 +980,7 @@ async function openSteps(
   const promptDigest = systemPromptDigest(input.systemPrompt);
   const inputContext: Context = {
     signal: input.signal,
-    deadline: input.budget.deadline,
+    deadline: null,
   };
   const pi = await withDeadline(loadPi(), inputContext);
   const processes = new ToolProcesses(
