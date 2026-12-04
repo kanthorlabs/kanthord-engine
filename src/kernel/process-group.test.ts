@@ -5,10 +5,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   FREEZE_PASSES_MAX,
   killChildTree,
+  killProcessGroup,
   killProcessTree,
   type ProcessRow,
   type ProcessSystem,
   procStatRow,
+  psRow,
 } from "./process-group.ts";
 import { killIfPresent, stopAfter } from "./test-support.ts";
 
@@ -38,8 +40,14 @@ const ownRow: ProcessRow = {
   pid: process.pid,
   ppid: process.ppid,
   group: OWN_GROUP,
+  exited: false,
 };
-const leaderRow: ProcessRow = { pid: LEADER, ppid: 1, group: LEADER };
+const leaderRow: ProcessRow = {
+  pid: LEADER,
+  ppid: 1,
+  group: LEADER,
+  exited: false,
+};
 
 function recordingSystem(tables: (() => ProcessRow[])[]) {
   const signals: string[] = [];
@@ -66,9 +74,9 @@ test("the tree kill never signals its own group, also when a descendant joins it
     () => [
       ownRow,
       leaderRow,
-      { pid: CHILD, ppid: LEADER, group: OWN_GROUP },
-      { pid: GRANDCHILD, ppid: CHILD, group: GRANDCHILD },
-      { pid: FOREIGN, ppid: 1, group: FOREIGN },
+      { pid: CHILD, ppid: LEADER, group: OWN_GROUP, exited: false },
+      { pid: GRANDCHILD, ppid: CHILD, group: GRANDCHILD, exited: false },
+      { pid: FOREIGN, ppid: 1, group: FOREIGN, exited: false },
     ],
   ]);
   killProcessTree(LEADER, system);
@@ -94,7 +102,11 @@ test("a failed table read kills the leader group and throws the read error", () 
 test("a group that a descendant forks during the freeze is stopped and killed", () => {
   const { system, signals } = recordingSystem([
     () => [ownRow, leaderRow],
-    () => [ownRow, leaderRow, { pid: FORKED, ppid: LEADER, group: FORKED }],
+    () => [
+      ownRow,
+      leaderRow,
+      { pid: FORKED, ppid: LEADER, group: FORKED, exited: false },
+    ],
   ]);
   killProcessTree(LEADER, system);
   assert.deepEqual(signals, [
@@ -110,7 +122,11 @@ test("a tree that still forks after the pass limit is killed with one more read 
   const { system, signals, reads } = recordingSystem([
     () => {
       next += 1;
-      return [ownRow, leaderRow, { pid: next, ppid: LEADER, group: next }];
+      return [
+        ownRow,
+        leaderRow,
+        { pid: next, ppid: LEADER, group: next, exited: false },
+      ];
     },
   ]);
   assert.throws(
@@ -132,7 +148,11 @@ test("a table read error after a stop still kills the stopped group and throws b
     readTable: () => {
       reads += 1;
       if (reads > FIRST_READ) throw readFailure;
-      return [ownRow, leaderRow, { pid: CHILD, ppid: LEADER, group: CHILD }];
+      return [
+        ownRow,
+        leaderRow,
+        { pid: CHILD, ppid: LEADER, group: CHILD, exited: false },
+      ];
     },
     signalGroup: (group, signal) => {
       signals.push(`${signal} ${group}`);
@@ -156,8 +176,8 @@ test("an absent group is no failure, one failure throws itself and two throw an 
   const table = () => [
     ownRow,
     leaderRow,
-    { pid: CHILD, ppid: LEADER, group: CHILD },
-    { pid: GRANDCHILD, ppid: LEADER, group: GRANDCHILD },
+    { pid: CHILD, ppid: LEADER, group: CHILD, exited: false },
+    { pid: GRANDCHILD, ppid: LEADER, group: GRANDCHILD, exited: false },
   ];
   const failing = (codes: Record<number, string>): ProcessSystem => ({
     readTable: table,
@@ -186,9 +206,13 @@ test("regression: a group whose last process exits between the freeze and the ki
   const live = () => [
     ownRow,
     leaderRow,
-    { pid: CHILD, ppid: LEADER, group: CHILD },
+    { pid: CHILD, ppid: LEADER, group: CHILD, exited: false },
   ];
-  const exited = () => [ownRow, leaderRow];
+  const exited = () => [
+    ownRow,
+    leaderRow,
+    { pid: CHILD, ppid: LEADER, group: CHILD, exited: true },
+  ];
   const { system, signals } = recordingSystem([live, live, exited]);
   const refusing: ProcessSystem = {
     readTable: system.readTable,
@@ -204,6 +228,74 @@ test("regression: a group whose last process exits between the freeze and the ki
     `${KILL} ${LEADER}`,
     `${KILL} ${CHILD}`,
   ]);
+});
+
+test("regression: a process in exit still owns its child groups and the tree kill stops and kills them", () => {
+  const { system, signals } = recordingSystem([
+    () => [
+      ownRow,
+      leaderRow,
+      { pid: CHILD, ppid: LEADER, group: CHILD, exited: true },
+      { pid: GRANDCHILD, ppid: CHILD, group: GRANDCHILD, exited: false },
+    ],
+  ]);
+  killProcessTree(LEADER, system);
+  assert.deepEqual(signals, [
+    `${STOP} ${LEADER}`,
+    `${STOP} ${CHILD}`,
+    `${STOP} ${GRANDCHILD}`,
+    `${KILL} ${LEADER}`,
+    `${KILL} ${CHILD}`,
+    `${KILL} ${GRANDCHILD}`,
+  ]);
+});
+
+test("regression: a ps line of a process in exit or a zombie stays in the table and is marked exited", () => {
+  assert.deepEqual(psRow("31368 31367 31368 ?Es"), {
+    pid: 31368,
+    ppid: 31367,
+    group: 31368,
+    exited: true,
+  });
+  assert.equal(psRow("31369 31368 31369 Z")?.exited, true);
+  assert.equal(psRow("31370 31368 31370 Ss+")?.exited, false);
+  assert.equal(psRow(""), null);
+});
+
+test("regression: a group kill that EPERM refuses is no failure when the group holds only exited processes, and fails when a live process remains", () => {
+  const refusing = (exited: boolean): ProcessSystem => ({
+    readTable: () => [
+      ownRow,
+      { pid: CHILD, ppid: LEADER, group: CHILD, exited },
+    ],
+    signalGroup: () => {
+      throw errorWithCode("EPERM");
+    },
+  });
+  killProcessGroup(CHILD, refusing(true));
+  assert.throws(() => killProcessGroup(CHILD, refusing(false)), /EPERM/);
+  assert.throws(
+    () =>
+      killProcessGroup(CHILD, {
+        readTable: () => [ownRow],
+        signalGroup: () => {
+          throw errorWithCode("ESRCH");
+        },
+      }),
+    /ESRCH/,
+  );
+});
+
+test("regression: killProcessGroup of an exited child that node has not reaped is no failure", () => {
+  const child = spawn("/bin/sh", ["-c", "exit 0"], {
+    detached: true,
+    stdio: "ignore",
+  });
+  assert.ok(child.pid);
+  for (let poll = 0; poll < START_POLLS; poll += 1)
+    if (processState(child.pid).startsWith(ZOMBIE_STATE)) break;
+  assert.ok(processState(child.pid).startsWith(ZOMBIE_STATE));
+  killProcessGroup(child.pid);
 });
 
 test("a kill after the leader exited signals only the leader group and walks no table", () => {

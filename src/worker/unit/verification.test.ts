@@ -725,8 +725,8 @@ suite("verification commands", { concurrency: SUITE_CONCURRENCY }, () => {
       if (!existsSync(leaderFile)) return [];
       const leader = Number(readFileSync(leaderFile, "utf8"));
       return [
-        { pid: leader, ppid: INIT_PID, group: ABSENT_GROUP },
-        { pid: ABSENT_PROCESS, ppid: INIT_PID, group: leader },
+        { pid: leader, ppid: INIT_PID, group: ABSENT_GROUP, exited: false },
+        { pid: ABSENT_PROCESS, ppid: INIT_PID, group: leader, exited: false },
       ];
     });
     const run = await runVerificationsWithOutput({
