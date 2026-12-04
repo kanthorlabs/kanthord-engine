@@ -8,6 +8,7 @@ export const COMMAND_LIMIT_MS = 600000;
 export interface RunBudget {
   deadline: number | null;
   usd: number | null;
+  turns?: number;
 }
 
 export class WallTimer {

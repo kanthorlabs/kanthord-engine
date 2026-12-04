@@ -196,6 +196,13 @@ const ABORTED = "aborted";
 const PROVIDER_ERROR = "error";
 const ASSISTANT_ROLE = "assistant";
 const MESSAGE_END = "message_end";
+const TURN_END = "turn_end";
+const ABORTED_RESPONSE = "aborted";
+const INTERRUPTED_STOPS: readonly string[] = [PROVIDER_ERROR, ABORTED_RESPONSE];
+const COMPLETE_STOP = "stop";
+const TOOL_CALL_PART = "toolCall";
+const TEXT_PART = "text";
+const NO_TEXT = "";
 const MESSAGE_REFUSED = "the message contains possible sensitive data";
 const HOME_CREDENTIAL_PLACES: readonly (readonly string[])[] = [
   [".config", "kanthord"],
@@ -236,6 +243,15 @@ function lastAssistantOf(
   return messages.findLast(
     (m): m is AssistantMessage =>
       (m as AssistantMessage).role === ASSISTANT_ROLE,
+  );
+}
+
+function completeReply(messages: readonly AgentMessage[]): boolean {
+  const last = lastAssistantOf(messages);
+  if (last === undefined || last.stopReason !== COMPLETE_STOP) return false;
+  if (last.content.some((part) => part.type === TOOL_CALL_PART)) return false;
+  return last.content.some(
+    (part) => part.type === TEXT_PART && part.text.trim() !== NO_TEXT,
   );
 }
 
@@ -282,6 +298,7 @@ interface RunContext {
   processes: ToolProcesses;
   timer: WallTimer;
   usdTracker: UsdTracker;
+  turnLimit: number | undefined;
   model: Model<Api>;
   promptDigest: string;
   inputSignal: AbortSignal;
@@ -298,6 +315,7 @@ function buildRun(ctx: RunContext): AgentRun {
     processes,
     timer,
     usdTracker,
+    turnLimit,
     model,
     promptDigest,
     inputSignal,
@@ -307,6 +325,7 @@ function buildRun(ctx: RunContext): AgentRun {
   const session = runtime.session;
   let totals: RunTotals = zeroTotals();
   let budgetReached: BudgetLimit | null = null;
+  let turnCount = 0;
   let failedBeforeLimit = false;
   let failedBeforeStop = false;
   let assistantBeforeSend: AssistantMessage | undefined;
@@ -323,6 +342,7 @@ function buildRun(ctx: RunContext): AgentRun {
 
   const originalFinishTurn = session.agent.finishTurn;
   session.agent.finishTurn = async (turn, signal) => {
+    reachTurnsAfter(turn.message);
     if (endAfterTurnFlag || budgetReached !== null || inputSignal.aborted)
       return { action: "end" };
     return (await originalFinishTurn?.(turn, signal)) ?? undefined;
@@ -343,6 +363,33 @@ function buildRun(ctx: RunContext): AgentRun {
     if (sending) void session.abort();
   }
 
+  function turnsReachedAt(count: number): boolean {
+    return (
+      turnLimit !== undefined &&
+      count >= turnLimit &&
+      budgetReached === null &&
+      !inputSignal.aborted
+    );
+  }
+
+  function reachTurnsAfter(message: AssistantMessage): void {
+    if (!turnsReachedAt(turnCount + 1)) return;
+    budgetReached = BudgetLimit.Turns;
+    if (sending && INTERRUPTED_STOPS.includes(message.stopReason))
+      void session.abort();
+  }
+
+  function countTurn(): void {
+    turnCount += 1;
+    if (!turnsReachedAt(turnCount)) return;
+    budgetReached = BudgetLimit.Turns;
+    if (sending) void session.abort();
+  }
+
+  const unsubscribeTurns = session.subscribe((event) => {
+    if (event.type === TURN_END) countTurn();
+  });
+
   const unsubscribeMessage = session.subscribe((event) => {
     if (event.type !== MESSAGE_END) return;
     if (event.message.role !== ASSISTANT_ROLE) return;
@@ -361,6 +408,7 @@ function buildRun(ctx: RunContext): AgentRun {
   function release(): void {
     closed = true;
     unsubscribeMessage();
+    unsubscribeTurns();
     unsubscribeSignal[Symbol.dispose]();
     timer.dispose();
     processes.killAll();
@@ -381,6 +429,7 @@ function buildRun(ctx: RunContext): AgentRun {
       failure: { internal: true, reason: await scannedReason(reason, secrets) },
       refusal: null,
       text: currentText(),
+      complete: completeReply(session.messages),
       totals,
       warnings: takeWarnings(),
     });
@@ -408,6 +457,7 @@ function buildRun(ctx: RunContext): AgentRun {
         },
         refusal: null,
         text: currentText(),
+        complete: completeReply(session.messages),
         totals,
         warnings: takeWarnings(),
       };
@@ -418,6 +468,7 @@ function buildRun(ctx: RunContext): AgentRun {
       failure: null,
       refusal: null,
       text: currentText(),
+      complete: completeReply(session.messages),
       totals,
       warnings: takeWarnings(),
     });
@@ -430,6 +481,7 @@ function buildRun(ctx: RunContext): AgentRun {
       failure: null,
       refusal,
       text: currentText(),
+      complete: completeReply(session.messages),
       totals,
       warnings: takeWarnings(),
     });
@@ -442,6 +494,7 @@ function buildRun(ctx: RunContext): AgentRun {
       failure: null,
       refusal: null,
       text: currentText(),
+      complete: completeReply(session.messages),
       totals,
       warnings: takeWarnings(),
     });
@@ -699,6 +752,7 @@ async function openSteps(
     processes,
     timer: new WallTimer(input.budget.deadline),
     usdTracker: new UsdTracker(input.budget.usd),
+    turnLimit: input.budget.turns,
     model: input.model.model,
     promptDigest,
     inputSignal: input.signal,
