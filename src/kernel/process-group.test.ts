@@ -420,6 +420,17 @@ test("regression: the kill of a group that holds only a zombie process is no fai
   killProcessTree(zombie);
 });
 
+test("regression: a Linux stat line marks the states Z and X as exited and a live state with a ) in the name as live", () => {
+  assert.equal(procStatRow("4242 (node) Z 4200 4100").exited, true);
+  assert.equal(procStatRow("4242 (node) X 4200 4100").exited, true);
+  assert.deepEqual(procStatRow("4242 (a) (Z) b) R 4200 4100"), {
+    pid: 4242,
+    ppid: 4200,
+    group: 4100,
+    exited: false,
+  });
+});
+
 test("a stat line with no name end is refused", () => {
   assert.throws(() => procStatRow("4242 node S 4200 4100"));
 });
