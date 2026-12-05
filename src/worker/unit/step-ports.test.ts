@@ -23,7 +23,9 @@ import {
   type MethodClaim,
 } from "./execution-stop.ts";
 import {
+  type AgentOpenRequest,
   type CommandTree,
+  type ImplementHostPorts,
   type ImplementPorts,
   type PortResult,
   PortResultKind,
@@ -31,6 +33,8 @@ import {
 import type { MethodClients } from "./method-clients.ts";
 import { fetchAtRelease } from "./base-refresh.ts";
 import { releaseVerify } from "./step-release-verify.ts";
+import { agentOpenImplement } from "./step-agent-open.ts";
+import type { ExecutionCtx } from "./chain.ts";
 import type { StartState } from "./steps-implement.ts";
 import type { HostInput } from "./chain-host.ts";
 import { TreeSource } from "./foundry-ports.ts";
@@ -38,6 +42,7 @@ import type { WorkspaceRoot } from "./workspace.ts";
 import { workerPorts } from "./worker-ports.ts";
 
 const WALL_TIME_MS = 60000;
+const ONE_OPEN = 1;
 const FAILED_CODE = "repository.connector.git_failed";
 const FAILED: PortResult<never> = {
   kind: PortResultKind.Failed,
@@ -196,4 +201,30 @@ test("a base fetch that git refuses stops with the redacted git detail and the f
       return true;
     },
   );
+});
+
+test("agent.open of implement with a port that answers the budget end returns the budget end and writes no agent", async (t) => {
+  const h = harness(t, {});
+  const requests: AgentOpenRequest[] = [];
+  const io = {
+    ...h.io,
+    ports: {
+      ...h.io.ports,
+      agent: {
+        open: async (request: AgentOpenRequest) => {
+          requests.push(request);
+          return { kind: PortResultKind.BudgetEnd } as const;
+        },
+      },
+    } as ImplementHostPorts,
+  } satisfies FoundryIo<ImplementHostPorts>;
+  const scope = { unit: "implement" };
+  const ctx = {
+    claim: h.claim,
+    setup: {},
+    workspace: { checkouts: [] },
+  } as unknown as Pick<ExecutionCtx, "claim" | "setup" | "workspace">;
+  const result = await agentOpenImplement.run(ctx, scope, io);
+  assert.deepEqual(result, { kind: StepKind.BudgetEnd, patch: {}, scope });
+  assert.equal(requests.length, ONE_OPEN);
 });
