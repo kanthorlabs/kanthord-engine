@@ -535,9 +535,9 @@ function fakeOps(fixture, s, options) {
 
 function judgeAgent(options = {}) {
   const calls = [];
-  const runAgent = (argv, stderrPath) => {
+  const runAgent = (argv, stderrPath, wrapper) => {
     calls.push(argv);
-    options.onCall?.(argv);
+    options.onCall?.(argv, wrapper);
     const option = (name) => argv[argv.indexOf(name) + 1];
     writeFileSync(stderrPath, "");
     writeFileSync(option("--session"), "{}\n");
@@ -602,7 +602,7 @@ async function evaluate(t, options = {}) {
       ops,
       refresh: async () => {},
       runAgent: agent.runAgent,
-      makeWrapper: () => ({ probe: () => null }),
+      makeWrapper: () => ({ probe: () => null, run: options.wrapperRun }),
     }),
   );
   const results = join(fixture.runs, options.id ?? "c1");
@@ -1826,4 +1826,62 @@ test("L7: no kanthord child gets a GitHub token variable", (t) => {
       name,
     );
   }
+});
+
+test("L7: the judge call unsets each GitHub token variable in its bwrap arguments", async (t) => {
+  const spawned = [];
+  const run = await evaluate(t, {
+    wrapperRun: (nodeExec, bin, cmdArgs) => {
+      spawned.push([nodeExec, bin, ...cmdArgs]);
+      return Promise.resolve({ status: 0 });
+    },
+    judge: {
+      onCall: (argv, wrapper) =>
+        wrapper.run(process.execPath, "kanthord", argv, {}, [], undefined),
+    },
+  });
+  assert.equal(run.value, 0, run.stderr);
+  assert.equal(spawned.length, run.agent.calls.length);
+  for (const [index, line] of spawned.entries()) {
+    assert.deepEqual(line.slice(0, 8), [
+      "--unsetenv",
+      "GH_TOKEN",
+      "--unsetenv",
+      "GITHUB_TOKEN",
+      "--unsetenv",
+      "GH_ENTERPRISE_TOKEN",
+      "--unsetenv",
+      "GITHUB_ENTERPRISE_TOKEN",
+    ]);
+    assert.deepEqual(line.slice(8), [
+      process.execPath,
+      "kanthord",
+      ...run.agent.calls[index],
+    ]);
+  }
+});
+
+test("L7: the report cost counts each attempt of a run, and the gate reads the last attempt", async (t) => {
+  const run = await evaluate(t);
+  assert.equal(run.value, 0, run.stderr);
+  const checksPath = join(run.results, "checks.jsonl");
+  const earlier = {
+    ...run.checks[0],
+    session: join(run.results, "earlier", "workers.jsonl"),
+    pass: false,
+  };
+  writeFileSync(
+    checksPath,
+    [earlier, ...run.checks]
+      .map((line) => `${JSON.stringify(line)}\n`)
+      .join(""),
+  );
+  const report = reportEvaluation({
+    argv: ["--evaluation", "c1"],
+    env: run.fixture.env,
+  });
+  assert.equal(report.verdict, "pass");
+  const text = readFileSync(join(run.results, "report.md"), "utf8");
+  assert.match(text, /^cost stub-1: 0\.75$/m);
+  assert.match(text, /verdict pass$/m);
 });

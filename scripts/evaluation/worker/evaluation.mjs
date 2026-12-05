@@ -193,16 +193,19 @@ const VERDICT_PASS = "pass";
 const VERDICT_FAIL = "fail";
 const VERDICT_NONE = "no verdict";
 const NONE_TEXT = "none";
+const GITHUB_TOKEN_ENV = [
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  "GH_ENTERPRISE_TOKEN",
+  "GITHUB_ENTERPRISE_TOKEN",
+];
 const CHILD_ENV_UNSET = [
   "KANTHORD_CONFIG",
   "KANTHORD_ENDPOINT",
   "KANTHORD_TOKEN",
   "KANTHORD_WORKER_CONFIG",
   "KANTHORD_MACHINE_CONFIG",
-  "GH_TOKEN",
-  "GITHUB_TOKEN",
-  "GH_ENTERPRISE_TOKEN",
-  "GITHUB_ENTERPRISE_TOKEN",
+  ...GITHUB_TOKEN_ENV,
 ];
 
 function keyError(json, required) {
@@ -574,6 +577,21 @@ export function bwrapEnvArgs(root) {
       value,
     ]),
   ];
+}
+
+export function tokenFreeWrapper(wrapper) {
+  return {
+    ...wrapper,
+    run(nodeExec, bin, cmdArgs, output, allowed, signal) {
+      const [first, second, ...rest] = [
+        ...GITHUB_TOKEN_ENV.flatMap((name) => ["--unsetenv", name]),
+        nodeExec,
+        bin,
+        ...cmdArgs,
+      ];
+      return wrapper.run(first, second, rest, output, allowed, signal);
+    },
+  };
 }
 
 export function hostOps(paths) {
@@ -2291,6 +2309,7 @@ export async function runPlan(plan, deps) {
   plan.workRoot = toPrivateDirectory(join(plan.workBaseDir, plan.evalId));
   const controller = new AbortController();
   const gate = createAuthGate();
+  const judgeWrapper = tokenFreeWrapper(probed.wrapper);
   const ctx = {
     plan,
     ops: deps.ops ?? hostOps({ ...plan, deniedRoots: probed.denied }),
@@ -2303,7 +2322,7 @@ export async function runPlan(plan, deps) {
       signal: controller.signal,
       refresh: gatedRefresh(gate, deps.refresh),
       runAgent: (args, stderrPath, allowed, signal) =>
-        deps.runAgent(args, stderrPath, probed.wrapper, allowed, signal),
+        deps.runAgent(args, stderrPath, judgeWrapper, allowed, signal),
     },
   };
   plan.denied = probed.denied;
@@ -2395,7 +2414,7 @@ export function buildWorkerReport(input) {
     ),
     `blocked tool results: ${blocked}`,
     `${SECRET_REFUSED_CODE}: ${input.secretRefused}`,
-    ...modelCosts(checks, input.results),
+    ...modelCosts(input.allChecks, input.results),
     "",
   ];
   return { text: lines.join("\n"), verdict: gate.verdict };
@@ -2417,16 +2436,15 @@ function earlierEvaluations(resultsBaseDir, evalId) {
 
 function writeReport(evaluation) {
   const { resultsDir } = evaluation;
-  const checks = lastLines(
-    readJsonLines(join(resultsDir, "checks.jsonl")),
-    (line) => `${line.case}:${line.repeat}`,
-  );
+  const allChecks = readJsonLines(join(resultsDir, "checks.jsonl"));
+  const checks = lastLines(allChecks, (line) => `${line.case}:${line.repeat}`);
   const checkSessions = new Set(checks.map((line) => line.session));
   const report = buildWorkerReport({
     evalId: evaluation.evalId,
     iteration: evaluation.iteration,
     cases: evaluation.cases,
     checks,
+    allChecks,
     reviews: readJsonLines(join(resultsDir, "reviews.jsonl")).filter((line) =>
       checkSessions.has(line.session),
     ),
