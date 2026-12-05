@@ -49,7 +49,7 @@ const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const ENGINE_ROOT = resolve(dirname(SCRIPT_PATH), "../../..");
 const BIN = join(ENGINE_ROOT, "bin", "kanthord.mjs");
 
-export const OAUTH_TYPE = "oauth";
+const OAUTH_TYPE = "oauth";
 const API_KEY_TYPE = "api_key";
 const RANDOM_ALPHABET = "abcdefghijklmnopqrstuvwxyz";
 const RANDOM_LENGTH = 16;
@@ -60,10 +60,10 @@ const BLEND_CACHE_READ_WEIGHT = 80;
 const BLEND_OUTPUT_WEIGHT = 2;
 const MICRO_SCALE = 1000000;
 export const CHECK_OUTPUT_LIMIT = 64 * 1024 * 1024;
-export const BREACH_CREDENTIAL = "credential";
-export const BREACH_AUTH_FILE = "auth_file";
-export const BREACH_PROTECTED_PATH = "protected_path";
-export const BREACH_SET_CHANGE = "set_change";
+const BREACH_CREDENTIAL = "credential";
+const BREACH_AUTH_FILE = "auth_file";
+const BREACH_PROTECTED_PATH = "protected_path";
+const BREACH_SET_CHANGE = "set_change";
 const MANIFEST_FILE = "shared.sha256";
 const SHARED_DIR = "shared";
 const MANIFEST_TYPE_FILE = "F";
@@ -105,8 +105,8 @@ const PROMPT_TEXT_PATH_CODE = "cli.run.agent.prompt_text_path";
 const START_REFUSED_CODE = "cli.run.agent.start_refused";
 const TOOL_SANDBOX_REASON = /^reason:\s*(tool_sandbox:.*)$/m;
 const ACTION_GRADE = "grade";
-export const ACTION_STOP = "stop";
-export const ACTION_RETRY = "retry";
+const ACTION_STOP = "stop";
+const ACTION_RETRY = "retry";
 export const DIAGNOSIS_ASPECTS = [
   "A1",
   "A2",
@@ -278,7 +278,7 @@ export function countCredentialInText(text, credValues) {
   return count;
 }
 
-export function countCredentialInFile(path, credValues) {
+function countCredentialInFile(path, credValues) {
   if (!existsSync(path)) return 0;
   return countCredentialInText(readFileSync(path, "latin1"), credValues);
 }
@@ -1205,7 +1205,7 @@ function setChangeFromTree(evalSetDir, setCommit) {
   return false;
 }
 
-export async function checkSetChangeBreach(evalSetDir, setCommit) {
+async function checkSetChangeBreach(evalSetDir, setCommit) {
   const head = gitOutput(evalSetDir, ["rev-parse", "HEAD"]);
   if (head !== setCommit) return true;
   if (setChangeFromTree(evalSetDir, setCommit)) return true;
