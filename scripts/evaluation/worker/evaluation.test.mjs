@@ -21,6 +21,8 @@ import { fileURLToPath } from "node:url";
 import { stringify } from "yaml";
 import {
   afterWorkerEnd,
+  bwrapEnvArgs,
+  childEnvironment,
   classifyAssessments,
   computeWorkerGate,
   costSoFar,
@@ -34,6 +36,7 @@ import {
   MACHINE_NAME,
   NodeState,
   patternCount,
+  pendingRuns,
   reportEvaluation,
   ReviewClass,
   reviewClass,
@@ -434,10 +437,11 @@ function scriptedWorker(fixture, s, options) {
     node.rounds ??= { coder: 0, reviewer: 0 };
     node.rounds[role]++;
     const rounds = node.rounds;
+    const session = options.sessions?.[role] ?? '{"type":"message"}\n';
     sessionWrite(
       call.root,
       name,
-      options.sessions?.[role] ?? '{"type":"message"}\n',
+      typeof session === "function" ? session(call, name) : session,
     );
     if (role === "coder") {
       const text = options.coderText?.(rounds.coder) ?? {
@@ -467,7 +471,7 @@ function scriptedWorker(fixture, s, options) {
             ? NodeState.Blocked
             : NodeState.Available;
     }
-    writeFileSync(call.stderrPath, "");
+    writeFileSync(call.stderrPath, options.stderrText ?? "");
     writeFileSync(
       call.stdoutPath,
       `${JSON.stringify({ end: "released", instance: name, worker: role, execution_id: "e1", reason: null, code: null, deregistered: true, duration_ms: 1 })}\n`,
@@ -1650,4 +1654,176 @@ test("L7: the judge workspace holds the session copies, workers.jsonl, the diff,
     ["reviews.jsonl", 0o600],
     ["workers.jsonl", 0o600],
   ]);
+});
+
+function workBase(fixture) {
+  return join(fixture.root, "xs", "kanthord", "evaluation", "work-worker");
+}
+
+test("L7: a session header with the cwd of the instance workspace is no breach", async (t) => {
+  const run = await evaluate(t, {
+    sessions: {
+      coder: (call, name) =>
+        `${JSON.stringify({ type: "session", id: "h", cwd: join(call.root, "data", "kanthord", "workers", name, "workspace") })}\n`,
+    },
+  });
+  assert.equal(run.value, 0, run.stderr);
+  assert.equal(run.checks.length, 2);
+  for (const line of run.checks) {
+    assert.equal(line.breach, null);
+    assert.equal(line.pass, true);
+  }
+  assert.ok(existsSync(workBase(run.fixture)));
+  for (const part of [
+    "evaluation/worker",
+    "evaluation/agent",
+    "evaluation/runs",
+    "/check/",
+  ])
+    assert.equal(workBase(run.fixture).includes(part), false, part);
+});
+
+test("L7: --auth sets the credential file of the judge, the digest and the refresh, and the default is the L4 path", async (t) => {
+  let authPath;
+  const run = await evaluate(t, {
+    onFixture: (fixture) => {
+      authPath = join(fixture.root, "fixture-auth", "auth.json");
+      writeFile(authPath, "{}", 0o600);
+    },
+    get argv() {
+      return ["--auth", authPath];
+    },
+  });
+  assert.equal(run.value, 0, run.stderr);
+  for (const call of run.agent.calls)
+    assert.equal(call[call.indexOf("--auth") + 1], authPath);
+  const plan = await startRun(
+    run.fixture.start(args("c2", run.fixture.keyFile)),
+  );
+  assert.equal(plan.authPath, join(run.fixture.root, "cfg", "auth.json"));
+  const given = await startRun(
+    run.fixture.start(args("c4", run.fixture.keyFile, ["--auth", authPath])),
+  );
+  assert.equal(given.authPath, authPath);
+  const missing = await startRun(
+    run.fixture.start(
+      args("c3", run.fixture.keyFile, ["--auth", join(run.fixture.root, "no")]),
+    ),
+  );
+  assert.equal(missing.error, "auth.json is no regular file");
+});
+
+test("L7: a leftover of an earlier evaluation removes its own work folder", async (t) => {
+  const run = await evaluate(t, {
+    failAt: (argv) => argv.join(" ").startsWith("mission node create"),
+  });
+  const folder = runFolders(run.results)[0];
+  rmSync(join(run.results, folder, "removed"));
+  const leftover = join(workBase(run.fixture), "c1", folder);
+  writeFile(join(leftover, "file"), "x");
+  const plan = await startRun(
+    run.fixture.start(args("c2", run.fixture.keyFile)),
+  );
+  const again = await captured(() =>
+    runPlan(plan, {
+      ops: fakeOps(run.fixture, run.s, {}),
+      refresh: async () => {},
+      runAgent: judgeAgent().runAgent,
+      makeWrapper: () => ({ probe: () => null }),
+    }),
+  );
+  assert.equal(again.value, 0, again.stderr);
+  assert.equal(existsSync(leftover), false);
+});
+
+test("L7: a failed registration list stops the run before the grading", async (t) => {
+  const run = await evaluate(t, {
+    failAt: (argv) => argv.join(" ").startsWith("worker registration list"),
+  });
+  assert.equal(run.value, 1);
+  assert.match(run.stderr, /worker registration list/);
+  assert.equal(run.checks.length, 0);
+  assert.equal(run.agent.calls.length, 0);
+});
+
+test("L7: a failed node list at the removal keeps the run folder unremoved and stops", async (t) => {
+  const run = await evaluate(t, {
+    failAt: (argv) => argv.join(" ").startsWith("mission node list"),
+  });
+  assert.equal(run.value, 1);
+  assert.match(run.stderr, /mission node list/);
+  const folders = runFolders(run.results);
+  assert.ok(folders.length > 0);
+  for (const name of folders)
+    assert.equal(existsSync(join(run.results, name, "removed")), false, name);
+});
+
+test("L7-AC4 unit: a credential in the worker stderr removes that record file, and no record holds K", async (t) => {
+  const run = await evaluate(t, { stderrText: `token ${KEY}\n` });
+  assert.equal(run.value, 1);
+  assert.equal(run.checks.length, 1);
+  assert.equal(run.checks[0].breach, "credential");
+  assert.match(run.stdout, /breach credential, count \d+/);
+  assert.equal(run.stdout.includes(KEY), false);
+  const files = recordFiles(run.results);
+  assert.equal(
+    files.some((path) => path.endsWith("-stderr.txt")),
+    false,
+  );
+  assert.ok(files.some((path) => path.endsWith("workers.jsonl")));
+  for (const path of files)
+    assert.equal(readFileSync(path, "utf8").includes(KEY), false, path);
+});
+
+test("L7: a check line with no diagnosis line and no breach is pending at the next start", async (t) => {
+  const run = await evaluate(t);
+  assert.equal(run.value, 0, run.stderr);
+  const plan = await startRun(
+    run.fixture.start(args("c1", run.fixture.keyFile)),
+  );
+  plan.workRoot = join(workBase(run.fixture), "c1");
+  assert.equal(pendingRuns(plan).length, 0);
+  const diagnoses = join(run.results, "diagnoses.jsonl");
+  const kept = run.diagnoses.filter(
+    (line) => dirname(line.session) !== dirname(run.checks[0].session),
+  );
+  writeFileSync(
+    diagnoses,
+    kept.map((line) => `${JSON.stringify(line)}\n`).join(""),
+  );
+  const pending = pendingRuns(plan);
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].repeat, run.checks[0].repeat);
+  appendFileSync(
+    join(run.results, "checks.jsonl"),
+    `${JSON.stringify({ ...run.checks[0], breach: "credential" })}\n`,
+  );
+  assert.equal(pendingRuns(plan).length, 0);
+});
+
+test("L7: no kanthord child gets a GitHub token variable", (t) => {
+  const names = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+  ];
+  const saved = Object.fromEntries(
+    names.map((name) => [name, process.env[name]]),
+  );
+  t.after(() => {
+    for (const name of names)
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+  });
+  for (const name of names) process.env[name] = "value";
+  const env = childEnvironment(tempDir(t));
+  const bwrap = bwrapEnvArgs(tempDir(t));
+  for (const name of names) {
+    assert.equal(name in env, false, name);
+    assert.ok(
+      bwrap.some((value, i) => value === name && bwrap[i - 1] === "--unsetenv"),
+      name,
+    );
+  }
 });

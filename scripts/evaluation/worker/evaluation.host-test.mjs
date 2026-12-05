@@ -17,6 +17,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { llmStub } from "../../../src/apps/cli/e2e-llm-stub-test-support.ts";
+import { authFileText } from "../../../src/apps/cli/e2e-run-agent-test-support.ts";
 import { JUDGEMENT_MARKER } from "../../../src/worker/unit/judgement.ts";
 import { GATEWAY_STARTED_MESSAGE } from "../../../src/gateway/constants.ts";
 import { MACHINE_NAME } from "./evaluation.mjs";
@@ -26,6 +27,7 @@ const BIN = join(RUNNER, "..", "..", "..", "bin", "kanthord.mjs");
 const SLUG = "kanthorlabs/kanthord-eval-check";
 const REPOSITORY = `git@github.com:${SLUG}.git`;
 const K = "QwErTyUiOpAsDfGhJkLzXcVbNmQwErTyUiOpAsDf";
+const JUDGE_KEY = "ZxCvBnMaSdFgHjKlQwErTyUiOpZxCvBnMaSdFgHj";
 const STUB = "openai-compatible/stub-1:off";
 const CHECK_TIMEOUT_MS = 3600000;
 const POLL_MS = 500;
@@ -199,6 +201,12 @@ async function checkFixture(t, options) {
   const set = makeSet(root, stub);
   const keyFile = join(root, "key");
   writeFile(keyFile, `${K}\n`, SECRET);
+  const authPath = join(root, "auth", "auth.json");
+  writeFile(
+    authPath,
+    authFileText(JUDGE_KEY, stub.baseUrl, JSON.stringify([{ id: "stub-1" }])),
+    SECRET,
+  );
   const env = {
     ...process.env,
     XDG_DATA_HOME: join(root, "data"),
@@ -210,7 +218,7 @@ async function checkFixture(t, options) {
   });
   assert.equal(setup.status, 0, setup.stderr);
   const state = join(root, "state", "kanthord", "evaluation", "worker");
-  return { root, set, keyFile, env, stub, state };
+  return { root, set, keyFile, authPath, env, stub, state };
 }
 
 function script(fixture, name, args) {
@@ -231,6 +239,8 @@ function evaluate(fixture, id) {
     id,
     "--key-file",
     fixture.keyFile,
+    "--auth",
+    fixture.authPath,
   ]);
 }
 

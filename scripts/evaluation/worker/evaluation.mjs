@@ -199,6 +199,10 @@ const CHILD_ENV_UNSET = [
   "KANTHORD_TOKEN",
   "KANTHORD_WORKER_CONFIG",
   "KANTHORD_MACHINE_CONFIG",
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  "GH_ENTERPRISE_TOKEN",
+  "GITHUB_ENTERPRISE_TOKEN",
 ];
 
 function keyError(json, required) {
@@ -454,7 +458,7 @@ function makeRoot(root) {
   return root;
 }
 
-function childEnvironment(root) {
+export function childEnvironment(root) {
   const env = { ...process.env, ...xdgEnvironment(root) };
   for (const name of CHILD_ENV_UNSET) delete env[name];
   return env;
@@ -483,7 +487,7 @@ export function evaluationPaths(env) {
     evalSetDir: join(dirs.data, "evaluation", "worker"),
     serverRoot: join(base, "server"),
     resultsBaseDir: join(base, "runs"),
-    workBaseDir: join(base, "work"),
+    workBaseDir: join(dirs.state, "evaluation", "work-worker"),
   };
 }
 
@@ -561,7 +565,7 @@ function remoteGit(args, cwd) {
   });
 }
 
-function bwrapEnvArgs(root) {
+export function bwrapEnvArgs(root) {
   return [
     ...CHILD_ENV_UNSET.flatMap((name) => ["--unsetenv", name]),
     ...Object.entries(xdgEnvironment(root)).flatMap(([name, value]) => [
@@ -943,6 +947,7 @@ function parseRunOptions(argv) {
         evaluation: { type: "string" },
         jobs: { type: "string" },
         "key-file": { type: "string" },
+        auth: { type: "string" },
       },
       strict: true,
     }));
@@ -965,6 +970,7 @@ function parseRunOptions(argv) {
     evalId: values.evaluation,
     jobs,
     keyFile: values["key-file"] ?? null,
+    authPath: values.auth ?? null,
   };
 }
 
@@ -1014,7 +1020,8 @@ export async function startRun(start) {
   if (commit === null) return { error: "the engine tree is dirty" };
   const inputs = await readPlanInputs(start, options);
   if (inputs.error) return inputs;
-  const authStart = captureAuthState(start.authPath);
+  const authPath = options.authPath ?? start.authPath;
+  const authStart = captureAuthState(authPath);
   if (authStart === null) return { error: "auth.json is no regular file" };
   const prices = await start.readPrices();
   const resultsDir = join(inputs.paths.resultsBaseDir, options.evalId);
@@ -1026,7 +1033,7 @@ export async function startRun(start) {
     setCommit: inputs.setCommit,
     engineCommit: commit,
     resultsDir,
-    authPath: start.authPath,
+    authPath,
     authStart,
     judgePriced:
       modelBlend(prices, parseModelSelection(inputs.config.judge_model)) !==
@@ -1211,7 +1218,16 @@ function planRun(plan, entry, repeat) {
 
 export function pendingRuns(plan) {
   const checks = readJsonLines(join(plan.resultsDir, "checks.jsonl"));
-  const done = new Set(checks.map((line) => `${line.case}:${line.repeat}`));
+  const diagnosed = new Set(
+    readJsonLines(join(plan.resultsDir, "diagnoses.jsonl")).map((line) =>
+      dirname(line.session),
+    ),
+  );
+  const done = new Set(
+    checks
+      .filter((line) => line.breach || diagnosed.has(dirname(line.session)))
+      .map((line) => `${line.case}:${line.repeat}`),
+  );
   const runs = [];
   for (const entry of plan.cases)
     for (let repeat = 1; repeat <= plan.iteration.repeats; repeat++)
@@ -1572,23 +1588,29 @@ async function clientSecrets(ctx, run) {
     "--project",
     run.projectId,
   ]);
-  if (listed.error) return [];
+  if (listed.error) return listed;
   const config = parse(
     readFileSync(serverConfigPath(ctx.plan.serverRoot), "utf8"),
   );
-  return listed.json.items
-    .filter((item) => typeof item.client_id === "string")
-    .map((item) =>
-      deriveClientSecret(
-        config.master_key,
-        config.gateway.auth.version,
-        item.client_id,
+  return {
+    secrets: listed.json.items
+      .filter((item) => typeof item.client_id === "string")
+      .map((item) =>
+        deriveClientSecret(
+          config.master_key,
+          config.gateway.auth.version,
+          item.client_id,
+        ),
       ),
-    );
+  };
 }
 
 async function runCredentialValues(ctx, run) {
   const { serverRoot } = ctx.plan;
+  const clients = run.projectId
+    ? await clientSecrets(ctx, run)
+    : { secrets: [] };
+  if (clients.error) return clients.error;
   const values = [
     yamlField(
       instanceFile(join(run.workRoot, "coder"), run.names.coder),
@@ -1601,9 +1623,10 @@ async function runCredentialValues(ctx, run) {
     yamlField(machineFile(serverRoot), "private_key"),
     yamlField(join(configDir(serverRoot), "cli.yaml"), "token"),
     yamlField(serverConfigPath(serverRoot), "master_key"),
-    ...(run.projectId ? await clientSecrets(ctx, run) : []),
+    ...clients.secrets,
   ];
   for (const value of values) if (value) run.credValues.add(value);
+  return null;
 }
 
 export function patternCount(text) {
@@ -1629,14 +1652,22 @@ export function fileCredentialCount(path, credValues) {
 
 function runRecordFiles(run) {
   const sessions = runSessions(run);
-  const stderr = existsSync(run.runDir)
-    ? readdirSync(run.runDir)
-        .filter(
-          (name) => name.endsWith("-stderr.txt") && name.startsWith("worker-"),
-        )
-        .map((name) => join(run.runDir, name))
+  const records = existsSync(run.runDir)
+    ? readdirSync(run.runDir, { withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => join(run.runDir, entry.name))
     : [];
-  return [...sessions.coder, ...sessions.reviewer, run.sessionPath, ...stderr];
+  return [...sessions.coder, ...sessions.reviewer, ...records];
+}
+
+function removedCredentialCount(paths, credValues) {
+  let count = 0;
+  for (const path of paths) {
+    const found = fileCredentialCount(path, credValues);
+    if (found > 0) rmSync(path, { force: true });
+    count += found;
+  }
+  return count;
 }
 
 function breachStopOf(run, breach) {
@@ -1645,10 +1676,9 @@ function breachStopOf(run, breach) {
 }
 
 export async function breachRulesStop(ctx, run) {
-  await runCredentialValues(ctx, run);
-  let count = 0;
-  for (const path of runRecordFiles(run))
-    count += fileCredentialCount(path, run.credValues);
+  const valuesError = await runCredentialValues(ctx, run);
+  if (valuesError) return { stop: valuesError };
+  const count = removedCredentialCount(runRecordFiles(run), run.credValues);
   if (count > 0) return credentialStop(run, count);
   const strings = [
     ...protectedPathStrings(
@@ -1735,7 +1765,7 @@ async function gradeHead(run, grade, index) {
   const failed = { a1: false, a2: false, a3: false, a4: false };
   if (!writeHeadDiff(clone, run.caseJson.commit, head, diffPath))
     return { aspects: failed, diffPath: null, checkTxtPath: null };
-  const diffCount = fileCredentialCount(diffPath, run.credValues);
+  const diffCount = removedCredentialCount([diffPath], run.credValues);
   if (diffCount > 0) return { stopped: credentialStop(run, diffCount) };
   const graded = gradeRun({
     caseFolder: run.caseFolder,
@@ -1746,7 +1776,7 @@ async function gradeHead(run, grade, index) {
     limitMs: run.limitMs,
   });
   if (graded.stop) return { stopped: { stop: graded.stop } };
-  const checkCount = fileCredentialCount(checkTxtPath, run.credValues);
+  const checkCount = removedCredentialCount([checkTxtPath], run.credValues);
   if (checkCount > 0) return { stopped: credentialStop(run, checkCount) };
   return { aspects: graded.aspects, diffPath, checkTxtPath };
 }
@@ -1901,6 +1931,7 @@ export function workerJudgeArgs(run, call) {
   const args = ["run", "agent", PROFILE_RE, "--model", run.config.judge_model];
   args.push("--budget", JUDGE_WALL);
   if (run.judgePriced) args.push("--budget", run.config.judge_usd);
+  args.push("--auth", run.authPath);
   args.push("--workspace", call.judgeWorkspace);
   args.push("--session", call.sessionPath);
   args.push("--output", call.outputPath);
@@ -2016,7 +2047,7 @@ async function archiveError(ctx, name) {
 
 async function nodeIdsOf(ctx, projectId) {
   const mission = await cliJson(ctx.ops, ["mission", "get", projectId]);
-  if (mission.error) return [];
+  if (mission.error) return mission;
   const nodes = await cliJson(ctx.ops, [
     "mission",
     "node",
@@ -2025,7 +2056,9 @@ async function nodeIdsOf(ctx, projectId) {
     "--limit",
     PAGE_LIMIT,
   ]);
-  return nodes.error ? [] : nodes.json.items.map((item) => item.id);
+  return nodes.error
+    ? nodes
+    : { nodeIds: nodes.json.items.map((item) => item.id) };
 }
 
 function deployKeysOf(ctx, slug, title) {
@@ -2071,10 +2104,13 @@ async function serverRemovalErrors(ctx, ref) {
 export async function removeRun(ctx, ref) {
   const { errors, projectId } = await serverRemovalErrors(ctx, ref);
   if (ref.repository) {
-    const nodeIds = projectId ? await nodeIdsOf(ctx, projectId) : [];
+    const listed = projectId
+      ? await nodeIdsOf(ctx, projectId)
+      : { nodeIds: [] };
+    if (listed.error) errors.push(listed.error);
     const branches = [
       `eval/${ref.runId}`,
-      ...nodeIds.map((id) => `kanthord/${id}`),
+      ...(listed.nodeIds ?? []).map((id) => `kanthord/${id}`),
     ];
     errors.push(githubRemovalError(ctx, { ...ref, branches }));
   }
@@ -2111,7 +2147,7 @@ export async function leftoverError(ctx) {
       const error = await removeRun(ctx, {
         runId,
         runDir,
-        workRoot: join(plan.workRoot, runId),
+        workRoot: join(plan.workBaseDir, evalId, runId),
         repository: repositoryOf.get(caseOfRun(evalId, runId)) ?? null,
       });
       if (error) return `leftover ${runId}: ${error}`;
@@ -2385,12 +2421,15 @@ function writeReport(evaluation) {
     readJsonLines(join(resultsDir, "checks.jsonl")),
     (line) => `${line.case}:${line.repeat}`,
   );
+  const checkSessions = new Set(checks.map((line) => line.session));
   const report = buildWorkerReport({
     evalId: evaluation.evalId,
     iteration: evaluation.iteration,
     cases: evaluation.cases,
     checks,
-    reviews: readJsonLines(join(resultsDir, "reviews.jsonl")),
+    reviews: readJsonLines(join(resultsDir, "reviews.jsonl")).filter((line) =>
+      checkSessions.has(line.session),
+    ),
     results: readJsonLines(join(resultsDir, "results.jsonl")),
     diagnoses: readJsonLines(join(resultsDir, "diagnoses.jsonl")),
     secretRefused: secretRefusedCount(resultsDir),
