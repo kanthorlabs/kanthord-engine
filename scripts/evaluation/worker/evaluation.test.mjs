@@ -1814,7 +1814,14 @@ test("L7: a leftover with an invalid recorded repository keeps its deploy key, i
 });
 
 test("L7: an unreadable repository record stops the evaluation and keeps the leftover", async (t) => {
-  for (const text of ["not json\n", "null\n"]) {
+  for (const text of [
+    "not json\n",
+    "null\n",
+    "{}\n",
+    "[]\n",
+    '{"run":"x"}\n',
+    '{"slug":"o/r"}\n',
+  ]) {
     const { run, folder, workRoot } = await leftoverRun(t);
     writeFileSync(join(run.results, "repositories.jsonl"), text);
     run.s.serverStopped = false;

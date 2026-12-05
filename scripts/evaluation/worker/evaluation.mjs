@@ -2155,6 +2155,10 @@ function leftoverRepository(recorded, runId, fromSet) {
   return REPOSITORY_RE.test(repository) ? repository : null;
 }
 
+function validRecordLine(line) {
+  return typeof line?.run === "string" && typeof line.slug === "string";
+}
+
 function recordedRepositories(evalDir) {
   let lines;
   try {
@@ -2162,8 +2166,7 @@ function recordedRepositories(evalDir) {
   } catch {
     return null;
   }
-  if (!lines.every((line) => typeof line === "object" && line !== null))
-    return null;
+  if (!lines.every(validRecordLine)) return null;
   return new Map(lines.map((line) => [line.run, line.slug]));
 }
 
