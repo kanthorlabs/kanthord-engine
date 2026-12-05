@@ -66,12 +66,12 @@ async function setUpLive(
 
 export const envSetupLive: Step<
   unknown,
-  LiveKeys,
+  LiveKeys | "agent",
   "setupPending" | "setupInstruction"
 > = {
   id: "env.setup(live)",
   deadline: DeadlineKind.Work,
-  reads: ["claim", "setup", "workspace", "setupEntries", "baseHead"],
+  reads: ["claim", "setup", "workspace", "setupEntries", "baseHead", "agent"],
   writes: ["setupPending", "setupInstruction"],
   stops: [SETUP_STOP],
   note: "on the merged heads; node failure -> setup instruction of the first unit; budget end; restore on a stop or a budget end",
@@ -96,9 +96,12 @@ export const envSetupLive: Step<
       setupPending: true,
       setupInstruction: taskRevisionInstruction(
         ctx.setup.templates,
-        result.run.verification,
-        result.commands,
-        result.run.outputs.at(-1) ?? "",
+        {
+          verification: result.run.verification,
+          commands: result.commands,
+          output: result.run.outputs.at(-1) ?? "",
+        },
+        ctx.agent,
       ),
     });
   },

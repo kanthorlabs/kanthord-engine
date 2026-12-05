@@ -45,7 +45,12 @@ export const examineTurn: FoundryStep<
     "dependencies",
   ],
   writes: [],
-  stops: ["report_absent", "provider_failed"],
+  stops: [
+    "report_absent",
+    "operation_failed/agent.secret_refused",
+    "operation_failed/agent.internal",
+    "provider_failed",
+  ],
   llm: true,
   note: "Examine; budget end after the turn unless the reply is complete; submits the report evidence",
   run(ctx, scope, io) {

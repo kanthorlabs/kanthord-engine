@@ -485,6 +485,9 @@ permissions of the kernel still apply to uid 10001, which holds no capability.
 On Docker and on rootful Podman, the container gets no such argument, and the
 start probe of the tool sandbox fails with
 `tool_sandbox: the sandbox probe failed`.
+On a rootless Podman host with SELinux enforcing, the start probe fails, and a
+`container` instance refuses each session with
+`tool_sandbox: the sandbox probe failed`.
 
 ## Registration inspection and lifecycle
 

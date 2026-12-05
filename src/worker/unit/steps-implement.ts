@@ -92,9 +92,14 @@ export const TaskResultKind = {
   Complete: "complete",
   BudgetEnd: "budget_end",
 } as const;
-export type TaskResult =
-  | { kind: typeof TaskResultKind.Complete; committed: boolean }
-  | { kind: typeof TaskResultKind.BudgetEnd };
+export interface TaskComplete {
+  kind: typeof TaskResultKind.Complete;
+  committed: boolean;
+}
+export interface TaskBudgetEnd {
+  kind: typeof TaskResultKind.BudgetEnd;
+}
+export type TaskResult = TaskComplete | TaskBudgetEnd;
 
 export interface StepsInput {
   claim: MethodClaim;
@@ -278,7 +283,11 @@ export interface StartCheck {
   pending: PendingTask[];
   node: NodeInstruction | null;
   done: ReadonlySet<string>;
-  budgetEnd: { task: TaskContent | null } | null;
+  budgetEnd: StartBudgetEnd | null;
+}
+
+export interface StartBudgetEnd {
+  task: TaskContent | null;
 }
 
 async function nodeInstructionOf(
@@ -313,8 +322,8 @@ async function nodeInstructionOf(
   return {
     text: criterionRevisionInstruction(
       state.input.setup.templates,
-      state.verdict.text,
-      state.verdict.findings,
+      { rationale: state.verdict.text, findings: state.verdict.findings },
+      state.agent,
     ),
     judged,
     round: state.verdict.round,

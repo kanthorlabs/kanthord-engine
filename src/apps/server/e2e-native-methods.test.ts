@@ -54,6 +54,7 @@ import {
   remapOrigin,
   scriptedModelRuntime,
   scriptedProvider,
+  useTestPiDirectory,
 } from "../../worker/unit/test-support.ts";
 import { environment, kanthord } from "./cli-test-support.ts";
 import {
@@ -63,6 +64,8 @@ import {
   gatewayFixture,
   instanceNames,
 } from "./test-support.ts";
+
+useTestPiDirectory();
 
 const SUCCESSFUL_EXIT = 0;
 const ZERO_BYTE = 0;
@@ -426,7 +429,6 @@ async function methodsFixture(t: TestContext) {
         transport,
         sshAccess: handedSshAccess(payload.ssh_identities, setup.repositories),
         workspaces,
-        hostHome: temporary(t),
         toolSandbox: { credentialPlaces: [], addedPlaces: [] },
         scratchDirectory: temporary(t),
         env: hostEnvironment(),

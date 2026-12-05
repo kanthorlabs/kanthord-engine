@@ -1,30 +1,33 @@
-import { addAbortListener } from "node:events";
 import assert from "node:assert/strict";
-import type { AgentSession } from "@earendil-works/pi-coding-agent";
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Context } from "../../kernel/context.ts";
 import type { ExecutionBudget } from "./budget.ts";
 import { digest, type WorkPrompt } from "../../agent/prompt-composer.ts";
 import { PromptTemplate } from "../../agent/contract.ts";
-import type {
-  PortSession,
-  SessionOpenRequest,
-  SessionPort,
-  SessionTrace,
-  SessionTraceFactory,
-  SessionTraceStart,
-} from "./agent-port.ts";
 import {
-  redactionSummary,
-  type SessionRedaction,
-} from "../../agent/redaction.ts";
-import type { KnownSecrets } from "../../agent/secret-scan.ts";
-import { countTurns } from "../../agent/pinned-layers.ts";
+  type AgentEvent,
+  BudgetLimit,
+  InternalFailure,
+  type KnownSecrets,
+  RunEnd,
+  type RunFailure,
+  type SecretWarning,
+  type TurnEnd,
+} from "../../agent/agent-contract.ts";
+import {
+  AgentStopCode,
+  type ObservedTrace,
+  type OpenedAgent,
+  type SessionOpener,
+  type SessionOpenRequest,
+  type SessionTraceFactory,
+  type SessionTraceStart,
+} from "./agent-open.ts";
 import type { ExecutionSetup } from "../contract.ts";
 import { EndReason, ExecutionStop } from "./execution-stop.ts";
-import { providerFailureOf } from "../../scheduler/contract.ts";
-import { redactReason, thrownReason } from "../../kernel/probe.ts";
+import { REASON_MAX_LENGTH, thrownReason } from "../../kernel/probe.ts";
 import { CodedError } from "../../kernel/errors.ts";
 import { type Attributes, SpanStatus } from "../../tracking/contract.ts";
 import { traceAgent } from "./agent-telemetry.ts";
@@ -37,16 +40,18 @@ import {
 import { PINNED_CONTEXT_TYPE, PinnedContextPart } from "./session-entries.ts";
 
 const REASONING_EFFORT_ATTRIBUTE = "kanthord.agent.reasoning_effort";
+const SECRET_WARNING_ATTRIBUTE = "kanthord.session.secret_warning";
+const PART_FILE_MODE = 0o600;
+const PART_FILE_SUFFIX = ".txt";
 
 export interface NativeOpenRequest extends SessionOpenRequest {
   setup: Pick<ExecutionSetup, "agents" | "execution_id" | "templates">;
 }
 
 export interface NativeAgentInput {
-  sessions: SessionPort<NativeTrace>;
+  sessions: SessionOpener<NativeTrace>;
   request: NativeOpenRequest;
   budget: ExecutionBudget;
-  knownSecrets: KnownSecrets;
   context: Context;
 }
 export interface TurnPrompt {
@@ -54,13 +59,6 @@ export interface TurnPrompt {
   template_digest: string;
   work_digest: string;
 }
-
-const ASSISTANT_ROLE = "assistant";
-const PROVIDER_ERROR = "error";
-const COMPLETE_REPLY = "stop";
-const TOOL_CALL_PART = "toolCall";
-const TEXT_PART = "text";
-const NO_TEXT = "";
 
 export async function promptStop(
   error: unknown,
@@ -74,49 +72,17 @@ export async function promptStop(
   );
 }
 
-async function providerFailure(
-  messages: readonly AgentMessage[],
-  secrets: KnownSecrets,
-): Promise<ExecutionStop | null> {
-  const last = messages.findLast(
-    (message): message is AssistantMessage => message.role === ASSISTANT_ROLE,
-  );
-  if (last?.stopReason !== PROVIDER_ERROR) return null;
-  const errorMessage = last.errorMessage ?? "";
-  const detail = redactReason(errorMessage, await secrets());
-  return new ExecutionStop(
-    EndReason.ProviderFailed,
-    providerFailureOf(errorMessage),
-    { detail: detail || null },
-  );
+export interface NativeTrace extends ObservedTrace {
+  prompted(prompt: TurnPrompt): void;
+  warned(warnings: readonly SecretWarning[]): void;
 }
 
-function isCompleteReply(messages: readonly AgentMessage[]): boolean {
-  const last = messages.findLast(
-    (message): message is AssistantMessage => message.role === ASSISTANT_ROLE,
-  );
-  if (last === undefined || last.stopReason !== COMPLETE_REPLY) return false;
-  if (last.content.some((part) => part.type === TOOL_CALL_PART)) return false;
-  return last.content.some(
-    (part) => part.type === TEXT_PART && part.text.trim() !== NO_TEXT,
-  );
-}
-
-interface TraceWatch {
-  secrets: readonly string[];
-  refreshSecrets: KnownSecrets;
-  promptOf: () => TurnPrompt | null;
-}
-
-export interface NativeTrace extends SessionTrace {
-  watch(opened: PortSession<NativeTrace>, tracing: TraceWatch): void;
-}
-
-function redactionAttributes(redaction: SessionRedaction): Attributes {
+function warningAttributes(warnings: ReadonlyMap<string, number>): Attributes {
   return Object.fromEntries(
-    Object.entries(redactionSummary(redaction.counts())).map(
-      ([name, value]) => [`kanthord.session.${name}`, value],
-    ),
+    [...warnings].map(([rule, count]) => [
+      `${SECRET_WARNING_ATTRIBUTE}.${rule}`,
+      count,
+    ]),
   );
 }
 
@@ -152,125 +118,133 @@ export function nativeSessionTrace(
       operation: SpanOperation.Session,
       attributes: sessionAttributes(start, sessionId),
     });
+    let sent: TurnPrompt | null = null;
+    const warnings = new Map<string, number>();
+    const tracer = traceAgent(spans, start.agent, {
+      sessionId,
+      promptOf: () => sent,
+    });
     let open = true;
-    let finish: () => Attributes = () => ({});
     return {
       sessionId,
-      watch(opened, tracing) {
-        const entries = traceAgent(opened.session, spans, start.agent, {
-          sessionId,
-          ...tracing,
-          processes: opened.processes,
-        });
-        finish = () => ({
-          "kanthord.session.entry_count": entries(),
-          ...redactionAttributes(opened.redaction),
-        });
+      observe: (event: AgentEvent) => tracer.observe(event),
+      prompted(prompt) {
+        sent = prompt;
+      },
+      warned(found) {
+        for (const warning of found)
+          warnings.set(
+            warning.rule,
+            (warnings.get(warning.rule) ?? 0) + warning.count,
+          );
       },
       end(status) {
         if (!open) return;
         open = false;
-        spans.end(sessionId, { status, attributes: finish() });
+        spans.end(sessionId, {
+          status,
+          attributes: {
+            "kanthord.session.entry_count": tracer.stop(),
+            ...warningAttributes(warnings),
+          },
+        });
       },
     };
   };
 }
 
+function failedStop(failure: RunFailure): ExecutionStop {
+  const detail = failure.reason.slice(0, REASON_MAX_LENGTH) || null;
+  if (failure.kind === InternalFailure.Internal)
+    return new ExecutionStop(
+      EndReason.OperationFailed,
+      AgentStopCode.Internal,
+      {
+        detail,
+      },
+    );
+  return new ExecutionStop(EndReason.ProviderFailed, failure.kind, { detail });
+}
+
+function endStop(end: TurnEnd, budget: ExecutionBudget): ExecutionStop | null {
+  if (end.end === RunEnd.BudgetEnd && end.budgetReached === BudgetLimit.Wall)
+    budget.wallDeadlineReached();
+  if (end.end === RunEnd.Refused) {
+    assert.ok(end.refusal);
+    return new ExecutionStop(
+      EndReason.OperationFailed,
+      AgentStopCode.SecretRefused,
+      { detail: end.refusal.reason },
+    );
+  }
+  if (end.end !== RunEnd.Failed) return null;
+  assert.ok(end.failure);
+  return failedStop(end.failure);
+}
+
+export function writePartFile(directory: string, part: string): string {
+  const path = join(directory, `${randomUUID()}${PART_FILE_SUFFIX}`);
+  writeFileSync(path, part, { mode: PART_FILE_MODE, flag: "wx" });
+  return path;
+}
+
 function nativeAgent(
-  opened: PortSession<NativeTrace>,
+  opened: OpenedAgent<NativeTrace>,
   input: NativeAgentInput,
-  record: (sent: TurnPrompt) => void,
 ): NativeAgent {
-  const { budget, knownSecrets: secrets } = input;
-  const { context, pins, redaction, trace } = opened;
+  const { budget } = input;
+  const { context, run, scratch, trace } = opened;
   const { templates } = input.request.setup;
-  const recordSend = (work: WorkPrompt, template: PromptTemplate) =>
-    record({
+  let closed = false;
+  let last: TurnEnd | null = null;
+  const send = async (
+    work: WorkPrompt,
+    text: string,
+    template: PromptTemplate,
+  ) => {
+    assert.ok(!closed);
+    context.signal.throwIfAborted();
+    trace?.prompted({
       template,
       template_digest: digest(templates[template]),
       work_digest: work.digest,
     });
-  let session: AgentSession | null = opened.session;
-  const finishTurn = opened.session.agent.finishTurn;
-  opened.session.agent.finishTurn = async (turn, signal) => {
-    if (budget.exhaustedAfterTurn()) return { action: "end" };
-    return (await finishTurn?.(turn, signal)) ?? undefined;
+    const end = await run.send(text, { work: work.text });
+    last = end;
+    trace?.warned(end.warnings);
+    const stop = endStop(end, budget);
+    if (stop) throw stop;
   };
-  const settle = async (text: string) => {
-    assert.ok(session);
-    try {
-      await session.prompt(text, { expandPromptTemplates: false });
-    } catch (error) {
-      if (context.signal.aborted) throw error;
-      throw await promptStop(error, secrets);
-    }
-    await session.waitForIdle();
-    if (context.signal.aborted) return;
-    const failed = await providerFailure(session.messages, secrets);
-    if (failed) throw failed;
-  };
-  let unsubscribeTurns: (() => void) | null = countTurns(opened.session, () => {
-    budget.turnEnded();
-    if (budget.exhausted()) void session?.abort();
-  });
-  let cancellation: Disposable | null = addAbortListener(context.signal, () => {
-    void session?.abort();
-  });
   return {
     budget,
-    async prompt(work) {
-      assert.ok(session);
-      context.signal.throwIfAborted();
-      const redacted = await redactedWork(redaction, work);
-      pins.setWork(redacted);
-      recordSend(work, PromptTemplate.Work);
-      await settle(redacted.text);
-    },
+    prompt: (work) => send(work, work.text, PromptTemplate.Work),
+    instruct: (work, text, template) => send(work, text, template),
     async abort() {
-      await session?.abort();
-    },
-    async instruct(work, text, template) {
-      assert.ok(session);
-      context.signal.throwIfAborted();
-      pins.setWork(await redactedWork(redaction, work));
-      recordSend(work, template);
-      await settle(await redaction.text(text));
+      context.cancel();
     },
     lastText() {
-      assert.ok(session);
-      const text = session.getLastAssistantText();
-      return text === undefined ? undefined : redaction.modelOutput(text);
+      return last?.text ?? undefined;
     },
     completeReply() {
-      assert.ok(session);
-      return isCompleteReply(session.messages);
+      return last?.complete ?? false;
+    },
+    partFile(part) {
+      return writePartFile(scratch.tmp, part);
     },
     closeTrace(status) {
-      if (session) trace?.end(status);
+      if (!closed) trace?.end(status);
     },
     async close() {
-      if (session) trace?.end(SpanStatus.Ok);
-      unsubscribeTurns?.();
-      cancellation?.[Symbol.dispose]();
-      unsubscribeTurns = null;
-      cancellation = null;
-      session = null;
-      await opened.close();
+      if (closed) return;
+      closed = true;
+      trace?.end(SpanStatus.Ok);
+      try {
+        await run.close();
+      } finally {
+        context.cancel();
+      }
     },
   };
-}
-
-async function redactedWork(
-  redaction: SessionRedaction,
-  work: WorkPrompt,
-): Promise<WorkPrompt> {
-  return { ...work, text: await redaction.text(work.text) };
-}
-
-function appendPinnedContext(session: AgentSession): void {
-  session.sessionManager.appendCustomEntry(PINNED_CONTEXT_TYPE, {
-    part: PinnedContextPart.SystemPrompt,
-  });
 }
 
 export async function openNativeAgent(
@@ -278,23 +252,25 @@ export async function openNativeAgent(
 ): Promise<NativeAgent> {
   const { request } = input;
   assert.equal(request.claim.execution_id, request.setup.execution_id);
-  const secrets = input.knownSecrets;
   const opened = await input.sessions.open(request, input.context);
-  let sent: TurnPrompt | null = null;
   try {
-    appendPinnedContext(opened.session);
-    if (opened.trace)
-      opened.trace.watch(opened, {
-        secrets: await secrets(),
-        refreshSecrets: secrets,
-        promptOf: () => sent,
-      });
-    return nativeAgent(opened, input, (prompt) => {
-      sent = prompt;
+    const refusal = await opened.run.appendCustom(PINNED_CONTEXT_TYPE, {
+      part: PinnedContextPart.SystemPrompt,
     });
+    if (refusal)
+      throw new ExecutionStop(
+        EndReason.OperationFailed,
+        AgentStopCode.SecretRefused,
+        { detail: refusal.reason },
+      );
+    return nativeAgent(opened, input);
   } catch (error) {
     opened.trace?.end(SpanStatus.Error);
-    await opened.close();
+    try {
+      await opened.run.close();
+    } finally {
+      opened.context.cancel();
+    }
     throw error;
   }
 }

@@ -10,6 +10,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { simpleGit } from "simple-git";
+import { AgentOpenError } from "../../agent/agent-contract.ts";
 import {
   hostEnvironment,
   stopAfter,
@@ -289,7 +290,7 @@ test("B4 examine releases with the stop budget_end/wall_time when reads in prepa
     const open = async () => {
       assert.ok(duringOpen);
       budget.wallDeadlineReached();
-      throw new DeadlineExceeded();
+      throw new AgentOpenError("agent.open_failed", "aborted");
     };
     const workspaces = WorkspaceRoot.open(temporary(t));
     const end = await executionBoundary(run, () =>

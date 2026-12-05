@@ -18,7 +18,12 @@ import { testClaim } from "./test-support.ts";
 import { existsSync, mkdirSync, readFileSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { hostEnvironment } from "../../kernel/test-support.ts";
-import { runVerifications, WorkspaceRoot } from "../../worker/unit/index.ts";
+import {
+  EndReason,
+  runVerifications,
+  WorkspaceRoot,
+} from "../../worker/unit/index.ts";
+import type { ToolSandbox } from "../../agent/agent-contract.ts";
 import { spawnSync } from "node:child_process";
 import { createIdentity } from "../../kernel/identity.ts";
 import { InstanceCleanableKind } from "../../kernel/cleanup.ts";
@@ -40,9 +45,15 @@ import {
   scriptedProvider,
   STEPS_KEY,
   task,
+  useTestPiDirectory,
 } from "../../worker/unit/test-support.ts";
 
+useTestPiDirectory();
+
 const CLIENT_SECRET_BYTES = 32;
+const START_REFUSED = "agent.start_refused";
+const OVERLAP_REASON = "tool_sandbox: an open place overlaps a denied place";
+const NO_REQUESTS = 0;
 const SETTLE_WAIT_MS = 50;
 const PENDING = "pending";
 const TOOL_DEADLINE_MS = 60000;
@@ -555,6 +566,7 @@ async function liveStopUnit(
     evaluation: boolean;
     release?: unknown;
     earlyOrder?: StopOrderEntry["reason"];
+    serverPlaces?: (env: NodeJS.ProcessEnv) => ToolSandbox;
   },
 ) {
   const h = await implementFixture(t, [task("a", "true")], []);
@@ -717,6 +729,9 @@ async function liveStopUnit(
     bindings: [{ transport, client_secret: secret }],
     directories: directoriesOf(env),
     env,
+    ...(options.serverPlaces === undefined
+      ? {}
+      : { server_places: options.serverPlaces(env) }),
     log: (line) => records.push(JSON.parse(line) as Record<string, unknown>),
     model_runtime_factory: scriptedModelRuntime(provider),
     repository_transport: {
@@ -746,7 +761,7 @@ async function liveStopUnit(
     resume.resolve();
     await unit.abandon();
   });
-  if (options.earlyOrder === undefined)
+  if (options.earlyOrder === undefined && options.serverPlaces === undefined)
     await Promise.race([
       entered.promise,
       running.then((error) => {
@@ -756,6 +771,7 @@ async function liveStopUnit(
   return {
     unit,
     running,
+    provider,
     resume: () => resume.resolve(),
     bare: h.bare,
     claim,
@@ -767,6 +783,28 @@ async function liveStopUnit(
     pulledAgain: pulledAgain.promise,
   };
 }
+
+test("a server credential place that holds the workspace reaches the session open, which refuses the start with agent.start_refused and sends no request", async (t) => {
+  const live = await liveStopUnit(t, {
+    evaluation: false,
+    serverPlaces: (env) => ({
+      credentialPlaces: [directories(env).state],
+      addedPlaces: [],
+    }),
+  });
+  await live.released;
+  const [release] = live.releases as {
+    stop: { reason: string; code: string | null; detail: string };
+  }[];
+  assert.ok(release);
+  assert.equal(release.stop.reason, EndReason.OperationFailed);
+  assert.equal(release.stop.code, START_REFUSED);
+  assert.equal(release.stop.detail, OVERLAP_REASON);
+  assert.equal(live.provider.calls.length, NO_REQUESTS);
+  live.resume();
+  assert.equal(await live.unit.stop(), null);
+  assert.equal(await live.running, null);
+});
 
 test("a stop during a live steps execution pushes the checkpoint, releases with worker_stopped and then deregisters", async (t) => {
   const live = await liveStopUnit(t, { evaluation: false });

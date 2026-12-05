@@ -16,7 +16,6 @@ export interface WorkPin {
 
 const SYSTEM_ROLE = "system";
 const USER_ROLE = "user";
-const TURN_END = "turn_end";
 const FIRST_INDEX = 0;
 
 export function pinnedLayers(): {
@@ -80,15 +79,4 @@ function pinContext(
       ...messages.slice(prefix),
     ],
   };
-}
-
-export function countTurns(
-  session: AgentSession,
-  onTurnEnd: () => void,
-): () => void {
-  assert.ok(session);
-  assert.ok(onTurnEnd);
-  return session.subscribe((event) => {
-    if (event.type === TURN_END) onTurnEnd();
-  });
 }

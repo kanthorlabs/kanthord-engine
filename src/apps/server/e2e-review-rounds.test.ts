@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { unusedHostTools } from "../../worker/test-support.ts";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { suite, test, type TestContext } from "node:test";
 import { simpleGit } from "simple-git";
@@ -55,6 +55,7 @@ import {
   remapOrigin,
   scriptedModelRuntime,
   scriptedProvider,
+  useTestPiDirectory,
 } from "../../worker/unit/test-support.ts";
 import { PromptTemplate } from "../../agent/contract.ts";
 import { framing } from "../../agent/prompt-render.ts";
@@ -66,6 +67,8 @@ import {
   gatewayFixture,
   instanceNames,
 } from "./test-support.ts";
+
+useTestPiDirectory();
 
 const SUCCESSFUL_EXIT = 0;
 const ZERO_BYTE = 0;
@@ -374,7 +377,6 @@ async function roundsFixture(t: TestContext, reworkLimit?: number) {
         transport,
         sshAccess: handedSshAccess(payload.ssh_identities, setup.repositories),
         workspaces,
-        hostHome: temporary(t),
         toolSandbox: { credentialPlaces: [], addedPlaces: [] },
         scratchDirectory: temporary(t),
         env: hostEnvironment(),
@@ -435,6 +437,7 @@ function bundleOf(provider: { calls: unknown[] }) {
 
 const REVOKED = { kind: "ended", reason: "revoked", code: null };
 const RELEASED = { kind: "released", furtherWork: false };
+const FINDINGS_FILE = /in the file `([^`]+)`/;
 
 suite("review rounds", { concurrency: SUITE_CONCURRENCY }, () => {
   test(
@@ -471,15 +474,21 @@ suite("review rounds", { concurrency: SUITE_CONCURRENCY }, () => {
       const first = await f.findings();
       assert.equal(first.length, BLOCKER_COUNT + SUGGESTION_COUNT);
       assert.ok(first.every((entry) => entry.route === FindingRoute.Fix));
+      let findingsFile = "";
       const fixOne = await f.execute(f.coder, [
-        tool("bash", {
-          command: `head -c ${LARGE_FIX_BYTES} /dev/zero | tr '\\0' x > fix-one.txt`,
-        }),
+        (context) => {
+          const [, path] =
+            JSON.stringify(context.messages).match(FINDINGS_FILE) ?? [];
+          assert.ok(path);
+          findingsFile = readFileSync(path, "utf8");
+          return tool("bash", {
+            command: `head -c ${LARGE_FIX_BYTES} /dev/zero | tr '\\0' x > fix-one.txt`,
+          });
+        },
         fauxAssistantMessage("wrote fix-one.txt"),
       ]);
       assert.deepEqual(fixOne.result, RELEASED);
-      const revision = JSON.stringify(fixOne.provider.calls[0]);
-      for (const entry of first) assert.ok(revision.includes(entry.id));
+      for (const entry of first) assert.ok(findingsFile.includes(entry.id));
       const byLabel = (label: string) =>
         first.find((entry) => entry.label === label)!.id;
       const roundTwo = await f.execute(

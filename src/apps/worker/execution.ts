@@ -43,7 +43,6 @@ export interface HostExecutionInput {
   workspaces: WorkspaceRoot;
   transport: RepositoryTransport;
   modelRuntimeFactory: ModelRuntimeFactory;
-  hostHome: string;
   env: NodeJS.ProcessEnv;
   toolSandbox: ToolSandbox;
   context: Context;

@@ -57,14 +57,18 @@ export const ReleaseGateKind = {
   BudgetEnd: "budget_end",
   Routed: "routed",
 } as const;
-export type ReleaseGate =
-  | { kind: typeof ReleaseGateKind.Passed }
-  | { kind: typeof ReleaseGateKind.BudgetEnd }
-  | {
-      kind: typeof ReleaseGateKind.Routed;
-      unit: TaskContent;
-      instruction: string;
-    };
+export interface ReleasePassed {
+  kind: typeof ReleaseGateKind.Passed;
+}
+export interface ReleaseBudgetEnd {
+  kind: typeof ReleaseGateKind.BudgetEnd;
+}
+export interface ReleaseRouted {
+  kind: typeof ReleaseGateKind.Routed;
+  unit: TaskContent;
+  instruction: string;
+}
+export type ReleaseGate = ReleasePassed | ReleaseBudgetEnd | ReleaseRouted;
 
 export function nodeUnitOf(
   nodeId: string,
@@ -150,6 +154,7 @@ function routedRelease(
       instruction: affectedRevisionInstruction(
         state.input.setup.templates,
         affected.failed,
+        state.agent,
       ),
     };
   const owner = checked.setup
@@ -161,9 +166,12 @@ function routedRelease(
     unit: owner,
     instruction: releaseRevisionInstruction(
       state.input.setup.templates,
-      run.verification,
-      checked.commands,
-      run.outputs.at(-1) ?? "",
+      {
+        verification: run.verification,
+        commands: checked.commands,
+        output: run.outputs.at(-1) ?? "",
+      },
+      state.agent,
     ),
   };
 }

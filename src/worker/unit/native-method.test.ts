@@ -2,8 +2,8 @@ import { credentialSecrets } from "../../agent/known-secrets.ts";
 import { ExecutionBudget } from "./budget.ts";
 import { BudgetLimit, EnvironmentFailure } from "../../scheduler/contract.ts";
 import assert from "node:assert/strict";
-import { unusedHostTools } from "./test-support.ts";
-import { existsSync, writeFileSync } from "node:fs";
+import { unusedHostTools, useTestPiDirectory } from "./test-support.ts";
+import { existsSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { simpleGit } from "simple-git";
 import { setTimeout } from "node:timers/promises";
@@ -35,6 +35,7 @@ import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import {
   anthropicAgent,
   anthropicSetup,
+  committedWorktree,
   declareAffected,
   everyBindingSshAccess,
   fauxAssistantMessage,
@@ -68,6 +69,8 @@ import { openNativeAgent } from "./native-agent.ts";
 import type { NativeAgent } from "./native-agent-session.ts";
 import { renderWorkPrompt } from "../../agent/prompt-composer.ts";
 import { SHIPPED_TEMPLATES } from "../../agent/prompt-templates.ts";
+
+useTestPiDirectory();
 
 const EXPECTED_CALL_COUNT = 1;
 const NO_RELEASES = 0;
@@ -111,7 +114,8 @@ async function startedSession(t: TestContext, clients: MethodClients) {
       flush: async () => {},
     },
   });
-  const workspace = temporary(t);
+  const workspace = realpathSync(temporary(t));
+  await committedWorktree(workspace);
   const store = new InMemoryCredentialStore();
   const secret = "test_active_session_secret";
   await store.modify("anthropic", async () => ({
@@ -141,12 +145,10 @@ async function startedSession(t: TestContext, clients: MethodClients) {
       modelRuntimeFactory: scriptedModelRuntime(provider),
       knownSecrets,
       budget,
-      hostHome: temporary(t),
       scratchDirectory: temporary(t),
       spans: run.spans,
     }),
     request: workspaceRequest(setup, claim, workspace),
-    knownSecrets,
     budget,
     context: run.operationContext,
   });
@@ -335,7 +337,6 @@ test("S1 native reviewer evaluates even when the attempt already contains an exp
     transport: {} as RepositoryTransport,
     sshAccess: everyBindingSshAccess,
     workspaces: WorkspaceRoot.open(temporary(t)),
-    hostHome: temporary(t),
     toolSandbox: { credentialPlaces: [], addedPlaces: [] },
     scratchDirectory: temporary(t),
     env: hostEnvironment(),
@@ -427,7 +428,6 @@ test("an agent open that throws in the prepare runs no setup and leaves no base 
     transport,
     sshAccess: testSshAccess(setup.repositories),
     workspaces,
-    hostHome: temporary(t),
     toolSandbox: { credentialPlaces: [], addedPlaces: [] },
     scratchDirectory: temporary(t),
     env: hostEnvironment(),
@@ -541,7 +541,6 @@ test("the pinned revision read runs while the workspace branch prepares the chec
     transport,
     sshAccess: testSshAccess(setup.repositories),
     workspaces: WorkspaceRoot.open(temporary(t)),
-    hostHome: temporary(t),
     toolSandbox: { credentialPlaces: [], addedPlaces: [] },
     scratchDirectory: temporary(t),
     env: hostEnvironment(),
@@ -615,7 +614,6 @@ test("an invalid affected declaration at the base stops with environment_failed 
     transport,
     sshAccess: testSshAccess(setup.repositories),
     workspaces: WorkspaceRoot.open(temporary(t)),
-    hostHome: temporary(t),
     toolSandbox: { credentialPlaces: [], addedPlaces: [] },
     scratchDirectory: temporary(t),
     env: hostEnvironment(),
@@ -717,7 +715,6 @@ async function examineRun(
     transport: {} as RepositoryTransport,
     sshAccess: everyBindingSshAccess,
     workspaces: WorkspaceRoot.open(temporary(t)),
-    hostHome: temporary(t),
     toolSandbox: { credentialPlaces: [], addedPlaces: [] },
     scratchDirectory: temporary(t),
     env: hostEnvironment(),
@@ -993,7 +990,6 @@ async function watchedImplementRun(t: TestContext, run: WatchedRun) {
     transport,
     sshAccess: testSshAccess(setup.repositories),
     workspaces: WorkspaceRoot.open(temporary(t)),
-    hostHome: temporary(t),
     toolSandbox: { credentialPlaces: [], addedPlaces: [] },
     scratchDirectory: temporary(t),
     env: hostEnvironment(),

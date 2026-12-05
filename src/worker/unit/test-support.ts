@@ -16,6 +16,7 @@ import { loadPi } from "../../agent/pi.ts";
 import {
   scriptedProvider,
   type ScriptedProvider,
+  useTestPiDirectory,
 } from "../../agent/test-support.ts";
 import { background } from "../../kernel/context.ts";
 import {
@@ -59,7 +60,9 @@ import {
   type NativeTrace,
   openNativeAgent,
 } from "./native-agent.ts";
-import { agentPort, type SessionPort } from "./agent-port.ts";
+import { agentOpen, type SessionOpener } from "./agent-open.ts";
+import { WorkerTool } from "../../agent/catalog.ts";
+import type { ToolSandbox } from "../../agent/agent-contract.ts";
 import { executionEvidence } from "./capabilities/execution-evidence.ts";
 import { linkUpdates } from "./capabilities/link-updates.ts";
 import type { KnownSecrets } from "../../agent/secret-scan.ts";
@@ -83,6 +86,7 @@ export { LOCAL_GIT_SSH_ACCESS } from "../../repository/sshd-test-support.ts";
 export {
   scriptedProvider,
   type ScriptedProvider,
+  useTestPiDirectory,
 } from "../../agent/test-support.ts";
 export {
   fauxAssistantMessage,
@@ -149,6 +153,21 @@ export function commandTrees(workspaces: WorkspaceRoot): string[] {
     .trees()
     .map((tree) => tree.path)
     .filter((path) => basename(dirname(path)) === PoolClass.Command);
+}
+
+const WORKTREE_IDENTITY = [
+  "-c",
+  "user.name=Test",
+  "-c",
+  "user.email=test@example.invalid",
+];
+
+export async function committedWorktree(directory: string): Promise<void> {
+  const git = simpleGit(directory);
+  await git.raw(["init", "--quiet", "-b", "main"]);
+  writeFileSync(join(directory, ".gitkeep"), "");
+  await git.raw(["-c", "core.excludesFile=/dev/null", "add", "."]);
+  await git.raw([...WORKTREE_IDENTITY, "commit", "--quiet", "-m", "init"]);
 }
 
 export async function remapOrigin(
@@ -429,11 +448,14 @@ async function openExecution(
       modelRuntimeFactory: scriptedModelRuntime(provider),
       knownSecrets,
       budget,
-      hostHome: temporary(t),
       scratchDirectory: temporary(t),
     }),
-    request: workspaceRequest(setup, claim, workspace.root),
-    knownSecrets,
+    request: {
+      claim,
+      setup,
+      checkouts: workspace.checkouts,
+      reviewWorkspace: null,
+    },
     budget,
     context: run.operationContext,
   });
@@ -690,24 +712,33 @@ export function commandLimitClock(t: TestContext, startedMarker: string) {
   };
 }
 
+export const NO_TOOL_SANDBOX: ToolSandbox = {
+  credentialPlaces: [],
+  addedPlaces: [],
+};
+
 export interface TestSessionsInput {
   credential: ExecutionCredential;
   modelRuntimeFactory: ModelRuntimeFactory;
   knownSecrets: KnownSecrets;
   budget: ExecutionBudget;
-  hostHome: string;
   scratchDirectory: string;
   hostTools?: HostTools;
   spans?: SpanRecorder;
   sessionRoot?: string;
+  toolSandbox?: ToolSandbox;
 }
 
 export function testSessions(
   input: TestSessionsInput,
-): SessionPort<NativeTrace> {
+): SessionOpener<NativeTrace> {
+  useTestPiDirectory();
   const tools = () => input.hostTools ?? unusedHostTools;
-  return agentPort({
-    capabilities: [executionEvidence(tools), linkUpdates(tools)],
+  return agentOpen({
+    capabilities: {
+      [WorkerTool.EvidenceUpload]: executionEvidence(tools),
+      [WorkerTool.LinkUpdateList]: linkUpdates(tools),
+    },
     modelRuntimeFactory: ({ agent, signal }) =>
       input.modelRuntimeFactory({
         credential: input.credential,
@@ -719,7 +750,7 @@ export function testSessions(
     sessionRoot: input.sessionRoot ?? null,
     budget: input.budget,
     env: hostEnvironment(),
-    hostHome: input.hostHome,
+    toolSandbox: input.toolSandbox ?? NO_TOOL_SANDBOX,
     scratchDirectory: input.scratchDirectory,
   });
 }

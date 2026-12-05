@@ -516,6 +516,17 @@ No query fields are accepted. The required file supplies the following fields.
 - A git operation of the repository connector that fails in an execution
   stops with `operation_failed` and the code `repository.connector.git_failed`.
   The stop detail holds the redacted git cause, cut to 300 characters.
+- A native agent of an execution stops with `operation_failed` and an agent
+  code. `agent.start_refused` is a start precondition that refuses the open.
+  The stop detail is the refusal reason: the precondition, then the cause, for
+  example `tool_sandbox: the sandbox probe failed`. `agent.secret_refused` is
+  a secret refusal: the `secret_free_text` precondition, a sent message or a
+  pinned entry that holds possible sensitive data. The stop detail is the
+  refusal reason. It names the rule and never the value. `agent.internal` is a
+  turn that ends with an internal failure. The stop detail holds the failure
+  reason, cut to 300 characters. An open error stops with its own code, for
+  example `agent.level_unsupported`, and the stop detail holds its message,
+  cut to 300 characters.
 - A worker runs the setup of the environment of each repository binding in
   each checkout and each clone: `updateContentCommand`, then
   `postCreateCommand`. A setup that changes a tracked file fails, and the

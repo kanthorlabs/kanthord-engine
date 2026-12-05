@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { canonicalJSON } from "../../kernel/json.ts";
 import { isObject, isString } from "../../kernel/values.ts";
-import { type KnownMatcher, redactValue } from "../../agent/sensitive-text.ts";
 import {
   entryIdentitySchema,
   RecordKind,
@@ -97,7 +96,12 @@ function fallbackEntry(copy: Fields): Fields {
   return kept;
 }
 
-function boundedEntry(copy: Fields): { entry: Fields; truncated: boolean } {
+interface BoundedEntry {
+  entry: Fields;
+  truncated: boolean;
+}
+
+function boundedEntry(copy: Fields): BoundedEntry {
   if (entryBytes(copy) <= SESSION_ENTRY_MAX_BYTES)
     return { entry: copy, truncated: false };
   for (const limit of ENTRY_CUT_LIMITS) {
@@ -119,13 +123,16 @@ function entryTime(entry: SessionEntry): number {
   return Number.isNaN(parsed) ? Date.now() : parsed;
 }
 
-export function sessionEntryRecord(input: {
+export interface SessionEntryInput {
   traceId: string;
   sessionId: string;
   sequence: number;
   entry: SessionEntry;
-  matcher: KnownMatcher;
-}): SessionEntryRecord | null {
+}
+
+export function sessionEntryRecord(
+  input: SessionEntryInput,
+): SessionEntryRecord | null {
   const { entry } = input;
   if (!entryIdentitySchema.safeParse(entry.id).success) return null;
   if (
@@ -133,8 +140,7 @@ export function sessionEntryRecord(input: {
     !entryIdentitySchema.safeParse(entry.parentId).success
   )
     return null;
-  const snapshot: unknown = JSON.parse(JSON.stringify(entry));
-  const copy = redactValue(snapshot, input.matcher);
+  const copy: unknown = JSON.parse(JSON.stringify(entry));
   assert.ok(isObject(copy));
   const bounded = boundedEntry(copy as Fields);
   return {

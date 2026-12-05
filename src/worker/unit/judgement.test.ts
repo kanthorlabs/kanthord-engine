@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { temporary } from "../../kernel/test-support.ts";
+import { writePartFile } from "./native-agent.ts";
 import {
   affectedFailureReport,
+  criterionRevisionInstruction,
   evaluationJudgementSchemaOf,
   judgementBlockers,
   judgementRationale,
@@ -167,6 +172,14 @@ const RELEASE_CLONE = /The release clone holds only tracked files/;
 const FORBIDDEN_FILE_RULE =
   /When a verification or an affected test needs a change to a forbidden file, make the smallest such change\./;
 
+const NO_PARTS = {
+  partFile: (): string => assert.fail("no workspace part"),
+};
+const OUTPUT_TEXT = "test output of the failed verification";
+const PART_FILE_MODE = 0o600;
+const MODE_BITS = 0o777;
+const PART_FILE = /file `([^`]+)`/;
+
 test("only the release revision names the content of the release clone", () => {
   const verification: Verification = {
     tested_input: { kind: "produced", sha256: PRODUCED_DIGEST },
@@ -179,32 +192,79 @@ test("only the release revision names the content of the release clone", () => {
       },
     ],
   };
+  const run = { verification, commands: [RELEASE_COMMAND], output: NO_OUTPUT };
   assert.match(
-    releaseRevisionInstruction(
-      SHIPPED_TEMPLATES,
-      verification,
-      [RELEASE_COMMAND],
-      NO_OUTPUT,
-    ),
+    releaseRevisionInstruction(SHIPPED_TEMPLATES, run, NO_PARTS),
     RELEASE_CLONE,
   );
   assert.match(
-    releaseRevisionInstruction(
-      SHIPPED_TEMPLATES,
-      verification,
-      [RELEASE_COMMAND],
-      NO_OUTPUT,
-    ),
+    releaseRevisionInstruction(SHIPPED_TEMPLATES, run, NO_PARTS),
     FORBIDDEN_FILE_RULE,
   );
   assert.doesNotMatch(
-    taskRevisionInstruction(
-      SHIPPED_TEMPLATES,
-      verification,
-      [RELEASE_COMMAND],
-      NO_OUTPUT,
-    ),
+    taskRevisionInstruction(SHIPPED_TEMPLATES, run, NO_PARTS),
     RELEASE_CLONE,
+  );
+});
+
+function partOf(text: string, directory: string): string {
+  const [, path] = text.match(PART_FILE) ?? [];
+  assert.ok(path, text);
+  assert.equal(dirname(path), directory);
+  assert.equal(statSync(path).mode & MODE_BITS, PART_FILE_MODE);
+  return readFileSync(path, "utf8");
+}
+
+test("L6-U15: the texts of task-revision and criterion-revision hold no verification output and no finding, and each names its file in tmp/ with the part", (t) => {
+  const tmp = join(temporary(t), "tmp");
+  mkdirSync(tmp);
+  const parts = { partFile: (part: string) => writePartFile(tmp, part) };
+  const verification: Verification = {
+    tested_input: { kind: "produced", sha256: PRODUCED_DIGEST },
+    results: [
+      {
+        command: RELEASE_COMMAND,
+        exit_code: FAILED_EXIT,
+        signal: null,
+        timed_out: false,
+      },
+    ],
+  };
+  const run = {
+    verification,
+    commands: [RELEASE_COMMAND],
+    output: OUTPUT_TEXT,
+  };
+  for (const text of [
+    taskRevisionInstruction(SHIPPED_TEMPLATES, run, parts),
+    releaseRevisionInstruction(SHIPPED_TEMPLATES, run, parts),
+  ]) {
+    assert.equal(text.includes(OUTPUT_TEXT), false);
+    assert.equal(partOf(text, tmp), OUTPUT_TEXT);
+  }
+  const finding = {
+    id: "B1",
+    label: "blocker",
+    round: 1,
+    name: "test finding name",
+    description: "test finding description",
+    fix: "test finding fix",
+    why: "test finding why",
+  };
+  const criterion = criterionRevisionInstruction(
+    SHIPPED_TEMPLATES,
+    { rationale: "not met", findings: [finding] },
+    parts,
+  );
+  assert.equal(criterion.includes(finding.description), false);
+  assert.ok(partOf(criterion, tmp).includes(finding.description));
+  assert.equal(
+    criterionRevisionInstruction(
+      SHIPPED_TEMPLATES,
+      { rationale: "not met", findings: [] },
+      NO_PARTS,
+    ).includes("`"),
+    false,
   );
 });
 

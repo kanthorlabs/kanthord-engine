@@ -4,6 +4,12 @@ import { background, DeadlineExceeded } from "../../kernel/context.ts";
 import { BudgetLimit } from "../../scheduler/contract.ts";
 import { ExecutionBudget } from "./budget.ts";
 
+const NO_TURNS = 0;
+const ONE_TURN = 1;
+const TWO_TURNS = 2;
+const THREE_TURNS = 3;
+const FIVE_TURNS = 5;
+
 test("budget bounds wall time, counts turns and keeps cleanup until execution expiry", (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
   const input = {
@@ -17,18 +23,22 @@ test("budget bounds wall time, counts turns and keeps cleanup until execution ex
   const agent = budget.agentContext(background);
   const cleanup = budget.cleanupContext(background);
   assert.equal(budget.exhaustedAfterTurn(), false);
-  budget.turnEnded();
+  const count = budget.turnCount();
+  count(1);
   assert.equal(budget.exhausted(), false);
   assert.equal(budget.exhaustedAfterTurn(), true);
-  budget.turnEnded();
+  assert.equal(budget.remainingTurns(), ONE_TURN);
+  count(2);
   assert.equal(budget.exhausted(), true);
-  assert.ok(agent.signal.aborted);
+  assert.equal(budget.remainingTurns(), NO_TURNS);
+  assert.equal(agent.signal.aborted, false);
   const uncapped = new ExecutionBudget({
     ...input,
     resource_budget: { wall_time_ms: 5000 },
   });
-  uncapped.turnEnded();
+  uncapped.turnCount()(1);
   assert.equal(uncapped.exhausted(), false);
+  assert.equal(uncapped.remainingTurns(), undefined);
   assert.equal(uncapped.exhaustedAfterTurn(), false);
   const wallAgent = uncapped.agentContext(background);
   t.mock.timers.tick(5000);
@@ -88,6 +98,28 @@ test("an agent context that reaches its deadline ends the budget", (t) => {
 });
 
 const NO_TIME = 0;
+
+test("L6-U11: a session count adds the turn of its last turn_end to the count at the open, and a repeated turn_end changes no count", () => {
+  const budget = new ExecutionBudget({
+    created_at: Date.now(),
+    expired_at: Date.now() + 60000,
+    resource_budget: { turns: 5, wall_time_ms: 50000 },
+  });
+  const first = budget.turnCount();
+  first(1);
+  first(2);
+  first(2);
+  assert.equal(budget.endedTurnCount(), TWO_TURNS);
+  assert.equal(budget.remainingTurns(), THREE_TURNS);
+  const second = budget.turnCount();
+  second(1);
+  second(1);
+  assert.equal(budget.endedTurnCount(), THREE_TURNS);
+  second(3);
+  assert.equal(budget.endedTurnCount(), FIVE_TURNS);
+  assert.equal(budget.exhausted(), true);
+  assert.equal(budget.limit(), BudgetLimit.Turns);
+});
 
 test("a kill at the wall deadline exhausts the budget by wall time", () => {
   const budget = new ExecutionBudget({

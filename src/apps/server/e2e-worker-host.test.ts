@@ -85,7 +85,8 @@ const STOPPED_FILE = "stopped.txt";
 const DECRYPTION_FAILED = "worker.handover.decryption_failed";
 const ENDED = "execution ended";
 const ENDED_KIND = "ended";
-const PATH_REFUSED = "worker.evidence_upload.path_refused";
+const PATH_REFUSED =
+  "The path ../outside.txt is a denied place of this session.";
 const PHASES = ["finish", "prepare", "start", "tasks"];
 const TASK_LOOP_PHASE = "tasks";
 const TASK_COMPLETED = "complete";

@@ -6,16 +6,7 @@ import {
   redactionObserved,
   redactionSummary,
 } from "./redaction.ts";
-import {
-  an,
-  j,
-  markers,
-  PASS,
-  providerKey,
-  redactionOf,
-  SESSION_ID,
-  toolResult,
-} from "./redaction-test-support.ts";
+import { an, j, SESSION_ID } from "./redaction-test-support.ts";
 import { SensitiveRule } from "./sensitive-text.ts";
 
 const TOTAL_REDACTED = 3;
@@ -63,37 +54,6 @@ test("redactionSummary keeps the fields of the open paths of today", () => {
   });
   assert.equal(redactionObserved(summary), true);
   assert.equal(redactionObserved(redactionSummary(zeroCounts())), false);
-});
-
-test("modelOutput gives the session marker of a pattern value and of a known secret", async () => {
-  const secret = providerKey();
-  const state = createRedaction(async () => [secret], SESSION_ID);
-  await state.text("warm up");
-  const value = an(16);
-  const line = j(PASS, ' = "', value, '" key ', secret);
-  const output = state.modelOutput(line);
-  assert.ok(!output.includes(value));
-  assert.ok(!output.includes(secret));
-  const found = markers(output);
-  assert.ok(
-    found.some((marker) =>
-      marker.startsWith(j("<redacted:", SensitiveRule.LlmCredential, ":")),
-    ),
-  );
-  assert.ok(
-    found.some((marker) =>
-      marker.startsWith(j("<redacted:", SensitiveRule.QuotedAssignment, ":")),
-    ),
-  );
-});
-
-test("modelOutput masks every rule and adds no value to the known set", async () => {
-  const { end, redaction } = redactionOf();
-  const value = an(16);
-  const output = redaction.modelOutput(j(PASS, ' = "', value, '"'));
-  assert.ok(!output.includes(value));
-  assert.equal(markers(output).length, SINGLE_FINDING);
-  assert.equal(await end(toolResult(j("value ", value))), undefined);
 });
 
 test("text refreshes the known secrets and counts each finding", async () => {

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomInt } from "node:crypto";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import type { TestContext } from "node:test";
 import {
   type Api,
@@ -26,10 +28,24 @@ import type {
   CredentialHolds,
 } from "../custody/contract.ts";
 import type { Transaction } from "../kernel/store.ts";
-import { stopAfter } from "../kernel/test-support.ts";
+import { stopAfter, temporaryDirectory } from "../kernel/test-support.ts";
+import { PI_DIRECTORY_NAME, usePiDirectory } from "./pi.ts";
+import { installPiTools } from "./pi-tools.ts";
 
 const STREAM_DONE = "done";
 const STREAM_ERROR = "error";
+
+let testPiRoot: string | null = null;
+
+export function useTestPiDirectory(): void {
+  if (testPiRoot !== null) return;
+  const root = temporaryDirectory();
+  testPiRoot = root;
+  const directory = join(root, PI_DIRECTORY_NAME);
+  installPiTools({ directory });
+  usePiDirectory(directory);
+  process.once("exit", () => rmSync(root, { recursive: true, force: true }));
+}
 
 function withListPrice(
   model: Model<Api>,

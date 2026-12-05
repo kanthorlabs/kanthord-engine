@@ -6,10 +6,5 @@ The release clone holds only tracked files and the setup commands of the environ
 {{/if}}
 {{#if output}}
 
-Output of the last verification that ran (the last 4 KiB):
-
-```text
-{{output}}
-```
-
+The file `{{output}}` holds the output of the last verification that ran (the last 4 KiB).
 {{/if}}

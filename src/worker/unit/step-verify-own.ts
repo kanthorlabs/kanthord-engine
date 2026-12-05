@@ -92,9 +92,12 @@ function recordTaskVerification(
 function revisionInstructionOf(state: StepsState, checked: CheckedRun): string {
   return taskRevisionInstruction(
     state.input.setup.templates,
-    checked.verification,
-    checked.commands,
-    checked.outputs.at(-1) ?? "",
+    {
+      verification: checked.verification,
+      commands: checked.commands,
+      output: checked.outputs.at(-1) ?? "",
+    },
+    state.agent,
   );
 }
 

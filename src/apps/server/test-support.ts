@@ -6,6 +6,7 @@ import { ulid } from "ulid";
 import { IdentityKind } from "../../kernel/caller.ts";
 import { join } from "node:path";
 import { WorkerUnit } from "../worker/unit.ts";
+import { useTestPiDirectory } from "../../agent/test-support.ts";
 import { directories } from "../../kernel/xdg.ts";
 import type { ModelRuntimeFactory } from "../../worker/unit/index.ts";
 import { httpTransport } from "../worker/transport.ts";
@@ -398,6 +399,7 @@ export async function inProcessWorker(
   },
 ) {
   requirePiTools();
+  useTestPiDirectory();
   const root = temporaryDirectory();
   const env = {
     ...process.env,

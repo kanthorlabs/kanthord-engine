@@ -1,10 +1,6 @@
 import { credentialSecrets, mergedSecrets } from "../../agent/known-secrets.ts";
 import { ExecutionBudget } from "./budget.ts";
-import { RestoreReason } from "../../agent/redaction.ts";
-import {
-  SensitiveRule,
-  SESSION_MARKER_PATTERN,
-} from "../../agent/sensitive-text.ts";
+import { SensitiveRule } from "../../agent/sensitive-text.ts";
 import assert from "node:assert/strict";
 import {
   declareAffected,
@@ -20,8 +16,10 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
+import { addAbortListener } from "node:events";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { test, type TestContext } from "node:test";
@@ -31,16 +29,25 @@ import { Diagnostic } from "../../kernel/errors.ts";
 import { createIdentity } from "../../kernel/identity.ts";
 import { stopAfter, temporary } from "../../kernel/test-support.ts";
 import { openNativeAgent, promptStop } from "./native-agent.ts";
+import { AgentStopCode, type SessionOpener } from "./agent-open.ts";
+import {
+  type AgentRun,
+  FailureClass,
+  InternalFailure,
+  RunEnd,
+} from "../../agent/agent-contract.ts";
+import type { NativeTrace } from "./native-agent.ts";
 import { EndReason, ExecutionStop } from "./execution-stop.ts";
-import { EnvironmentFailure } from "../../scheduler/contract.ts";
+import { BudgetLimit, EnvironmentFailure } from "../../scheduler/contract.ts";
 import { CodedError } from "../../kernel/errors.ts";
 import { ExecutionIntent } from "../contract.ts";
 import type { ExecutionSetup, HostTools } from "../contract.ts";
-import { digest, renderWorkPrompt } from "../../agent/prompt-composer.ts";
+import { renderWorkPrompt } from "../../agent/prompt-composer.ts";
 import { PromptTemplate } from "../../agent/contract.ts";
 import {
   anthropicAgent,
   anthropicSetup,
+  committedWorktree,
   fauxAssistantMessage,
   fauxText,
   fauxThinking,
@@ -70,6 +77,10 @@ const PROVIDER_CALL_COUNT = 3;
 const TRANSCRIPT_LENGTH_BEFORE = 3;
 const SINGLE_TURN_BUDGET = 1;
 const SINGLE_CALL_COUNT = 1;
+const INTERNAL_REASON = "the session prompt threw";
+const CUSTOM_REFUSED =
+  "the custom entry kanthord.pinned_context contains possible sensitive data: llm_credential";
+const WALL_LIMIT_MS = 1500;
 const CONTENT = "written";
 const USER_ROLE = "user";
 const HOME_TEXT = "home file text";
@@ -108,9 +119,10 @@ async function fixture(
   } = {},
 ) {
   const setup = anthropicSetup(overrides);
-  const workspace = temporary(t);
+  const workspace = realpathSync(temporary(t));
   const hostHome = temporary(t);
   options.prepare?.(workspace, hostHome);
+  await committedWorktree(workspace);
   const provider = scriptedProvider(script);
   const credentials = new InMemoryCredentialStore();
   await credentials.modify("anthropic", async () => ({
@@ -151,14 +163,12 @@ async function fixture(
       modelRuntimeFactory: scriptedModelRuntime(provider),
       knownSecrets,
       budget,
-      hostHome,
       scratchDirectory: temporary(t),
       hostTools,
       spans,
       sessionRoot,
     }),
     request: workspaceRequest(setup, setup, workspace),
-    knownSecrets,
     budget,
     context,
   });
@@ -429,32 +439,43 @@ test("a rebuild from the session file answers each pi entry that the tracer sent
   }
 });
 
-function turnStarts(h: Harness) {
-  return h.records.flatMap((record) =>
-    record.kind === RecordKind.Span &&
-    record.operation === SpanOperation.Turn &&
-    record.start_time
-      ? [record.attributes]
-      : [],
-  );
-}
+const KEY_FILE = "key.txt";
+const ASSISTANT_ROLE = "assistant";
+const ONE_WARNING = 1;
 
-test("a session entry record never holds the credential secret", async (t) => {
-  const h = await fixture(t, [fauxAssistantMessage(`key ${SECRET}`)]);
+test("a session entry record never holds the credential secret of an input entry, and a reply with it gives the rotate warning", async (t) => {
+  const h = await fixture(
+    t,
+    [tool("read", { path: KEY_FILE }), fauxAssistantMessage(`key ${SECRET}`)],
+    {},
+    unusedHostTools,
+    {
+      prepare: (workspace) =>
+        writeFileSync(join(workspace, KEY_FILE), `value ${SECRET}`),
+    },
+  );
   await h.agent.prompt(WORK);
   h.agent.closeTrace(SpanStatus.Ok);
-  assert.ok(sessionEntries(h).length > NO_ENTRIES);
-  assert.ok(!JSON.stringify(sessionEntries(h)).includes(SECRET));
-  assert.ok(
-    JSON.stringify(sessionEntries(h)).includes(
-      `key <redacted:${SensitiveRule.LlmCredential}:`,
-    ),
+  const entries = sessionEntries(h);
+  const inputs = entries.filter(
+    ({ entry }) =>
+      (entry.message as { role?: string } | undefined)?.role !== ASSISTANT_ROLE,
+  );
+  assert.ok(inputs.length > NO_ENTRIES);
+  assert.ok(!JSON.stringify(inputs).includes(SECRET));
+  assert.ok(!callText(h).includes(SECRET));
+  assert.ok(JSON.stringify(entries).includes(`key ${SECRET}`));
+  assert.equal(h.agent.lastText(), `key ${SECRET}`);
+  const [end] = sessionEnds(h);
+  assert.equal(
+    end?.attributes?.[
+      `kanthord.session.secret_warning.${SensitiveRule.LlmCredential}`
+    ],
+    ONE_WARNING,
   );
 });
 
 const FAKE_KEY = ["AKIA", "KANTHORDCANARY01"].join("");
-const KEY_FILE = "key.txt";
-const PROMPT_FINDINGS = 2;
 const REDACTION_ATTRIBUTES = [
   "kanthord.session.redaction_count",
   "kanthord.session.redaction_rules",
@@ -465,15 +486,27 @@ const REDACTION_ATTRIBUTES = [
   "kanthord.session.thinking_kept",
 ];
 
-function contextMarker(context: { messages: unknown[] }): string {
-  const [marker] = JSON.stringify(context.messages).match(
-    SESSION_MARKER_PATTERN,
-  ) ?? [""];
-  assert.ok(marker);
-  return marker;
-}
+test("L6-U2: a fake key of the system prompt refuses the open with agent.secret_refused, and the detail names the rule and never the value", async (t) => {
+  await assert.rejects(
+    fixture(t, [fauxAssistantMessage("done")], {
+      agents: [
+        anthropicAgent({
+          prompt: { final: `${SETUP_PROMPT} ${FAKE_KEY}`, sources: [] },
+        }),
+      ],
+    }),
+    (error) => {
+      assert.ok(error instanceof ExecutionStop);
+      assert.equal(error.reason, EndReason.OperationFailed);
+      assert.equal(error.code, AgentStopCode.SecretRefused);
+      assert.ok(error.detail?.includes(SensitiveRule.AwsAccessKeyId));
+      assert.ok(!error.detail?.includes(FAKE_KEY));
+      return true;
+    },
+  );
+});
 
-test("a fake key of the work and the system prompt restores into write, blocks in bash and stays out of the session", async (t) => {
+test("L6-U2: a fake key of the work refuses the send with agent.secret_refused, sends no request and records no redaction count", async (t) => {
   const work = renderWorkPrompt(SHIPPED_TEMPLATES, {
     node_id: NODE,
     revision: 1,
@@ -484,51 +517,25 @@ test("a fake key of the work and the system prompt restores into write, blocks i
       verifications: [],
     },
   });
-  const h = await fixture(
-    t,
-    [
-      (context) =>
-        tool("write", { path: KEY_FILE, content: contextMarker(context) }),
-      (context) =>
-        tool("bash", { command: `printf %s '${contextMarker(context)}'` }),
-      fauxAssistantMessage("done"),
-    ],
-    {
-      agents: [
-        anthropicAgent({
-          prompt: { final: `${SETUP_PROMPT} ${FAKE_KEY}`, sources: [] },
-        }),
-      ],
-    },
+  const h = await fixture(t, [fauxAssistantMessage("done")]);
+  await assert.rejects(h.agent.prompt(work), (error) => {
+    assert.ok(error instanceof ExecutionStop);
+    assert.equal(error.reason, EndReason.OperationFailed);
+    assert.equal(error.code, AgentStopCode.SecretRefused);
+    assert.ok(!error.detail?.includes(FAKE_KEY));
+    return true;
+  });
+  await assert.rejects(
+    h.agent.instruct(WORK, `judge ${FAKE_KEY}`, PromptTemplate.Evaluation),
+    { code: AgentStopCode.SecretRefused },
   );
-  await h.agent.prompt(work);
   h.agent.closeTrace(SpanStatus.Ok);
-  assert.equal(readFileSync(join(h.workspace, KEY_FILE), "utf8"), FAKE_KEY);
-  const results = sessionMessages(h).filter(
-    (message) => (message as { role: string }).role === TOOL_RESULT,
-  ) as { isError: boolean; content: { text: string }[] }[];
-  assert.equal(results.at(-1)?.isError, true);
-  assert.ok(results.at(-1)?.content[0]?.text.includes(RestoreReason.Shell));
+  assert.equal(h.provider.calls.length, NO_ENTRIES);
   for (const file of sessionFiles(h))
     assert.ok(!readFileSync(file, "utf8").includes(FAKE_KEY));
-  assert.ok(!JSON.stringify(h.provider.calls).includes(FAKE_KEY));
-  for (const call of h.provider.calls)
-    assert.equal(
-      call.messages.filter((message) => message.role === USER_ROLE).length,
-      SINGLE_CALL_COUNT,
-    );
-  assert.equal(work.digest, digest(work.text));
-  assert.equal(turnStarts(h)[0]?.["kanthord.prompt.work.digest"], work.digest);
   const [end] = sessionEnds(h);
   for (const name of REDACTION_ATTRIBUTES)
-    assert.ok(end?.attributes && name in end.attributes, name);
-  assert.equal(
-    end?.attributes?.["kanthord.session.redaction_count"],
-    PROMPT_FINDINGS,
-  );
-  assert.deepEqual(end?.attributes?.["kanthord.session.redaction_rules"], [
-    SensitiveRule.AwsAccessKeyId,
-  ]);
+    assert.equal(end?.attributes && name in end.attributes, false, name);
 });
 
 const AFFECTED_COMMAND = "pnpm --silent run test:affected";
@@ -666,6 +673,127 @@ test("host upload rejection becomes a tool error without error details", async (
   assert.ok(records.includes('"isError":true'));
 });
 
+test("L6-U2: a refusal of appendCustom for the pinned context maps to operation_failed with agent.secret_refused, and closes the run", async () => {
+  const setup = anthropicSetup();
+  const context = new CancellationContext(background);
+  let closed = 0;
+  const run = {
+    appendCustom: async () => ({
+      rule: SensitiveRule.LlmCredential,
+      reason: CUSTOM_REFUSED,
+    }),
+    close: async () => {
+      closed += 1;
+    },
+  } as unknown as AgentRun;
+  const sessions: SessionOpener<NativeTrace> = {
+    open: async () => ({
+      agent: setup.agents[0]!,
+      run,
+      context,
+      scratch: { home: "/scratch/home", tmp: "/scratch/tmp" },
+      trace: null,
+    }),
+  };
+  await assert.rejects(
+    openNativeAgent({
+      sessions,
+      request: workspaceRequest(setup, setup, "/workspace"),
+      budget: new ExecutionBudget({
+        created_at: Date.now(),
+        expired_at: Date.now() + 60000,
+        resource_budget: setup.resource_budget,
+      }),
+      context: background,
+    }),
+    (error) => {
+      assert.ok(error instanceof ExecutionStop);
+      assert.equal(error.reason, EndReason.OperationFailed);
+      assert.equal(error.code, AgentStopCode.SecretRefused);
+      assert.equal(error.detail, CUSTOM_REFUSED);
+      return true;
+    },
+  );
+  assert.equal(closed, SINGLE_CALL_COUNT);
+  assert.equal(context.signal.aborted, true);
+});
+
+test("a send that ends failed with the failure internal stops with operation_failed and agent.internal", async () => {
+  const setup = anthropicSetup();
+  const run = {
+    appendCustom: async () => null,
+    send: async () => ({
+      end: RunEnd.Failed,
+      budgetReached: null,
+      failure: {
+        kind: InternalFailure.Internal,
+        class: FailureClass.Terminal,
+        reason: INTERNAL_REASON,
+      },
+      refusal: null,
+      text: null,
+      complete: false,
+      warnings: [],
+    }),
+    close: async () => {},
+  } as unknown as AgentRun;
+  const agent = await openNativeAgent({
+    sessions: {
+      open: async () => ({
+        agent: setup.agents[0]!,
+        run,
+        context: new CancellationContext(background),
+        scratch: { home: "/scratch/home", tmp: "/scratch/tmp" },
+        trace: null,
+      }),
+    },
+    request: workspaceRequest(setup, setup, "/workspace"),
+    budget: new ExecutionBudget({
+      created_at: Date.now(),
+      expired_at: Date.now() + 60000,
+      resource_budget: setup.resource_budget,
+    }),
+    context: background,
+  });
+  await assert.rejects(agent.prompt(WORK), (error) => {
+    assert.ok(error instanceof ExecutionStop);
+    assert.equal(error.reason, EndReason.OperationFailed);
+    assert.equal(error.code, AgentStopCode.Internal);
+    assert.equal(error.detail, INTERNAL_REASON);
+    return true;
+  });
+  await agent.close();
+});
+
+const answerAtAbort: Parameters<typeof scriptedProvider>[0][number] = (
+  _context,
+  options,
+) =>
+  new Promise((resolve) => {
+    assert.ok(options?.signal);
+    addAbortListener(options.signal, () =>
+      resolve(fauxAssistantMessage("", { stopReason: "aborted" })),
+    );
+  });
+
+test("L6-U13: after a TurnEnd of budget_end with budgetReached wall, budget.exhausted() gives true when prompt returns", async (t) => {
+  const h = await fixture(t, [answerAtAbort], {
+    resource_budget: { wall_time_ms: WALL_LIMIT_MS },
+  });
+  const { budget } = h.agent;
+  let marked = 0;
+  const mark = budget.wallDeadlineReached.bind(budget);
+  budget.wallDeadlineReached = () => {
+    marked += 1;
+    mark();
+  };
+  await h.agent.prompt(WORK);
+  assert.equal(marked, SINGLE_CALL_COUNT);
+  assert.equal(budget.exhausted(), true);
+  assert.equal(budget.limit(), BudgetLimit.WallTime);
+  assert.equal(h.provider.calls.length, SINGLE_CALL_COUNT);
+});
+
 test("native turn budget aborts after the first tool turn", async (t) => {
   const h = await fixture(
     t,
@@ -701,14 +829,12 @@ test("native parent cancellation aborts an active tool and disposal refuses reus
   );
 });
 
-test("the last text masks a pattern value that the session keeps", async (t) => {
+test("the last text keeps a pattern value as the model gave it, as the session does", async (t) => {
   const value = "Q7xR2mK9vL4pW8nZ";
   const line = ["pass", 'word = "', value, '"'].join("");
   const h = await fixture(t, [fauxAssistantMessage(line)]);
   await h.agent.prompt(WORK);
-  const text = h.agent.lastText()!;
-  assert.ok(!text.includes(value));
-  assert.ok(text.includes("<redacted:quoted_assignment:"));
+  assert.equal(h.agent.lastText(), line);
   assert.ok(JSON.stringify(sessionMessages(h)).includes(value));
 });
 

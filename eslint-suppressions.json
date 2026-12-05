@@ -1333,18 +1333,8 @@
       "count": 1
     }
   },
-  "src/worker/unit/agent-telemetry.ts": {
-    "@typescript-eslint/max-params": {
-      "count": 2
-    }
-  },
   "src/worker/unit/base-refresh.ts": {
     "@typescript-eslint/max-params": {
-      "count": 1
-    }
-  },
-  "src/worker/unit/budget.ts": {
-    "kanthord/no-inline-param-type": {
       "count": 1
     }
   },
@@ -1381,7 +1371,7 @@
   },
   "src/worker/unit/judgement.ts": {
     "@typescript-eslint/max-params": {
-      "count": 4
+      "count": 1
     },
     "kanthord/no-inline-param-type": {
       "count": 5
@@ -1398,11 +1388,6 @@
     },
     "kanthord/no-inline-param-type": {
       "count": 3
-    }
-  },
-  "src/worker/unit/session-entries.ts": {
-    "kanthord/no-inline-param-type": {
-      "count": 1
     }
   },
   "src/worker/unit/session-store.ts": {

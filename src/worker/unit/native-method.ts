@@ -5,7 +5,8 @@ import type { ExecutionRun } from "./execution-run.ts";
 import { EndReason, type ExecutionEnd } from "./execution-stop.ts";
 import { nativeSessionTrace, openNativeAgent } from "./native-agent.ts";
 import type { NativeAgent } from "./native-agent-session.ts";
-import { agentPort, type SessionModelFactory } from "./agent-port.ts";
+import { agentOpen, type SessionModelFactory } from "./agent-open.ts";
+import { WorkerTool } from "../../agent/catalog.ts";
 import { executionEvidence } from "./capabilities/execution-evidence.ts";
 import { linkUpdates } from "./capabilities/link-updates.ts";
 import type { SessionHostTools } from "./capabilities/host-tools.ts";
@@ -64,7 +65,6 @@ export interface NativeExecutionInput {
   transport: RepositoryTransport;
   sshAccess: ReadonlyMap<string, SshAccess>;
   workspaces: WorkspaceRoot;
-  hostHome: string;
   env: NodeJS.ProcessEnv;
   toolSandbox: ToolSandbox;
   scratchDirectory: string;
@@ -107,19 +107,18 @@ export async function runNativeExecution(
       unlink[Symbol.dispose]();
     }
   };
-  const capabilities = [
-    executionEvidence(input.hostTools),
-    linkUpdates(input.hostTools),
-  ];
-  const sessions = agentPort({
-    capabilities,
+  const sessions = agentOpen({
+    capabilities: {
+      [WorkerTool.EvidenceUpload]: executionEvidence(input.hostTools),
+      [WorkerTool.LinkUpdateList]: linkUpdates(input.hostTools),
+    },
     modelRuntimeFactory: modelFactoryOf(input),
     knownSecrets: secrets,
     trace: nativeSessionTrace(run.spans),
     sessionRoot: input.sessionRoot ?? null,
     budget,
     env: input.env,
-    hostHome: input.hostHome,
+    toolSandbox: input.toolSandbox,
     scratchDirectory: input.scratchDirectory,
   });
   try {
@@ -134,7 +133,6 @@ export async function runNativeExecution(
           sessions,
           request,
           budget,
-          knownSecrets: secrets,
           context: run.operationContext,
         });
         const stop = stopOnEnd(run, native);
