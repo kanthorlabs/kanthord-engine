@@ -62,6 +62,7 @@ import {
   promptReferenceSchema,
   promptTemplatesSchema,
 } from "../agent/contract.ts";
+import { WorkerTool } from "../agent/catalog.ts";
 export const WorkerHost = {
   Kanthord: "kanthord",
   ExternalHarness: "external-harness",
@@ -1275,11 +1276,6 @@ export const connectionPayloadSchema = z.strictObject({
 export type ConnectionPayload = z.infer<typeof connectionPayloadSchema>;
 export type ConnectionBinding = ConnectionPayload["bindings"][number];
 
-export const HostTool = {
-  EvidenceUpload: "evidence-upload",
-  LinkUpdateList: "link_update_list",
-} as const;
-export type HostTool = (typeof HostTool)[keyof typeof HostTool];
 export const EVIDENCE_UPLOAD_PARAMETERS = Type.Object(
   { path: Type.String({ minLength: 1 }) },
   { additionalProperties: false },
@@ -1296,9 +1292,9 @@ export const LINK_UPDATE_LIST_PARAMETERS = Type.Object(
   },
   { additionalProperties: false },
 );
-export const HOST_TOOL_PARAMETERS: Readonly<Record<HostTool, TSchema>> = {
-  [HostTool.EvidenceUpload]: EVIDENCE_UPLOAD_PARAMETERS,
-  [HostTool.LinkUpdateList]: LINK_UPDATE_LIST_PARAMETERS,
+export const HOST_TOOL_PARAMETERS: Readonly<Record<WorkerTool, TSchema>> = {
+  [WorkerTool.EvidenceUpload]: EVIDENCE_UPLOAD_PARAMETERS,
+  [WorkerTool.LinkUpdateList]: LINK_UPDATE_LIST_PARAMETERS,
 };
 export const uploadResultSchema = z.strictObject({
   evidence_id: identitySchema("evidence"),

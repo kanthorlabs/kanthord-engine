@@ -409,6 +409,24 @@ test("the tracking contract imports only types from the worker contract", async 
   );
 });
 
+test("the worker contract imports the agent catalog and no other module of the agent component but its contract", async () => {
+  const contract = "src/worker/contract.ts";
+  assert.equal(
+    await boundaryErrors(
+      contract,
+      'import { WorkerTool } from "../agent/catalog.ts";\nexport const probe = WorkerTool;\n',
+    ),
+    NO_REFUSALS,
+  );
+  assert.equal(
+    await boundaryErrors(
+      contract,
+      'import { ToolProcesses } from "../agent/tool-table.ts";\nexport const probe = ToolProcesses;\n',
+    ),
+    EXPECTED_REFUSALS,
+  );
+});
+
 test("a name of the repository other than RepositoryComponent is a lint error in a worker element", async () => {
   for (const directory of WORKER_ELEMENT_DIRECTORIES) {
     const file = `${directory}/probe.ts`;

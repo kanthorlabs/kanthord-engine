@@ -314,6 +314,8 @@ const noInlineObjectTypeFiles = [
   "src/worker/unit/step-verify-own.ts",
   "src/worker/unit/steps-implement.ts",
   "src/worker/unit/turn-gate.ts",
+  "src/worker/unit/capabilities/execution-evidence.ts",
+  "src/worker/unit/capabilities/link-updates.ts",
 ];
 
 export const kanthordPlugin = {
@@ -928,6 +930,12 @@ export default tseslint.config(
                   to: element("service", {
                     captured: { name: "mission" },
                     fileInternalPath: "contract.ts",
+                  }),
+                },
+                {
+                  to: element("component", {
+                    captured: { name: "agent" },
+                    fileInternalPath: "catalog.ts",
                   }),
                 },
               ],

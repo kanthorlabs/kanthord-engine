@@ -6,8 +6,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { canonicalJSON } from "../../../kernel/json.ts";
 import { Diagnostic } from "../../../kernel/errors.ts";
+import { WorkerTool } from "../../../agent/catalog.ts";
 import {
-  HostTool,
   type HostTools,
   LINK_UPDATE_LIMIT_DEFAULT,
   type LinkUpdatePageQuery,
@@ -47,7 +47,7 @@ test("linkUpdates registers only the tool link_update_list, and a call reads the
   });
   assert.deepEqual(
     h.tools.map((tool) => tool.name),
-    [HostTool.LinkUpdateList],
+    [WorkerTool.LinkUpdateList],
   );
   const answer = await h.run({ cursor: "next_token" });
   assert.deepEqual(h.workspaces, [WORKSPACE]);

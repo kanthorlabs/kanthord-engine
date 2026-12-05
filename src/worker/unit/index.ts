@@ -36,7 +36,6 @@ export {
 } from "./session-store.ts";
 export { executionScratchDirectory } from "./session-directory.ts";
 export {
-  HostTool,
   uploadResultSchema,
   type HostTools,
   type UploadResult,

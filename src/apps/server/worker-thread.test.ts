@@ -257,7 +257,7 @@ test("the release bundle of the worker thread starts as an eval worker", async (
   const [error] = await once(thread, "error");
   assert.equal(
     String(error.message),
-    `ENOENT: no such file or directory, open '${join(root, "package.json")}'`,
+    `ENOENT: no such file or directory, open '${join(root, "static", "prompt", "base.md")}'`,
   );
   await exited;
 });

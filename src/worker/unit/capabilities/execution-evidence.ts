@@ -4,9 +4,9 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { canonicalJSON } from "../../../kernel/json.ts";
+import { WorkerTool } from "../../../agent/catalog.ts";
 import {
   EVIDENCE_UPLOAD_PARAMETERS,
-  HostTool,
   type HostTools,
   uploadResultSchema,
 } from "../../contract.ts";
@@ -15,7 +15,7 @@ import { asToolError, type SessionHostTools } from "./host-tools.ts";
 type EvidenceUploadTool = ToolDefinition<typeof EVIDENCE_UPLOAD_PARAMETERS>;
 
 const DECLARATION = {
-  name: HostTool.EvidenceUpload,
+  name: WorkerTool.EvidenceUpload,
   label: "Upload workspace evidence",
   description:
     "Upload a workspace-relative path and return evidence_id, asset_id and uri.",
