@@ -15,6 +15,7 @@ const TYPEOF_STRING = "string";
 const HTTP_ERROR_KIND = "http_error";
 const TEXT_TURN_KIND = "text";
 const NO_DELAY_MS = 0;
+const MODEL_LIST_METHOD = "GET";
 
 export type StubUsage = { input: number; output: number };
 
@@ -57,6 +58,7 @@ export interface LlmStubOptions {
   fixedStatus?: { status: number; body: string };
   responder?: (body: unknown) => StubSelectedTurn | undefined;
   variables?: Record<string, string>;
+  hold?: Promise<void>;
 }
 
 export interface LlmStub {
@@ -202,6 +204,11 @@ export async function llmStub(
       raw += chunk;
     });
     req.on("end", () => {
+      if (req.method === MODEL_LIST_METHOD) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ object: "list", data: [] }));
+        return;
+      }
       const body = JSON.parse(raw) as unknown;
       const headers = req.headers as Record<
         string,
@@ -264,14 +271,18 @@ export async function llmStub(
           res.end(toolCallsTurnEvents(turn, turnIndex, testDir, vars));
         }
       };
-      if (delayMs > NO_DELAY_MS) {
-        const timer = setTimeout(respond, delayMs);
-        res.on("close", () => {
-          clearTimeout(timer);
-        });
-      } else {
-        respond();
-      }
+      const start = (): void => {
+        if (delayMs > NO_DELAY_MS) {
+          const timer = setTimeout(respond, delayMs);
+          res.on("close", () => {
+            clearTimeout(timer);
+          });
+        } else {
+          respond();
+        }
+      };
+      if (options.hold === undefined) start();
+      else void options.hold.then(start);
     });
   });
 

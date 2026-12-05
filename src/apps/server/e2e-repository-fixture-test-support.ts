@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
+import { generateSshKey } from "../../repository/ssh-key.ts";
 import {
   createBareRepository,
   TEST_SSHD_HOST,
@@ -15,6 +16,9 @@ const ADDRESS = `git@${PLATFORM_HOST}:${REPOSITORY_PATH}`;
 const SSH_KEY = "repo-ssh";
 const PRIVATE_MODE = 0o700;
 const EXECUTABLE_MODE = 0o755;
+const PRIVATE_KEY_MODE = 0o600;
+const RELAY_FREE_KEY = "relay-free-key";
+const RELAY_FREE_DIRECTORY = "relay-free";
 
 export type CliRead = (args: string[]) => Promise<string>;
 
@@ -33,7 +37,14 @@ export function writeExecutable(
   );
 }
 
-function writeFakeSsh(directory: string, sshd: TestSshd, bare: string): void {
+interface FakeSsh {
+  sshd: TestSshd;
+  bare: string;
+  identity: string | null;
+}
+
+function writeFakeSsh(directory: string, fake: FakeSsh): void {
+  const { sshd, bare, identity } = fake;
   const systemSsh = execFileSync("which", ["ssh"]).toString().trim();
   assert.ok(existsSync(systemSsh));
   writeExecutable(
@@ -42,10 +53,14 @@ function writeFakeSsh(directory: string, sshd: TestSshd, bare: string): void {
     `import { spawn } from "node:child_process";
 const input = process.argv.slice(2);
 const output = [];
+const identity = ${JSON.stringify(identity)};
 for (let index = 0; index < input.length; index++) {
   const value = input[index];
   if (value === "-o" && input[index + 1].startsWith("Port=")) {
     output.push("-o", "Port=${sshd.port}");
+    index++;
+  } else if (identity !== null && value === "-o" && /^Identity(Agent|File)=/.test(input[index + 1])) {
+    output.push("-o", input[index + 1].startsWith("IdentityAgent=") ? "IdentityAgent=none" : "IdentityFile=" + identity);
     index++;
   } else if (value === ${JSON.stringify(`git@${PLATFORM_HOST}`)}) {
     output.push("-o", "HostKeyAlias=${PLATFORM_HOST}", ${JSON.stringify(`${sshd.user}@${TEST_SSHD_HOST}`)});
@@ -77,9 +92,30 @@ export async function repositoryFixture(
 ): Promise<string> {
   mkdirSync(join(directory, "bin"), { recursive: true, mode: PRIVATE_MODE });
   const bare = await createBareRepository(t);
-  writeFakeSsh(directory, sshd, bare);
+  writeFakeSsh(directory, { sshd, bare, identity: null });
   writeFakeKeyscan(directory, sshd);
   return bare;
+}
+
+export interface RelayFreeRepository {
+  bare: string;
+  bin: string;
+}
+
+export async function relayFreeRepositoryFixture(
+  t: TestContext,
+  sshd: TestSshd,
+  directory: string,
+): Promise<RelayFreeRepository> {
+  const bare = await repositoryFixture(t, sshd, directory);
+  const relayFree = join(directory, RELAY_FREE_DIRECTORY);
+  mkdirSync(join(relayFree, "bin"), { recursive: true, mode: PRIVATE_MODE });
+  const key = generateSshKey(RELAY_FREE_KEY);
+  const identity = join(relayFree, RELAY_FREE_KEY);
+  writeFileSync(identity, key.private_key, { mode: PRIVATE_KEY_MODE });
+  await sshd.authorize(key.public_key);
+  writeFakeSsh(relayFree, { sshd, bare, identity });
+  return { bare, bin: join(relayFree, "bin") };
 }
 
 export async function trustRepository(
