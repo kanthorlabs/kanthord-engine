@@ -590,6 +590,11 @@ worker evaluation uses a new instance for each case.
 - `superseded`, `ended` and `failed` keep the registration. A later process of
   the instance resumes the registration and its claim inside the registration
   window.
+- At `version_mismatch`, a live execution and a claim that waits for a retry
+  get the release `worker_stopped`, as in [Shutdown](#shutdown-1), rules 4
+  and 5. When that release fails, the run ends `failed` with
+  `worker.stop.execution_live`, as a stop does ([Shutdown](#shutdown-1), rule
+  6), and keeps the registration.
 - A failed deregistration keeps the end and sets `deregistered` to `false`. The
   exit code then becomes `5`, and stderr holds the code of the failure.
 - `run worker` gives no class.
