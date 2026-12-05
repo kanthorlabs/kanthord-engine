@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { credentialSecrets, mergedSecrets } from "../../agent/known-secrets.ts";
 import type { ToolSandbox } from "../../agent/agent-contract.ts";
 import type { ExecutionRun } from "./execution-run.ts";
-import { EndReason, type ExecutionEnd } from "./execution-stop.ts";
+import {
+  EndReason,
+  type ExecutionEnd,
+  type ExecutionStop,
+} from "./execution-stop.ts";
 import { nativeSessionTrace, openNativeAgent } from "./native-agent.ts";
 import type { NativeAgent } from "./native-agent-session.ts";
 import { agentOpen, type SessionModelFactory } from "./agent-open.ts";
@@ -189,7 +193,7 @@ export type SetupRefusalInput = Pick<
 
 export async function releaseSetupRefusal(
   input: SetupRefusalInput,
-  refusal: Diagnostic,
+  refusal: Diagnostic | ExecutionStop,
 ): Promise<ExecutionEnd> {
   const run = new Run(input);
   try {

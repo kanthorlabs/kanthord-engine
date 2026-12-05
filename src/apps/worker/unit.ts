@@ -51,7 +51,7 @@ import {
   UnitFootprint,
   WorkspaceRoot,
 } from "../../worker/unit/index.ts";
-import { hostExecution } from "./execution.ts";
+import { hostExecution, loopStepOf } from "./execution.ts";
 import type { CopyKeys } from "./copy-keys.ts";
 import { readServerVersion } from "../../gateway/client.ts";
 import { pullLoop, SETUP_UNAVAILABLE } from "./pull-loop.ts";
@@ -692,8 +692,10 @@ export class WorkerUnit {
     this.executionStartedAt = Date.now();
     this.round?.cancel();
     const context = new CancellationContext(background, claim.expired_at);
-    if (this.shutdown.signal.aborted) context.cancel();
+    if (this.abandoning) context.cancel();
     const stops = new CancellationContext();
+    if (this.shutdown.signal.aborted)
+      stops.cancel(new ExecutionStop(EndReason.WorkerStopped, null));
     const revocation = new CancellationContext();
     const task = this.execute(entry, claim, {
       context,
@@ -728,7 +730,7 @@ export class WorkerUnit {
     claim: ExecutionRecord,
     { context, stop, revocation }: ExecutionContexts,
   ): Promise<Diagnostic | null | typeof SETUP_UNAVAILABLE> {
-    return hostExecution({
+    const outcome = await hostExecution({
       claim,
       api: entry.binding.transport,
       clientSecret: entry.secret.toString("base64"),
@@ -748,5 +750,6 @@ export class WorkerUnit {
       sessionRoot: executionSessionRoot(this.options.directories.data),
       log: (record) => this.logRecord(record),
     });
+    return loopStepOf(outcome);
   }
 }

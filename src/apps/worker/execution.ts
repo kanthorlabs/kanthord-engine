@@ -93,12 +93,56 @@ function detailOf(result: ExecutionEnd): string | undefined {
   return loggedNoProgressDetail(stop.detail);
 }
 
+export interface ExecutionEndRecord {
+  kind: ExecutionEnd["kind"];
+  reason: EndReason | null;
+  code: string | null;
+}
+
+export type HostOutcome =
+  ExecutionEndRecord | Diagnostic | typeof SETUP_UNAVAILABLE;
+
+type HostStep = Diagnostic | null | typeof SETUP_UNAVAILABLE;
+
+export function loopStepOf(outcome: HostOutcome): HostStep {
+  if (outcome === SETUP_UNAVAILABLE || outcome instanceof Diagnostic)
+    return outcome;
+  if (
+    outcome.kind !== ExecutionEndKind.Ended ||
+    outcome.reason === EndReason.Revoked
+  )
+    return null;
+  return new Diagnostic(
+    outcome.code ?? "system.operation.unknown",
+    "worker: execution cannot progress.",
+  );
+}
+
+function recordOf(result: ExecutionEnd): ExecutionEndRecord {
+  if (result.kind === ExecutionEndKind.Ended)
+    return { kind: result.kind, reason: result.reason, code: result.code };
+  if (result.kind === ExecutionEndKind.Released && result.stop)
+    return {
+      kind: result.kind,
+      reason: result.stop.reason,
+      code: result.stop.code,
+    };
+  return { kind: result.kind, reason: null, code: null };
+}
+
 function endOf(
   input: HostExecutionInput,
   context: Context,
   result: ExecutionEnd,
-): Diagnostic | null {
+): ExecutionEndRecord {
   context.signal.throwIfAborted();
+  return recorded(input, result);
+}
+
+function recorded(
+  input: HostExecutionInput,
+  result: ExecutionEnd,
+): ExecutionEndRecord {
   const detail = detailOf(result);
   input.log({
     msg: "execution ended",
@@ -112,19 +156,10 @@ function endOf(
       : {}),
     ...(detail === undefined ? {} : { detail }),
   });
-  if (
-    result.kind !== ExecutionEndKind.Ended ||
-    result.reason === EndReason.Revoked
-  )
-    return null;
-  return new Diagnostic(
-    result.code ?? "system.operation.unknown",
-    "worker: execution cannot progress.",
-  );
+  return recordOf(result);
 }
 
 type HandedOver = Awaited<ReturnType<typeof takeHandover>>;
-type HostStep = Diagnostic | null | typeof SETUP_UNAVAILABLE;
 
 interface HostExecutionState {
   handover?: HandedOver;
@@ -146,7 +181,7 @@ interface SetupExecution {
   setup: NativeExecutionInput["setup"];
 }
 
-function endsExecution(error: unknown): boolean {
+function endsExecution(error: unknown): error is HandoverRefused {
   if (!(error instanceof HandoverRefused) || !error.result) return false;
   return isExecutionEnd(error.result);
 }
@@ -201,7 +236,7 @@ function hostToolsOf(run: HostRun): NativeExecutionInput["hostTools"] {
 
 function releaseRefusal(
   run: HostRun,
-  refusal: Diagnostic,
+  refusal: Diagnostic | ExecutionStop,
 ): Promise<ExecutionEnd> {
   return releaseSetupRefusal(
     {
@@ -281,9 +316,14 @@ async function executeHandedOver(
   return executeSetup(run, { handover, setup: completed(answer) });
 }
 
-function failureOf(run: HostRun, error: unknown): HostStep {
+function failureOf(run: HostRun, error: unknown): HostOutcome {
   const { input } = run;
-  if (endsExecution(error)) return null;
+  if (endsExecution(error))
+    return recorded(input, {
+      kind: ExecutionEndKind.Ended,
+      reason: EndReason.Revoked,
+      code: error.code,
+    });
   if (
     error instanceof HandoverRefused &&
     error.code.startsWith(GATEWAY_CODE_PREFIX)
@@ -333,7 +373,7 @@ async function removeScratch(run: HostRun): Promise<void> {
 export async function hostExecution(
   hostInput: HostExecutionInput,
   execute = runNativeExecution,
-): Promise<HostStep> {
+): Promise<HostOutcome> {
   assert.ok(hostInput.claim.execution_id);
   assert.ok(hostInput.clientSecret);
   const context = new CancellationContext(
@@ -361,6 +401,15 @@ export async function hostExecution(
   };
   try {
     context.signal.throwIfAborted();
+    if (input.stop?.signal.aborted)
+      return endOf(
+        input,
+        context,
+        await releaseRefusal(
+          run,
+          new ExecutionStop(EndReason.WorkerStopped, null),
+        ),
+      );
     const taken = await takeHandoverOrRefusal(run);
     if (taken instanceof Diagnostic)
       return endOf(input, context, await releaseRefusal(run, taken));

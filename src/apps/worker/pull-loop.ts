@@ -38,13 +38,44 @@ export interface PullLoopInput {
   round?(): Context;
 }
 
+export const WorkAnswerKind = {
+  Claimed: "claimed",
+  NoWork: "no_work",
+  RegistrationRequired: "registration_required",
+  Retry: "retry",
+  Refused: "refused",
+} as const;
+export type WorkAnswerKind =
+  (typeof WorkAnswerKind)[keyof typeof WorkAnswerKind];
+
+export interface ClaimAnswer {
+  kind: typeof WorkAnswerKind.Claimed;
+  execution: ExecutionRecord;
+}
+
+export interface RefusalAnswer {
+  kind: typeof WorkAnswerKind.Refused;
+  refusal: Diagnostic;
+}
+
+export interface BareAnswer {
+  kind: Exclude<
+    WorkAnswerKind,
+    typeof WorkAnswerKind.Claimed | typeof WorkAnswerKind.Refused
+  >;
+}
+
+export type WorkAnswer = ClaimAnswer | RefusalAnswer | BareAnswer;
+
+export interface WorkPullRequest {
+  api: WorkerTransport;
+  registration: Registration;
+  context: Context;
+}
+
 type PullStep = Diagnostic | null | undefined;
 type WorkPullResult = Awaited<
   ReturnType<WorkerTransport["scheduler"]["workPull"]>
->;
-type WorkPullFailure = Extract<
-  WorkPullResult,
-  { type: typeof OperationResultType.Failure }
 >;
 
 interface PullState {
@@ -52,12 +83,12 @@ interface PullState {
 }
 
 interface PullRequest {
-  task: Promise<WorkPullResult>;
+  task: Promise<WorkAnswer>;
   context: CancellationContext;
 }
 
-interface PullAnswer {
-  result: WorkPullResult;
+interface PulledAnswer {
+  answer: WorkAnswer;
   round: Context | undefined;
   started: number;
 }
@@ -80,21 +111,50 @@ export async function pullLoop(
     const round = input.round?.();
     const started = performance.now();
     const request = requestWork(input, state.registration, round);
-    const result = await request.task;
+    const answer = await request.task;
     request.context.cancel();
-    const step = await nextStep(input, state, { result, round, started });
+    const step = await nextStep(input, state, { answer, round, started });
     if (step !== undefined) return step;
   }
   return null;
 }
 
-function claimedExecution(result: WorkPullResult): ExecutionRecord | null {
+export function pullWork(request: WorkPullRequest): Promise<WorkAnswer> {
+  return request.api.scheduler
+    .workPull(
+      {
+        params: {},
+        query: {},
+        body: {
+          resource_identity: request.registration.resource_identity,
+          runtime_identity: request.registration.runtime_identity,
+        },
+      },
+      { idempotencyKey: createIdempotencyKey(), context: request.context },
+    )
+    .then(answerOf);
+}
+
+function answerOf(result: WorkPullResult): WorkAnswer {
+  if (result.type === OperationResultType.Completed)
+    return result.data.kind === WorkPullKind.Claimed
+      ? { kind: WorkAnswerKind.Claimed, execution: result.data.execution }
+      : { kind: WorkAnswerKind.NoWork };
   if (
-    result.type === OperationResultType.Completed &&
-    result.data.kind === WorkPullKind.Claimed
+    result.type === OperationResultType.Indeterminate ||
+    result.status >= HttpStatus.InternalServerError ||
+    result.error.error.code === CONNECTION_SUPERSEDED
   )
-    return result.data.execution;
-  return null;
+    return { kind: WorkAnswerKind.Retry };
+  if (result.error.error.code === REGISTRATION_REQUIRED)
+    return { kind: WorkAnswerKind.RegistrationRequired };
+  return {
+    kind: WorkAnswerKind.Refused,
+    refusal: new Diagnostic(
+      result.error.error.code,
+      result.error.error.message,
+    ),
+  };
 }
 
 function requestWork(
@@ -105,23 +165,13 @@ function requestWork(
   const context = new CancellationContext(
     round ? joined(input.shutdown, round) : input.shutdown,
   );
-  const task = input.api.scheduler
-    .workPull(
-      {
-        params: {},
-        query: {},
-        body: {
-          resource_identity: registration.resource_identity,
-          runtime_identity: registration.runtime_identity,
-        },
-      },
-      { idempotencyKey: createIdempotencyKey(), context },
-    )
-    .then((result) => {
-      const claimed = claimedExecution(result);
-      if (claimed) input.claimed(claimed);
-      return result;
-    });
+  const task = pullWork({ api: input.api, registration, context }).then(
+    (answer) => {
+      if (answer.kind === WorkAnswerKind.Claimed)
+        input.claimed(answer.execution);
+      return answer;
+    },
+  );
   input.pulling(task);
   return { task, context };
 }
@@ -129,21 +179,18 @@ function requestWork(
 function nextStep(
   input: PullLoopInput,
   state: PullState,
-  answer: PullAnswer,
+  pulled: PulledAnswer,
 ): PullStep | Promise<PullStep> {
-  const { result, round, started } = answer;
-  const claimed = claimedExecution(result);
-  if (claimed) return hostClaimed(input, claimed);
+  const { answer, round, started } = pulled;
+  if (answer.kind === WorkAnswerKind.Claimed)
+    return hostClaimed(input, answer.execution);
   if (input.shutdown.signal.aborted) return null;
   if (round?.signal.aborted) return undefined;
-  if (result.type === OperationResultType.Completed)
+  if (answer.kind === WorkAnswerKind.NoWork)
     return waitForNextPull(input, started);
-  if (
-    result.type === OperationResultType.Failure &&
-    result.status < HttpStatus.InternalServerError &&
-    result.error.error.code !== CONNECTION_SUPERSEDED
-  )
-    return answerRefusal(input, state, result);
+  if (answer.kind === WorkAnswerKind.RegistrationRequired)
+    return registerAgain(input, state);
+  if (answer.kind === WorkAnswerKind.Refused) return answer.refusal;
   return pause(input.backoff.next(), input.shutdown);
 }
 
@@ -172,16 +219,6 @@ function waitForNextPull(
   if (rest > NO_DELAY) return pause(rest, input.shutdown);
   input.backoff.reset();
   return undefined;
-}
-
-function answerRefusal(
-  input: PullLoopInput,
-  state: PullState,
-  result: WorkPullFailure,
-): PullStep | Promise<PullStep> {
-  if (result.error.error.code !== REGISTRATION_REQUIRED)
-    return new Diagnostic(result.error.error.code, result.error.error.message);
-  return registerAgain(input, state);
 }
 
 async function registerAgain(
