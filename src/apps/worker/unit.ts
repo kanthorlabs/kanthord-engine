@@ -32,7 +32,7 @@ import { RepositoryComponent } from "../../repository/index.ts";
 import { PI_DIRECTORY_NAME, usePiDirectory } from "../../agent/pi.ts";
 import type { ToolSandbox } from "../../agent/agent-contract.ts";
 import { directories } from "../../kernel/xdg.ts";
-import { Backoff } from "./api.ts";
+import { Backoff, sleep } from "./api.ts";
 import type { WorkerTransport } from "./transport.ts";
 import {
   deregister,
@@ -51,10 +51,17 @@ import {
   UnitFootprint,
   WorkspaceRoot,
 } from "../../worker/unit/index.ts";
-import { hostExecution, loopStepOf } from "./execution.ts";
+import { hostExecution, type HostOutcome, loopStepOf } from "./execution.ts";
 import type { CopyKeys } from "./copy-keys.ts";
 import { readServerVersion } from "../../gateway/client.ts";
-import { pullLoop, SETUP_UNAVAILABLE } from "./pull-loop.ts";
+import {
+  pullLoop,
+  pullWork,
+  SETUP_UNAVAILABLE,
+  type WorkAnswer,
+  WorkAnswerKind,
+} from "./pull-loop.ts";
+import { type ClaimEnd, oneClaimLoop } from "./one-claim.ts";
 import type { ExecutionRecord } from "../../scheduler/contract.ts";
 
 const KEEPALIVE_INTERVAL_MS = 60000;
@@ -131,7 +138,13 @@ interface Execution {
   context: CancellationContext;
   stopWith(stop: ExecutionStop): void;
   revoke(): void;
-  task: Promise<Diagnostic | null | typeof SETUP_UNAVAILABLE>;
+  task: Promise<HostOutcome>;
+}
+
+export interface OneClaimOptions {
+  waitMs: number;
+  answered: Promise<void>;
+  drained(): boolean;
 }
 
 interface ExecutionContexts {
@@ -398,7 +411,7 @@ export class WorkerUnit {
     const execution = this.execution!;
     if (this.abandoning) execution.context.cancel();
     else execution.stopWith(new ExecutionStop(EndReason.WorkerStopped, null));
-    const result = await execution.task;
+    const result = loopStepOf(await execution.task);
     if (result === null && !this.abandoning) return;
     throw new Diagnostic(
       "worker.stop.execution_live",
@@ -542,7 +555,7 @@ export class WorkerUnit {
           );
       },
       claimed: (claim) => this.beginExecution(entry, claim),
-      host: async () => this.execution!.task,
+      host: async () => loopStepOf(await this.execution!.task),
       register: async () => {
         entry.registering = register(entry.binding.transport).then(
           (registration) => {
@@ -595,6 +608,60 @@ export class WorkerUnit {
       await this.registerEntry(entry);
       if (this.running && !this.pulls.signal.aborted) this.runEntry(entry);
     });
+  }
+
+  registered(): Registration | undefined {
+    return this.entries.find((entry) => entry.registration)?.registration;
+  }
+
+  async runOneClaim(options: OneClaimOptions): Promise<ClaimEnd> {
+    const entry = this.entries.at(0)!;
+    if (!this.shutdown.signal.aborted)
+      entry.heartbeat = startHeartbeat(entry.binding.transport, (record) =>
+        this.logRecord(record, "warn"),
+      );
+    using stopping = addAbortListener(this.shutdown.signal, () =>
+      this.stopLiveExecution(),
+    );
+    return await oneClaimLoop({
+      pull: () => this.pullOnce(entry),
+      host: () => this.execution!.task,
+      register: () => this.registerEntry(entry),
+      gate: () => this.options.claim_gate?.() ?? true,
+      drained: options.drained,
+      answered: options.answered,
+      stopping: this.shutdown,
+      backoff: new Backoff(),
+      waitMs: options.waitMs,
+      now: Date.now,
+      sleep,
+    });
+  }
+
+  private async pullOnce(entry: Entry): Promise<WorkAnswer> {
+    const context = new CancellationContext(entry.pulls);
+    const task = pullWork({
+      api: entry.binding.transport,
+      registration: entry.registration!,
+      context,
+    }).then((answer) => {
+      if (answer.kind === WorkAnswerKind.Claimed)
+        this.beginExecution(entry, answer.execution);
+      return answer;
+    });
+    entry.pulling = task;
+    try {
+      return await task;
+    } finally {
+      context.cancel();
+    }
+  }
+
+  private stopLiveExecution(): void {
+    if (this.executionLive)
+      this.execution?.stopWith(
+        new ExecutionStop(EndReason.WorkerStopped, null),
+      );
   }
 
   private async waitLoops(): Promise<void> {
@@ -658,7 +725,7 @@ export class WorkerUnit {
 
   private async idle(): Promise<void> {
     while (this.executionLive && this.execution) {
-      const result = await this.execution.task;
+      const result = loopStepOf(await this.execution.task);
       if (result) return;
     }
   }
@@ -703,7 +770,8 @@ export class WorkerUnit {
       revocation,
     })
       .then((result) => {
-        if (result === null || result === SETUP_UNAVAILABLE) {
+        const step = loopStepOf(result);
+        if (step === null || step === SETUP_UNAVAILABLE) {
           this.executionLive = false;
           this.executionStartedAt = null;
         }
@@ -729,8 +797,8 @@ export class WorkerUnit {
     entry: Entry,
     claim: ExecutionRecord,
     { context, stop, revocation }: ExecutionContexts,
-  ): Promise<Diagnostic | null | typeof SETUP_UNAVAILABLE> {
-    const outcome = await hostExecution({
+  ): Promise<HostOutcome> {
+    return hostExecution({
       claim,
       api: entry.binding.transport,
       clientSecret: entry.secret.toString("base64"),
@@ -750,6 +818,5 @@ export class WorkerUnit {
       sessionRoot: executionSessionRoot(this.options.directories.data),
       log: (record) => this.logRecord(record),
     });
-    return loopStepOf(outcome);
   }
 }

@@ -119,6 +119,7 @@ import {
 } from "./run-agent-start.ts";
 import { CommandName, ExitCode } from "./constants.ts";
 import { singleUse } from "./shared.ts";
+import { addRunWorkerCommand } from "./run-worker.ts";
 
 const RUN_AGENT_CREDENTIAL_ID = "run-agent";
 const AGENT_UNKNOWN = "cli.run.agent.agent_unknown";
@@ -623,4 +624,5 @@ export function addRunCommand(program: Command): void {
     )
     .addOption(new Option("--token <value>", "").hideHelp())
     .action(runAgent);
+  addRunWorkerCommand(run);
 }

@@ -99,14 +99,18 @@ export interface ExecutionEndRecord {
   code: string | null;
 }
 
-export type HostOutcome =
-  ExecutionEndRecord | Diagnostic | typeof SETUP_UNAVAILABLE;
+export interface SetupUnavailable {
+  kind: typeof SETUP_UNAVAILABLE;
+  code: string;
+}
+
+export type HostOutcome = ExecutionEndRecord | Diagnostic | SetupUnavailable;
 
 type HostStep = Diagnostic | null | typeof SETUP_UNAVAILABLE;
 
 export function loopStepOf(outcome: HostOutcome): HostStep {
-  if (outcome === SETUP_UNAVAILABLE || outcome instanceof Diagnostic)
-    return outcome;
+  if (outcome instanceof Diagnostic) return outcome;
+  if (outcome.kind === SETUP_UNAVAILABLE) return SETUP_UNAVAILABLE;
   if (
     outcome.kind !== ExecutionEndKind.Ended ||
     outcome.reason === EndReason.Revoked
@@ -333,7 +337,7 @@ function failureOf(run: HostRun, error: unknown): HostOutcome {
       execution_id: input.claim.execution_id,
       code: error.code,
     });
-    return SETUP_UNAVAILABLE;
+    return { kind: SETUP_UNAVAILABLE, code: error.code };
   }
   if (error instanceof Diagnostic) return error;
   return new Diagnostic(
