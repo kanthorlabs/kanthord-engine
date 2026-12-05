@@ -84,6 +84,7 @@ const PROBE_TIMEOUT_MS = 30000;
 const PROBE_HOLD = ["sleep", "600"];
 const PROBE_REFUSAL = "tool_sandbox: the sandbox probe failed";
 const SHIM_MODE = 0o700;
+const BWRAP_PATH = "/usr/bin/bwrap";
 
 interface CommandAnswer {
   code: number;
@@ -207,7 +208,7 @@ function probeShim(runtime: ContainerRuntime, name: string): string {
     "#!/bin/bash",
     "mapfile -d '' -u 3 sandbox",
     "shift 2",
-    `exec ${runtime} exec ${name} /usr/bin/bwrap "\${sandbox[@]}" "$@"`,
+    `exec ${runtime} exec ${name} ${BWRAP_PATH} "\${sandbox[@]}" "$@"`,
     "",
   ].join("\n");
 }
@@ -747,8 +748,21 @@ test(
       ...PROBE_HOLD,
     ]);
     assert.equal(started.code, SUCCESS_CODE, started.stderr);
+    const name = slotName(PROBE_INSTANCE);
+    const bwrap = await runtimeCall(runtime, [
+      "exec",
+      name,
+      "test",
+      "-x",
+      BWRAP_PATH,
+    ]);
+    assert.equal(
+      bwrap.code,
+      SUCCESS_CODE,
+      `the test image holds no ${BWRAP_PATH}; build it with scripts/container-live.Containerfile`,
+    );
     const shim = join(temporary(t), "bwrap");
-    writeFileSync(shim, probeShim(runtime, slotName(PROBE_INSTANCE)), {
+    writeFileSync(shim, probeShim(runtime, name), {
       mode: SHIM_MODE,
     });
     const probed = await probeSandbox({
