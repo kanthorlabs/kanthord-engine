@@ -864,6 +864,8 @@ const REVOKED_CREDENTIAL = "credential.revision.revoked";
 const PROOF_FAILED_CODE = "gateway.invocation.execution_proof_failed";
 const REFUSED_PULL_CODE = "scheduler.registration.ended";
 const DEREGISTRATION_FAILED_CODE = "worker.registration.failed";
+const RELEASE_FAILED_CODE = "scheduler.release.failed";
+const EXECUTION_LIVE_CODE = "worker.stop.execution_live";
 const GATE_WAIT_MS = 300;
 const DRAIN_WAIT_MS = 60000;
 const NO_BINDINGS = 0;
@@ -1099,6 +1101,86 @@ test("run worker releases a kept claim before it deregisters when the server ver
   assert.equal(result.end, RunEnd.VersionMismatch);
   assert.notEqual(released, NOT_FOUND);
   assert.ok(deregistered > released);
+});
+
+function assertExecutionLiveEnd(
+  f: Awaited<ReturnType<typeof fixture>>,
+  result: ReturnType<typeof endOf>,
+) {
+  assert.deepEqual(result, {
+    end: RunEnd.Failed,
+    instance: FAKE_INSTANCE_NAME,
+    worker: FAKE_WORKER,
+    execution_id: testClaim().execution_id,
+    reason: null,
+    code: EXECUTION_LIVE_CODE,
+    deregistered: false,
+    failure: EXECUTION_LIVE_CODE,
+    exit: RunExit.Failed,
+  });
+  assert.ok(
+    f.server.state.requests.some((request) =>
+      request.path.startsWith(RELEASE_PATH),
+    ),
+  );
+  assert.deepEqual(f.server.requestsTo(FakePath.Deregister), []);
+}
+
+test("run worker keeps its registration and ends failed with worker.stop.execution_live and exit 5 when the release of a live execution fails at version_mismatch", async (t) => {
+  const f = await fixture(t, SINGLE);
+  const handover = Promise.withResolvers<void>();
+  f.server.state.intercept = async (request) => {
+    if (request.path === FakePath.Pull) return CLAIM_ANSWER;
+    if (request.path === FakePath.Handover) {
+      await handover.promise;
+      return refusal(HttpStatus.Conflict, REVOKED_CREDENTIAL);
+    }
+    if (request.path.startsWith(RELEASE_PATH))
+      return refusal(HttpStatus.InternalServerError, RELEASE_FAILED_CODE);
+    return undefined;
+  };
+  const running = oneClaim(f, 0, {
+    heartbeatIntervalMs: FAST_HEARTBEAT_MS,
+  }).runOnce();
+  try {
+    await until(() => f.server.requestsTo(FakePath.Handover).length, t.signal);
+    const beats = f.server.requestsTo(FakePath.InstanceHeartbeat).length;
+    f.server.state.version = MISMATCH_VERSION;
+    await until(
+      () => f.server.requestsTo(FakePath.InstanceHeartbeat).length > beats,
+      t.signal,
+    );
+  } finally {
+    handover.resolve();
+  }
+  assertExecutionLiveEnd(f, endOf(await running));
+});
+
+test("run worker keeps its registration and ends failed with worker.stop.execution_live and exit 5 when the release of a kept claim fails at version_mismatch", async (t) => {
+  const f = await fixture(t, SINGLE);
+  f.server.state.intercept = (request) => {
+    if (request.path === FakePath.Pull) return CLAIM_ANSWER;
+    if (request.path === FakePath.Handover) return WORK_UNAVAILABLE;
+    if (request.path.startsWith(RELEASE_PATH))
+      return refusal(HttpStatus.InternalServerError, RELEASE_FAILED_CODE);
+    return undefined;
+  };
+  const unit = WorkerUnit.prototype as unknown as HostAgainUnit;
+  const hostAgain = unit.hostAgain;
+  t.mock.method(
+    unit,
+    "hostAgain",
+    async function (this: unknown, ...args: unknown[]) {
+      await delay(HELD_MS);
+      return hostAgain.apply(this, args);
+    },
+  );
+  const running = oneClaim(f, 0, {
+    heartbeatIntervalMs: FAST_HEARTBEAT_MS,
+  }).runOnce();
+  await until(() => f.server.requestsTo(FakePath.Handover).length, t.signal);
+  f.server.state.version = MISMATCH_VERSION;
+  assertExecutionLiveEnd(f, endOf(await running));
 });
 
 test("run worker keeps its registration and ends failed with exit 5 and the code of a refused pull", async (t) => {

@@ -68,7 +68,13 @@ import {
 import { SessionReads } from "./session-reads.ts";
 import { CopyChecks } from "./copy-checks.ts";
 import type { Registration } from "./registration.ts";
-import { type ClaimEnd, END_RULES, RunEnd, RunExit } from "./one-claim.ts";
+import {
+  type ClaimEnd,
+  END_RULES,
+  EXECUTION_LIVE,
+  RunEnd,
+  RunExit,
+} from "./one-claim.ts";
 
 const WORKER_STOP_WATCHDOG_MS = 10000;
 const WORKER_STOP_EXIT_FAILURE = 1;
@@ -172,6 +178,18 @@ function reasonEndOf(reason: Diagnostic): RunEnd {
   if (reason.code === INSTANCE_SUPERSEDED_CODE) return RunEnd.Superseded;
   if (reason.code === VERSION_MISMATCH_CODE) return RunEnd.VersionMismatch;
   return RunEnd.Failed;
+}
+
+function reasonClaimEnd(reason: Diagnostic, claimed: ClaimEnd): ClaimEnd {
+  const end = reasonEndOf(reason);
+  if (end === RunEnd.VersionMismatch && claimed.code === EXECUTION_LIVE)
+    return claimed;
+  return {
+    end,
+    execution_id: claimed.execution_id,
+    reason: null,
+    code: end === RunEnd.Failed ? reason.code : null,
+  };
 }
 
 function connectionNameOf(error: Diagnostic): unknown {
@@ -439,14 +457,7 @@ export class Worker implements Service {
     const failure = await this.endClaim(rule.deregister, reason, looping);
     const claimed = await looping;
     return {
-      ...(reason
-        ? {
-            end,
-            execution_id: claimed.execution_id,
-            reason: null,
-            code: end === RunEnd.Failed ? reason.code : null,
-          }
-        : claimed),
+      ...(reason ? reasonClaimEnd(reason, claimed) : claimed),
       instance: this.instanceName,
       worker: registration.worker_name,
       deregistered: rule.deregister && failure === null,
