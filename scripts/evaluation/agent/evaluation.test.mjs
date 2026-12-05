@@ -26,6 +26,7 @@ import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import {
   budgetText,
   buildReport,
+  CASE_LAYOUT,
   checkResultKeys,
   checkStartGate,
   comparabilityError,
@@ -48,7 +49,6 @@ import {
   scaleUsdCents,
   startRun,
   validateCase,
-  validateCaseFolder,
   validateConfig,
 } from "./evaluation.mjs";
 import {
@@ -65,6 +65,7 @@ import {
   copyHiddenTests,
   copyPromptArgs,
   countCredentialInText,
+  DIAGNOSIS_ASPECTS,
   extractCredentialValues,
   gradeRun,
   hasProtectedPath,
@@ -84,6 +85,7 @@ import {
   runActionForExit,
   spawnToPromise,
   toolSandboxRefusal,
+  validateCaseFolder,
   writeManifest,
   writeTranscript,
 } from "../shared/evaluation.mjs";
@@ -1185,11 +1187,10 @@ function realWrapper(t, setRealPath, resultsBaseRealPath, workRootRealPath) {
     t.skip();
     return null;
   }
-  const wrapper = osDenyWrapper(
-    setRealPath,
+  const wrapper = osDenyWrapper(setRealPath, [
     resultsBaseRealPath,
     workRootRealPath,
-  );
+  ]);
   if (wrapper !== null) return wrapper;
   assert.equal(process.env.CI, undefined);
   t.skip();
@@ -1410,7 +1411,7 @@ test("L4-U5: the OS deny wrapper allows reads in the allowed paths", async (t) =
       process.execPath,
       "-e",
       [script],
-      stderrFd,
+      { stdout: "ignore", stderr: stderrFd },
       [runDir, workspace],
     );
     assert.equal(result.status, 0);
@@ -1442,7 +1443,7 @@ test("L4-U5: the OS deny wrapper denies a read of a sibling run folder", async (
       process.execPath,
       "-e",
       [script],
-      stderrFd,
+      { stdout: "ignore", stderr: stderrFd },
       [runDir1],
     );
     assert.notEqual(result.status, 0);
@@ -2757,22 +2758,28 @@ test("L4-U6: the parse accepts one JSON object with each aspect and each severit
     for (const severity of ["high", "medium", "low"]) {
       const findings = [{ aspect, evidence: "e", severity }];
       assert.deepEqual(
-        parseDiagnosis(diagnosisText(findings), "completed"),
+        parseDiagnosis(diagnosisText(findings), "completed", DIAGNOSIS_ASPECTS),
         { valid: true, findings },
         `${aspect} ${severity}`,
       );
     }
   }
-  assert.deepEqual(parseDiagnosis('{"findings":[]}', "completed"), {
-    valid: true,
-    findings: [],
-  });
+  assert.deepEqual(
+    parseDiagnosis('{"findings":[]}', "completed", DIAGNOSIS_ASPECTS),
+    {
+      valid: true,
+      findings: [],
+    },
+  );
 });
 
 test("L4-U6: the parse refuses a run that does not end completed", () => {
   const text = diagnosisText([FINDING]);
   for (const end of ["budget_end", "failed", undefined])
-    assert.deepEqual(parseDiagnosis(text, end), { valid: false, findings: [] });
+    assert.deepEqual(parseDiagnosis(text, end, DIAGNOSIS_ASPECTS), {
+      valid: false,
+      findings: [],
+    });
 });
 
 test("L4-U6: the parse refuses a text that is not exactly one JSON object", () => {
@@ -2787,7 +2794,11 @@ test("L4-U6: the parse refuses a text that is not exactly one JSON object", () =
     '{"findings":{}}',
   ];
   for (const text of texts)
-    assert.equal(parseDiagnosis(text, "completed").valid, false, text);
+    assert.equal(
+      parseDiagnosis(text, "completed", DIAGNOSIS_ASPECTS).valid,
+      false,
+      text,
+    );
 });
 
 test("L4-U6: the parse refuses an absent or added field", () => {
@@ -2801,7 +2812,11 @@ test("L4-U6: the parse refuses an absent or added field", () => {
     diagnosisText(["A5"]),
   ];
   for (const text of texts)
-    assert.equal(parseDiagnosis(text, "completed").valid, false, text);
+    assert.equal(
+      parseDiagnosis(text, "completed", DIAGNOSIS_ASPECTS).valid,
+      false,
+      text,
+    );
 });
 
 test("L4-U6: the parse refuses an aspect and a severity outside their lists", () => {
@@ -2813,14 +2828,21 @@ test("L4-U6: the parse refuses an aspect and a severity outside their lists", ()
     { severity: "" },
   ]) {
     const text = diagnosisText([{ ...FINDING, ...change }]);
-    assert.equal(parseDiagnosis(text, "completed").valid, false, text);
+    assert.equal(
+      parseDiagnosis(text, "completed", DIAGNOSIS_ASPECTS).valid,
+      false,
+      text,
+    );
   }
 });
 
 test("L4-U6: the evidence has 1 to 500 characters", () => {
   const valid = (evidence) =>
-    parseDiagnosis(diagnosisText([{ ...FINDING, evidence }]), "completed")
-      .valid;
+    parseDiagnosis(
+      diagnosisText([{ ...FINDING, evidence }]),
+      "completed",
+      DIAGNOSIS_ASPECTS,
+    ).valid;
   assert.equal(valid(""), false);
   assert.equal(valid("x"), true);
   assert.equal(valid("x".repeat(500)), true);
@@ -2830,16 +2852,25 @@ test("L4-U6: the evidence has 1 to 500 characters", () => {
 
 test("L4-U6: the parse accepts 20 findings and refuses 21", () => {
   const text = (length) => diagnosisText(Array.from({ length }, () => FINDING));
-  assert.equal(parseDiagnosis(text(20), "completed").valid, true);
-  assert.equal(parseDiagnosis(text(21), "completed").valid, false);
+  assert.equal(
+    parseDiagnosis(text(20), "completed", DIAGNOSIS_ASPECTS).valid,
+    true,
+  );
+  assert.equal(
+    parseDiagnosis(text(21), "completed", DIAGNOSIS_ASPECTS).valid,
+    false,
+  );
 });
 
 test("L4-U6: an evidence that quotes a brace is valid", () => {
   const findings = [{ ...FINDING, evidence: "diff.patch: function a() {" }];
-  assert.deepEqual(parseDiagnosis(diagnosisText(findings), "completed"), {
-    valid: true,
-    findings,
-  });
+  assert.deepEqual(
+    parseDiagnosis(diagnosisText(findings), "completed", DIAGNOSIS_ASPECTS),
+    {
+      valid: true,
+      findings,
+    },
+  );
 });
 
 test("L4-U6: a run is good on A5, A6 and A7 with a valid diagnosis and no high or medium finding", () => {
@@ -5407,7 +5438,7 @@ test("L4-U22: validate with a hanging check.sh fails within the limit", async (t
     check: 'case "$2" in\n  *) sleep 30;;\nesac\n',
   });
   const start = Date.now();
-  const error = await validateCaseFolder(folder, 200);
+  const error = await validateCaseFolder(folder, CASE_LAYOUT, 200);
   assert.ok(Date.now() - start < 5000);
   assert.ok(error !== null);
 });
@@ -5651,7 +5682,7 @@ test("L4-U26: spawnToPromise kills the child group on abort", async (t) => {
   const p = spawnToPromise(
     "sh",
     ["-c", "echo $$ >&2; sleep 300 & echo $! >&2; wait"],
-    fd,
+    { stdout: "ignore", stderr: fd },
     controller.signal,
   );
   const deadline = Date.now() + 2000;

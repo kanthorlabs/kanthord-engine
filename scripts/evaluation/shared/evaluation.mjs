@@ -278,7 +278,7 @@ export function countCredentialInText(text, credValues) {
   return count;
 }
 
-function countCredentialInFile(path, credValues) {
+export function countCredentialInFile(path, credValues) {
   if (!existsSync(path)) return 0;
   return countCredentialInText(readFileSync(path, "latin1"), credValues);
 }
@@ -477,16 +477,16 @@ export function writeTranscript(sessionPath, transcriptPath) {
   writeFileSync(transcriptPath, lines.join("\n"), { mode: FILE_MODE });
 }
 
-function findingValid(finding) {
+function findingValid(finding, aspects) {
   if (!isObject(finding) || Object.keys(finding).length !== 3) return false;
   const { aspect, evidence, severity } = finding;
-  if (!DIAGNOSIS_ASPECTS.includes(aspect)) return false;
+  if (!aspects.includes(aspect)) return false;
   if (typeof evidence !== "string") return false;
   if (evidence.length < 1 || evidence.length > EVIDENCE_MAX) return false;
   return DIAGNOSIS_SEVERITIES.includes(severity);
 }
 
-export function parseDiagnosis(text, end) {
+export function parseDiagnosis(text, end, aspects) {
   const invalid = { valid: false, findings: [] };
   if (end !== END_COMPLETED || typeof text !== "string") return invalid;
   let parsed;
@@ -499,7 +499,8 @@ export function parseDiagnosis(text, end) {
   const { findings } = parsed;
   if (!Array.isArray(findings) || findings.length > MAX_FINDINGS)
     return invalid;
-  if (!findings.every(findingValid)) return invalid;
+  if (!findings.every((finding) => findingValid(finding, aspects)))
+    return invalid;
   return { valid: true, findings };
 }
 
@@ -685,7 +686,7 @@ function killGroup(pid) {
   }
 }
 
-export function spawnToPromise(cmd, args, stderrFd, signal) {
+export function spawnToPromise(cmd, args, output, signal) {
   return new Promise((resolve) => {
     if (signal?.aborted) {
       resolve({ status: null });
@@ -694,7 +695,7 @@ export function spawnToPromise(cmd, args, stderrFd, signal) {
     let child;
     try {
       child = spawn(cmd, args, {
-        stdio: ["ignore", "ignore", stderrFd],
+        stdio: ["ignore", output.stdout, output.stderr],
         detached: true,
       });
     } catch {
@@ -713,12 +714,8 @@ export function spawnToPromise(cmd, args, stderrFd, signal) {
   });
 }
 
-export function osDenyWrapper(
-  setRealPath,
-  resultsBaseRealPath,
-  workRootRealPath,
-) {
-  const denied = [setRealPath, resultsBaseRealPath, workRootRealPath];
+export function osDenyWrapper(setRealPath, otherRealPaths) {
+  const denied = [setRealPath, ...otherRealPaths];
   const readScript = (file) =>
     `try{require('fs').readFileSync(${JSON.stringify(file)});process.exit(0);}catch{process.exit(1);}`;
   const readOutsideScript = `require('fs').readFileSync('/dev/null');`;
@@ -728,11 +725,11 @@ export function osDenyWrapper(
     return osDenyArgs(denied, allowed);
   }
   return {
-    run(nodeExec, bin, cmdArgs, stderrFd, allowed, signal) {
+    run(nodeExec, bin, cmdArgs, output, allowed, signal) {
       return spawnToPromise(
         "bwrap",
         [...bwrapArgs(allowed), nodeExec, bin, ...cmdArgs],
-        stderrFd,
+        output,
         signal,
       );
     },
@@ -750,15 +747,12 @@ export function osDenyWrapper(
       if (denySet.status === 0) return "bwrap: set file read was not denied";
       const probeFiles = [];
       try {
-        for (const root of [resultsBaseRealPath, workRootRealPath]) {
+        for (const root of otherRealPaths) {
           const f = join(root, `.eval-probe-${randomName()}`);
           writeFileSync(f, "x", { mode: FILE_MODE });
           probeFiles.push(f);
         }
-        for (const [i, root] of [
-          resultsBaseRealPath,
-          workRootRealPath,
-        ].entries()) {
+        for (const [i, root] of otherRealPaths.entries()) {
           const deny = this.runScript(nodeExec, readScript(probeFiles[i]));
           if (deny.status === 0)
             return `bwrap: ${root} file read was not denied`;
@@ -804,7 +798,7 @@ export async function runAgentProcess(
         process.execPath,
         BIN,
         copiedArgs,
-        fd,
+        { stdout: "ignore", stderr: fd },
         allowedPaths,
         signal,
       );
@@ -1205,7 +1199,7 @@ function setChangeFromTree(evalSetDir, setCommit) {
   return false;
 }
 
-async function checkSetChangeBreach(evalSetDir, setCommit) {
+export async function checkSetChangeBreach(evalSetDir, setCommit) {
   const head = gitOutput(evalSetDir, ["rev-parse", "HEAD"]);
   if (head !== setCommit) return true;
   if (setChangeFromTree(evalSetDir, setCommit)) return true;
@@ -1332,12 +1326,6 @@ export function createAuthGate() {
   };
 }
 
-const NO_OP_GATE = {
-  enterCall: () => Promise.resolve(),
-  leaveCall: () => {},
-  exclusive: (fn) => fn(),
-};
-
 function sessionText(sessionPath) {
   return existsSync(sessionPath) ? readFileSync(sessionPath, "utf8") : "";
 }
@@ -1367,7 +1355,7 @@ export async function guardedAgentCall(run, deps, call) {
   if (deps.signal?.aborted) return { stop: "killed" };
   if (!(await refreshForCall(run, deps, call)))
     return { stop: "the credential refresh failed" };
-  const gate = deps.gate ?? NO_OP_GATE;
+  const gate = deps.gate;
   await gate.enterCall();
   let exit;
   try {
@@ -1448,4 +1436,206 @@ export function refreshCanWrite(authPath, provider, validityMs) {
   if (typeof expires !== "number") return true;
   const minValidity = Math.max(5 * 60000, validityMs);
   return Date.now() + minValidity >= expires;
+}
+
+export const STOP_CAP = "cap";
+export const PROFILE_RE = "re@1";
+export const MAX_RETRYABLE = 3;
+const MAX_INVALID_DIAGNOSES = 2;
+const CLASS_RETRYABLE = "retryable";
+const END_STOPPED = "stopped";
+const JUDGE_DIR = "j";
+const REFERENCE_TRIES = 3;
+
+export function readJsonFile(path) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+function priorInvalidDiagnoses(run, aspects) {
+  const judgePrefix = join(run.runDir, "judge-");
+  return readJsonLines(run.resultsPath).filter(
+    (line) =>
+      line.agent === PROFILE_RE &&
+      line.session?.startsWith(judgePrefix) &&
+      line.class !== CLASS_RETRYABLE &&
+      line.end !== END_STOPPED &&
+      !parseDiagnosis(line.text, line.end, aspects).valid,
+  ).length;
+}
+
+function judgedDiagnosis(run, sessionPath, aspects) {
+  const resultLine = readJsonLines(run.resultsPath).findLast(
+    (line) => line.agent === PROFILE_RE && line.session === sessionPath,
+  );
+  const blocked = blockedResultCount(sessionPath);
+  const diagnosis = blocked
+    ? { valid: false, findings: [] }
+    : parseDiagnosis(resultLine?.text, resultLine?.end, aspects);
+  return { diagnosis, blocked };
+}
+
+function judgeCall(run, judge, attempt) {
+  const judgeWorkspace = join(judge.root, JUDGE_DIR);
+  const sessionPath = join(run.runDir, `judge-${attempt}.jsonl`);
+  const outputPath = join(run.runDir, `judge-${attempt}-result.jsonl`);
+  return {
+    label: "judge",
+    model: run.config.judge_model,
+    wall: judge.wall,
+    args: judge.args(run, { judgeWorkspace, sessionPath, outputPath }),
+    inputPaths: judge.inputPaths,
+    sessionPath,
+    stderrPath: join(run.runDir, `judge-${attempt}-stderr.txt`),
+    outputPath,
+    allowedPaths: [judgeWorkspace, run.runDir],
+    protectedPathSearch: false,
+  };
+}
+
+export async function runDiagnosis(run, judge, deps) {
+  if (!judge.gateOpen(run, deps.inFlightReserveSum)) return { stop: STOP_CAP };
+  const inputPaths = judge.workspace(run, join(judge.root, JUDGE_DIR));
+  const called = { ...judge, inputPaths };
+  let exit75Count = 0;
+  let invalidCount = priorInvalidDiagnoses(run, judge.aspects);
+  for (;;) {
+    let call;
+    for (;;) {
+      call = judgeCall(run, called, nextJudgeAttempt(run.runDir));
+      const result = await guardedAgentCall(run, deps, call);
+      if (result.stop) return result;
+      if (!result.retry) break;
+      exit75Count++;
+      if (exit75Count >= MAX_RETRYABLE) return { stop: "third exit 75" };
+      if (!judge.gateOpen(run, deps.inFlightReserveSum))
+        return { stop: STOP_CAP };
+    }
+    const { diagnosis, blocked } = judgedDiagnosis(
+      run,
+      call.sessionPath,
+      judge.aspects,
+    );
+    invalidCount += diagnosis.valid ? 0 : 1;
+    if (diagnosis.valid || blocked || invalidCount >= MAX_INVALID_DIAGNOSES) {
+      appendJsonLine(run.diagnosesPath, {
+        session: call.sessionPath,
+        ...diagnosis,
+        blocked,
+      });
+      return { stop: null };
+    }
+    if (!judge.gateOpen(run, deps.inFlightReserveSum))
+      return { stop: STOP_CAP };
+  }
+}
+
+function validatedPathError(dir, strings) {
+  const entries = readdirSync(dir, { recursive: true, withFileTypes: true });
+  for (const entry of entries) {
+    const path = join(entry.parentPath, entry.name);
+    const name = relative(dir, path);
+    if (namesProtectedPath(`/${name}`, strings))
+      return `rule 6: the path ${name} holds a protected string`;
+    if (
+      entry.isSymbolicLink() &&
+      namesProtectedPath(readlinkSync(path), strings)
+    )
+      return `rule 6: the link ${name} holds a protected string`;
+  }
+  return null;
+}
+
+function validatedTextError(caseFolder, kind, strings) {
+  const binding = join("binding", `${kind}.md`);
+  const texts = [
+    ["task.md", join(caseFolder, "task.md")],
+    [binding, join(strings[0], binding)],
+  ];
+  for (const [name, path] of texts) {
+    if (!existsSync(path)) return `no ${name}`;
+    if (namesProtectedPath(readFileSync(path, "utf8"), strings))
+      return `rule 6: ${name} holds a protected string`;
+  }
+  return null;
+}
+
+function validatedBaseError(caseFolder, caseJson, check) {
+  const { root, limitMs, layout } = check;
+  const dir = join(root, "c");
+  const grade = {
+    caseFolder,
+    gradingDir: dir,
+    checkTxtPath: join(root, "c.txt"),
+    limitMs,
+  };
+  if (
+    cloneSteps(join(caseFolder, "repo.bundle"), dir, caseJson.commit) === null
+  )
+    return "the clone failed";
+  if (!runSetup(caseFolder, dir, limitMs)) return "setup.sh failed";
+  const evalSetDir = resolve(caseFolder, layout.setFromCase);
+  const strings = [evalSetDir, caseFolder, ...layout.pathParts];
+  const held =
+    validatedTextError(caseFolder, caseJson.kind, strings) ??
+    validatedPathError(dir, strings);
+  if (held) return held;
+  if (!copyHiddenTests(join(caseFolder, "check", "tests"), dir))
+    return "the copy of check/tests failed";
+  if (runCheckMode(grade, MODE_FAIL_TO_PASS))
+    return "rule 7: fail_to_pass exits 0 on C";
+  const failed = [MODE_PASS_TO_PASS, MODE_CONVENTIONS].find(
+    (mode) => !runCheckMode(grade, mode),
+  );
+  return failed ? `rule 7: ${failed} fails on C` : null;
+}
+
+function validatedReferenceError(caseFolder, caseJson, { root, limitMs }) {
+  const diffPath = join(caseFolder, "check", "reference.patch");
+  const scope = checkScope(readFileSync(diffPath, "latin1"), caseJson.allowed);
+  if (!scope.pass) return `rule 8: reference.patch breaks ${scope.reason}`;
+  for (let attempt = 1; attempt <= REFERENCE_TRIES; attempt++) {
+    const graded = gradeRun({
+      caseFolder,
+      caseJson,
+      diffPath,
+      gradingDir: join(root, `g${attempt}`),
+      checkTxtPath: join(root, `g${attempt}.txt`),
+      limitMs,
+    });
+    if (graded.stop) return graded.stop;
+    const failed = Object.keys(graded.aspects).filter(
+      (aspect) => !graded.aspects[aspect],
+    );
+    if (failed.length > 0)
+      return `rule 8: reference.patch fails ${failed.join(", ")} in try ${attempt} of ${REFERENCE_TRIES}`;
+  }
+  return null;
+}
+
+export async function validateCaseFolder(caseFolder, layout, limitMs) {
+  const read = layout.readCase(caseFolder);
+  if (read.error) return read.error;
+  const { caseJson } = read;
+  const absent = layout.files.find(
+    (name) => !existsSync(join(caseFolder, name)),
+  );
+  if (absent) return `no ${absent}`;
+  const evalSetDir = resolve(caseFolder, layout.setFromCase);
+  const manifestDiff = await checkManifestDiff(evalSetDir);
+  if (manifestDiff !== null)
+    return `manifest: ${manifestDiff}: tree differs from manifest`;
+  const root = mkdtempSync(join(tmpdir(), "kanthord-validate-"));
+  try {
+    const check = { root, limitMs, layout };
+    return (
+      validatedBaseError(caseFolder, caseJson, check) ??
+      validatedReferenceError(caseFolder, caseJson, check)
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
