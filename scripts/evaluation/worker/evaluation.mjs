@@ -155,6 +155,7 @@ const CONNECT_POLL_MS = 1000;
 const STOP_GRACE_MS = 10000;
 const PAGE_LIMIT = "100";
 const REMOVED_MARK = "removed";
+const REPOSITORIES_FILE = "repositories.jsonl";
 const WORKERS_FILE = "workers.jsonl";
 const SECRET_REFUSED_CODE = "agent.secret_refused";
 const NO_UNRESOLVED_REQUEST = "mission.node.no_unresolved_request";
@@ -1972,6 +1973,10 @@ function workerJudge(ctx, run) {
 
 async function caseSteps(ctx, run) {
   toPrivateDirectory(run.runDir);
+  appendJsonLine(join(ctx.plan.resultsDir, REPOSITORIES_FILE), {
+    run: run.runId,
+    slug: repositorySlug(run.caseJson.repository),
+  });
   toPrivateDirectory(run.workRoot);
   const steps = [
     () => repositoryCheckError(ctx, run),
@@ -2121,17 +2126,14 @@ async function serverRemovalErrors(ctx, ref) {
 
 export async function removeRun(ctx, ref) {
   const { errors, projectId } = await serverRemovalErrors(ctx, ref);
-  if (ref.repository) {
-    const listed = projectId
-      ? await nodeIdsOf(ctx, projectId)
-      : { nodeIds: [] };
-    if (listed.error) errors.push(listed.error);
-    const branches = [
-      `eval/${ref.runId}`,
-      ...(listed.nodeIds ?? []).map((id) => `kanthord/${id}`),
-    ];
-    errors.push(githubRemovalError(ctx, { ...ref, branches }));
-  }
+  if (!ref.repository) return "the case repository of the run is unknown";
+  const listed = projectId ? await nodeIdsOf(ctx, projectId) : { nodeIds: [] };
+  if (listed.error) errors.push(listed.error);
+  const branches = [
+    `eval/${ref.runId}`,
+    ...(listed.nodeIds ?? []).map((id) => `kanthord/${id}`),
+  ];
+  errors.push(githubRemovalError(ctx, { ...ref, branches }));
   rmSync(ref.workRoot, { recursive: true, force: true });
   const error = errors.find(Boolean) ?? null;
   if (error === null)
@@ -2142,8 +2144,30 @@ export async function removeRun(ctx, ref) {
 }
 
 function caseOfRun(evalId, runId) {
+  if (!runId.startsWith(`${evalId}-`)) return null;
   const m = /^(.*)-\d+-\d+$/.exec(runId.slice(evalId.length + 1));
   return m ? m[1] : null;
+}
+
+function leftoverRepository(recorded, runId, fromSet) {
+  if (!recorded.has(runId)) return fromSet ?? null;
+  const repository = `git@github.com:${recorded.get(runId)}.git`;
+  return REPOSITORY_RE.test(repository) ? repository : null;
+}
+
+function validRecordLine(line) {
+  return typeof line?.run === "string" && typeof line.slug === "string";
+}
+
+function recordedRepositories(evalDir) {
+  let lines;
+  try {
+    lines = readJsonLines(join(evalDir, REPOSITORIES_FILE));
+  } catch {
+    return null;
+  }
+  if (!lines.every(validRecordLine)) return null;
+  return new Map(lines.map((line) => [line.run, line.slug]));
 }
 
 export async function leftoverError(ctx) {
@@ -2155,6 +2179,9 @@ export async function leftoverError(ctx) {
   for (const evalId of readdirSync(plan.resultsBaseDir).sort()) {
     const evalDir = join(plan.resultsBaseDir, evalId);
     if (!lstatSync(evalDir).isDirectory()) continue;
+    const recorded = recordedRepositories(evalDir);
+    if (recorded === null)
+      return `leftover ${evalId}: the repository record is invalid`;
     for (const runId of readdirSync(evalDir).sort()) {
       const runDir = join(evalDir, runId);
       if (
@@ -2166,7 +2193,11 @@ export async function leftoverError(ctx) {
         runId,
         runDir,
         workRoot: join(plan.workBaseDir, evalId, runId),
-        repository: repositoryOf.get(caseOfRun(evalId, runId)) ?? null,
+        repository: leftoverRepository(
+          recorded,
+          runId,
+          repositoryOf.get(caseOfRun(evalId, runId)),
+        ),
       });
       if (error) return `leftover ${runId}: ${error}`;
     }

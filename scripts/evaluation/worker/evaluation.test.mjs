@@ -1713,27 +1713,158 @@ test("L7: --auth sets the credential file of the judge, the digest and the refre
   assert.equal(missing.error, "auth.json is no regular file");
 });
 
-test("L7: a leftover of an earlier evaluation removes its own work folder", async (t) => {
-  const run = await evaluate(t, {
-    failAt: (argv) => argv.join(" ").startsWith("mission node create"),
-  });
-  const folder = runFolders(run.results)[0];
-  rmSync(join(run.results, folder, "removed"));
-  const leftover = join(workBase(run.fixture), "c1", folder);
-  writeFile(join(leftover, "file"), "x");
-  const plan = await startRun(
-    run.fixture.start(args("c2", run.fixture.keyFile)),
-  );
-  const again = await captured(() =>
+async function leftoverAgain(run, id, options = {}) {
+  const plan = await startRun(run.fixture.start(args(id, run.fixture.keyFile)));
+  options.onPlan?.(plan);
+  const keys = run.s.keys;
+  const ops = fakeOps(run.fixture, run.s, options);
+  run.s.keys.push(...keys);
+  return captured(() =>
     runPlan(plan, {
-      ops: fakeOps(run.fixture, run.s, {}),
+      ops,
       refresh: async () => {},
       runAgent: judgeAgent().runAgent,
       makeWrapper: () => ({ probe: () => null }),
     }),
   );
+}
+
+async function leftoverRun(t) {
+  const run = await evaluate(t, {
+    failAt: (argv) => argv.join(" ").startsWith("mission node create"),
+  });
+  const folder = runFolders(run.results)[0];
+  rmSync(join(run.results, folder, "removed"));
+  const workRoot = join(workBase(run.fixture), "c1", folder);
+  writeFile(join(workRoot, "file"), "x");
+  git(run.fixture.entry.bare, [
+    "update-ref",
+    `refs/heads/eval/${folder}`,
+    "refs/heads/main",
+  ]);
+  run.s.keys.push({ id: 1, title: folder });
+  return { run, folder, workRoot };
+}
+
+function rewriteRecords(run, folder, lines) {
+  const path = join(run.results, "repositories.jsonl");
+  assert.equal(lstatSync(path).mode & 0o777, 0o600);
+  assert.deepEqual(jsonLines(path), [{ run: folder, slug: SLUG }]);
+  writeFileSync(
+    path,
+    lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
+  );
+}
+
+function assertLeftoverKept(run, folder, workRoot) {
+  assert.equal(existsSync(join(run.results, folder, "removed")), false);
+  assert.ok(existsSync(join(workRoot, "file")));
+  assert.deepEqual(
+    run.s.keys.map((key) => key.title),
+    [folder],
+  );
+  assert.match(
+    git(run.fixture.entry.bare, ["for-each-ref", "--format=%(refname)"]),
+    new RegExp(`refs/heads/eval/${folder}`),
+  );
+}
+
+const stopAfterLeftovers = (argv) =>
+  argv.join(" ").startsWith("agent enablement get");
+
+test("L7: a leftover of a case in the set removes its deploy key, its branch and its work root", async (t) => {
+  const { run, folder, workRoot } = await leftoverRun(t);
+  rewriteRecords(run, folder, []);
+  const again = await leftoverAgain(run, "c2");
   assert.equal(again.value, 0, again.stderr);
-  assert.equal(existsSync(leftover), false);
+  assert.ok(existsSync(join(run.results, folder, "removed")));
+  assert.equal(existsSync(workRoot), false);
+  assertRemoved(run);
+});
+
+test("regression: a leftover of a case outside the set with no recorded repository keeps its deploy key, its branch and its work root, and stops until the case is back", async (t) => {
+  const { run, folder, workRoot } = await leftoverRun(t);
+  rewriteRecords(run, folder, []);
+  const again = await leftoverAgain(run, "c2", {
+    onPlan: (plan) => (plan.cases = []),
+  });
+  assert.equal(again.value, 1);
+  assert.match(again.stderr, new RegExp(`leftover ${folder}: `));
+  assertLeftoverKept(run, folder, workRoot);
+  const back = await leftoverAgain(run, "c3", {
+    failAt: stopAfterLeftovers,
+  });
+  assert.match(back.stderr, /agent enablement get/);
+  assert.ok(existsSync(join(run.results, folder, "removed")));
+  assert.equal(existsSync(workRoot), false);
+  assert.deepEqual(run.s.keys, []);
+  assert.equal(
+    git(run.fixture.entry.bare, ["for-each-ref", "--format=%(refname)"]),
+    "refs/heads/main",
+  );
+});
+
+test("L7: a leftover with an invalid recorded repository keeps its deploy key, its branch and its work root, and stops", async (t) => {
+  const { run, folder, workRoot } = await leftoverRun(t);
+  rewriteRecords(run, folder, [{ run: folder, slug: "no slug" }]);
+  const again = await leftoverAgain(run, "c2");
+  assert.equal(again.value, 1);
+  assert.match(again.stderr, new RegExp(`leftover ${folder}: `));
+  assertLeftoverKept(run, folder, workRoot);
+});
+
+test("L7: an unreadable repository record stops the evaluation and keeps the leftover", async (t) => {
+  for (const text of [
+    "not json\n",
+    "null\n",
+    "{}\n",
+    "[]\n",
+    '{"run":"x"}\n',
+    '{"slug":"o/r"}\n',
+  ]) {
+    const { run, folder, workRoot } = await leftoverRun(t);
+    writeFileSync(join(run.results, "repositories.jsonl"), text);
+    run.s.serverStopped = false;
+    const again = await leftoverAgain(run, "c2");
+    assert.equal(again.value, 1);
+    assert.match(again.stderr, /evaluation: stop: leftover c1: /);
+    assert.equal(again.stderr.includes(text.trim()), false);
+    assert.equal(run.s.serverStopped, true);
+    assertLeftoverKept(run, folder, workRoot);
+  }
+});
+
+test("regression: a leftover folder of another evaluation id maps to no case and keeps its work root", async (t) => {
+  const run = await evaluate(t, {
+    failAt: (argv) => argv.join(" ").startsWith("mission node create"),
+  });
+  const folder = "xx-h1-1-1";
+  mkdirSync(join(run.results, folder));
+  const workRoot = join(workBase(run.fixture), "c1", folder);
+  writeFile(join(workRoot, "file"), "x");
+  const again = await leftoverAgain(run, "c2");
+  assert.equal(again.value, 1);
+  assert.match(again.stderr, new RegExp(`leftover ${folder}: `));
+  assert.equal(existsSync(join(run.results, folder, "removed")), false);
+  assert.ok(existsSync(join(workRoot, "file")));
+});
+
+test("regression: a leftover of a case whose repository changed removes the deploy key and the branch on the recorded repository", async (t) => {
+  const { run, folder, workRoot } = await leftoverRun(t);
+  const again = await leftoverAgain(run, "c2", {
+    failAt: stopAfterLeftovers,
+    onPlan: (plan) => {
+      plan.cases[0].json.repository = "git@github.com:kanthorlabs/other.git";
+    },
+  });
+  assert.match(again.stderr, /agent enablement get/);
+  assert.ok(existsSync(join(run.results, folder, "removed")));
+  assert.equal(existsSync(workRoot), false);
+  assert.deepEqual(run.s.keys, []);
+  assert.equal(
+    git(run.fixture.entry.bare, ["for-each-ref", "--format=%(refname)"]),
+    "refs/heads/main",
+  );
 });
 
 test("L7: a failed registration list stops the run before the grading", async (t) => {
