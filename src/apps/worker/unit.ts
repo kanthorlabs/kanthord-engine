@@ -626,6 +626,7 @@ export class WorkerUnit {
     return await oneClaimLoop({
       pull: () => this.pullOnce(entry),
       host: () => this.execution!.task,
+      hostAgain: (claim) => this.hostAgain(entry, claim),
       register: () => this.registerEntry(entry),
       gate: () => this.options.claim_gate?.() ?? true,
       drained: options.drained,
@@ -657,8 +658,16 @@ export class WorkerUnit {
     }
   }
 
+  private hostAgain(
+    entry: Entry,
+    claim: ExecutionRecord,
+  ): Promise<HostOutcome> {
+    this.beginExecution(entry, claim);
+    return this.execution!.task;
+  }
+
   private stopLiveExecution(): void {
-    if (this.executionLive)
+    if (this.executionLive && !this.abandoning)
       this.execution?.stopWith(
         new ExecutionStop(EndReason.WorkerStopped, null),
       );

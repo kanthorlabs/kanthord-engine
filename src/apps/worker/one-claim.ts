@@ -76,6 +76,7 @@ export interface ClaimEnd {
 export interface OneClaimInput {
   pull(): Promise<WorkAnswer>;
   host(claim: ExecutionRecord): Promise<HostOutcome>;
+  hostAgain(claim: ExecutionRecord): Promise<HostOutcome>;
   register(): Promise<void>;
   gate(): boolean;
   drained(): boolean;
@@ -92,6 +93,7 @@ interface LoopState {
   pulled: boolean;
   retry: boolean;
   executionId: string | null;
+  kept: ExecutionRecord | null;
   retrySince: number | null;
   setupSince: number | null;
   setupCode: string | null;
@@ -120,6 +122,7 @@ export async function oneClaimLoop(input: OneClaimInput): Promise<ClaimEnd> {
     pulled: false,
     retry: false,
     executionId: null,
+    kept: null,
     retrySince: null,
     setupSince: null,
     setupCode: null,
@@ -162,17 +165,28 @@ async function beforePull(
 
 async function gateEnd(input: OneClaimInput, state: LoopState) {
   for (;;) {
-    if (input.stopping.signal.aborted)
-      return endOf(RunEnd.Stopped, state.executionId);
+    if (input.stopping.signal.aborted) return stopEnd(input, state);
     if (state.executionId === null && input.drained())
       return endOf(RunEnd.BindingDrained);
     if (input.gate()) return null;
-    const late = state.retry
+    const late = retryClockRuns(state)
       ? retryLimitEnd(input, state)
       : deadlineEnd(input, state);
     if (late) return late;
     await input.sleep(GATE_POLL_MS, input.stopping);
   }
+}
+
+async function stopEnd(
+  input: OneClaimInput,
+  state: LoopState,
+): Promise<ClaimEnd> {
+  if (state.kept === null) return endOf(RunEnd.Stopped);
+  return stoppedEnd(state.kept.execution_id, await input.hostAgain(state.kept));
+}
+
+function retryClockRuns(state: LoopState): boolean {
+  return state.setupSince !== null || state.retrySince !== null;
 }
 
 function deadlineEnd(input: OneClaimInput, state: LoopState): LoopStep {
@@ -195,8 +209,7 @@ function afterPull(
 ): LoopStep | Promise<LoopStep> {
   if (answer.kind === WorkAnswerKind.Claimed)
     return hostEnd(input, state, answer.execution);
-  if (input.stopping.signal.aborted)
-    return endOf(RunEnd.Stopped, state.executionId);
+  if (input.stopping.signal.aborted) return stopEnd(input, state);
   if (answer.kind === WorkAnswerKind.Retry) return retryPull(input, state);
   state.retrySince = null;
   if (answer.kind === WorkAnswerKind.Refused)
@@ -256,14 +269,23 @@ async function hostEnd(
 ): Promise<LoopStep> {
   state.retrySince = null;
   state.executionId = claim.execution_id;
+  state.kept = null;
   const outcome = await input.host(claim);
+  if (isSetupUnavailable(outcome)) {
+    state.kept = claim;
+    return input.stopping.signal.aborted
+      ? stopEnd(input, state)
+      : setupRetry(input, state, outcome);
+  }
   if (input.stopping.signal.aborted)
     return stoppedEnd(claim.execution_id, outcome);
   if (outcome instanceof Diagnostic)
     return failedEnd(claim.execution_id, outcome.code);
-  if (outcome.kind === SETUP_UNAVAILABLE)
-    return setupRetry(input, state, outcome);
   return recordEnd(claim.execution_id, outcome);
+}
+
+function isSetupUnavailable(outcome: HostOutcome): outcome is SetupUnavailable {
+  return !(outcome instanceof Diagnostic) && outcome.kind === SETUP_UNAVAILABLE;
 }
 
 function stoppedEnd(executionId: string, outcome: HostOutcome): ClaimEnd {

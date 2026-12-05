@@ -1124,7 +1124,7 @@ test("a signal before the registration writes no result and registers nothing", 
   assert.deepEqual(f.server.requestsTo(FakePath.Register), []);
 });
 
-test("a second signal during the wait for the release exits 2 at once", async (t) => {
+test("a second signal during the wait for the release abandons the live execution, keeps the registration and then exits 2", async (t) => {
   const f = await fixture(t, SINGLE);
   const handover = Promise.withResolvers<void>();
   f.server.state.intercept = async (request) => {
@@ -1146,10 +1146,13 @@ test("a second signal during the wait for the release exits 2 at once", async (t
     process.emit("SIGTERM");
     assert.deepEqual(exits, []);
     process.emit("SIGTERM");
-    assert.deepEqual(exits, [RunExit.Stopped]);
+    assert.deepEqual(exits, []);
+    await until(() => exits.length, t.signal);
+    assert.equal(exits[0], RunExit.Stopped);
   } finally {
     handover.resolve();
     await running;
     t.mock.restoreAll();
   }
+  assert.deepEqual(f.server.requestsTo(FakePath.Deregister), []);
 });

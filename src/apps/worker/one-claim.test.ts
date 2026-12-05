@@ -48,6 +48,8 @@ const OPEN_AFTER_MS = 1000;
 const ONE_PULL = 1;
 const TWO_PULLS = 2;
 const NO_PULLS = 0;
+const LOOP_GUARD_MS = 864000000;
+const FIRST_GATE_READ = 1;
 const THREE_PULLS = 3;
 const PULL_EVENT = "pull";
 const RELEASED: HostOutcome = {
@@ -68,6 +70,8 @@ interface Script {
   register?: () => Promise<void>;
   stopping?: CancellationContext;
   onPull?: () => void;
+  onSleep?: () => void;
+  again?: HostOutcome[];
 }
 
 function loopOf(script: Script) {
@@ -89,6 +93,12 @@ function loopOf(script: Script) {
       assert.ok(outcome, "unexpected host");
       return outcome;
     },
+    hostAgain: async (claim) => {
+      events.push(`host again ${claim.execution_id}`);
+      const outcome = script.again?.shift();
+      assert.ok(outcome, "unexpected host again");
+      return outcome;
+    },
     register:
       script.register ??
       (async () => {
@@ -102,7 +112,9 @@ function loopOf(script: Script) {
     waitMs: script.waitMs ?? 0,
     now: () => clock,
     sleep: async (ms: number, context: Context) => {
+      script.onSleep?.();
       if (!context.signal.aborted) clock += ms;
+      assert.ok(clock < LOOP_GUARD_MS, "the loop has no end");
     },
   });
   return { run, events, now: () => clock, stopping };
@@ -434,4 +446,144 @@ test("a stop aborts the pull and ends stopped, a released late claim ends stoppe
       code,
     });
   }
+});
+
+function gateOpenFor(reads: number) {
+  let count = 0;
+  return () => ++count <= reads;
+}
+
+test("a stop during the backoff after setup_unavailable hosts the kept claim again: a release ends stopped and a failed release ends failed with worker.stop.execution_live", async () => {
+  const cases: [HostOutcome, RunEnd, string | null][] = [
+    [
+      {
+        kind: ExecutionEndKind.Released,
+        reason: EndReason.WorkerStopped,
+        code: null,
+      },
+      RunEnd.Stopped,
+      null,
+    ],
+    [
+      {
+        kind: ExecutionEndKind.Ended,
+        reason: EndReason.WorkerStopped,
+        code: null,
+      },
+      RunEnd.Failed,
+      EXECUTION_LIVE,
+    ],
+  ];
+  for (const [outcome, end, code] of cases) {
+    const stopping = new CancellationContext();
+    let hosted = false;
+    const loop = loopOf({
+      stopping,
+      answers: [CLAIMED],
+      outcomes: [{ kind: SETUP_UNAVAILABLE, code: SETUP_CODE }],
+      again: [outcome],
+      onPull: () => {
+        hosted = true;
+      },
+      onSleep: () => {
+        if (hosted) stopping.cancel();
+      },
+    });
+    assert.deepEqual(await loop.run, {
+      end,
+      execution_id: CLAIM.execution_id,
+      reason: null,
+      code,
+    });
+    assert.deepEqual(loop.events, [
+      "pull",
+      `host ${CLAIM.execution_id}`,
+      `host again ${CLAIM.execution_id}`,
+    ]);
+  }
+});
+
+test("a stop during the gate wait after setup_unavailable hosts the kept claim again", async () => {
+  const stopping = new CancellationContext();
+  let reads = 0;
+  const loop = loopOf({
+    stopping,
+    answers: [CLAIMED],
+    outcomes: [{ kind: SETUP_UNAVAILABLE, code: SETUP_CODE }],
+    again: [
+      {
+        kind: ExecutionEndKind.Released,
+        reason: EndReason.WorkerStopped,
+        code: null,
+      },
+    ],
+    gate: () => {
+      if (++reads > FIRST_GATE_READ + 1) stopping.cancel();
+      return reads <= FIRST_GATE_READ;
+    },
+  });
+  assert.deepEqual(await loop.run, {
+    end: RunEnd.Stopped,
+    execution_id: CLAIM.execution_id,
+    reason: null,
+    code: null,
+  });
+  assert.equal(loop.events.at(-1), `host again ${CLAIM.execution_id}`);
+});
+
+test("a closed claim gate after a registration again ends gate_closed at the wait deadline", async () => {
+  const loop = loopOf({
+    answers: [REGISTRATION_REQUIRED],
+    gate: gateOpenFor(FIRST_GATE_READ),
+  });
+  assert.deepEqual(await loop.run, {
+    end: RunEnd.GateClosed,
+    execution_id: null,
+    reason: null,
+    code: null,
+  });
+  assert.deepEqual(loop.events, ["pull", "register"]);
+});
+
+test("a closed claim gate during the retry of indeterminate answers ends failed with server_unavailable after 300 seconds", async () => {
+  const loop = loopOf({
+    answers: [RETRY],
+    gate: gateOpenFor(FIRST_GATE_READ),
+  });
+  assert.deepEqual(await loop.run, {
+    end: RunEnd.Failed,
+    execution_id: null,
+    reason: null,
+    code: SERVER_UNAVAILABLE,
+  });
+  assert.ok(loop.now() >= RETRY_LIMIT_MS);
+});
+
+test("a closed claim gate during the retry of setup_unavailable ends failed with the code of the last refusal after 300 seconds", async () => {
+  const loop = loopOf({
+    answers: [CLAIMED],
+    outcomes: [{ kind: SETUP_UNAVAILABLE, code: LAST_SETUP_CODE }],
+    gate: gateOpenFor(FIRST_GATE_READ),
+    again: [RELEASED],
+  });
+  assert.deepEqual(await loop.run, {
+    end: RunEnd.Failed,
+    execution_id: CLAIM.execution_id,
+    reason: null,
+    code: LAST_SETUP_CODE,
+  });
+  assert.ok(loop.now() >= RETRY_LIMIT_MS);
+});
+
+test("a binding that drains during the retry of setup_unavailable does not end binding_drained", async () => {
+  let pulled = false;
+  const loop = loopOf({
+    answers: [CLAIMED, CLAIMED],
+    outcomes: [{ kind: SETUP_UNAVAILABLE, code: SETUP_CODE }, RELEASED],
+    onPull: () => {
+      pulled = true;
+    },
+    drained: () => pulled,
+  });
+  assert.equal((await loop.run).end, RunEnd.Released);
 });

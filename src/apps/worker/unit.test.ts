@@ -1172,6 +1172,60 @@ test("a stop whose release of a live one-claim execution fails ends failed with 
   assert.deepEqual(live.events, ["push", "release"]);
 });
 
+test("a stop during the backoff after setup_unavailable hosts the kept claim again, which takes no handover and releases with worker_stopped", async (t) => {
+  const events: string[] = [];
+  const releases: unknown[] = [];
+  let handovers = 0;
+  const { transport } = scripted({
+    pull: async () =>
+      completed({ kind: WorkPullKind.Claimed, execution: testClaim() }),
+    handover: async () => {
+      handovers++;
+      events.push("handover");
+      return deregisterFailure(
+        HttpStatus.GatewayTimeout,
+        "gateway.invocation.timeout",
+      );
+    },
+  });
+  Object.assign(transport.scheduler, {
+    executionRelease: async (input: { body: unknown }) => {
+      events.push("release");
+      releases.push(input.body);
+      return completed({});
+    },
+  });
+  Object.assign(transport.tracking, {
+    telemetryWrite: async () => completed({}),
+  });
+  const unit = unitOf(t, transport);
+  t.after(() => unit.abandon());
+  const running = runOneClaim(unit);
+  while (!handovers) await delay(1, undefined, { signal: t.signal });
+  await delay(SETTLE_WAIT_MS);
+  await unit.quiesce();
+  assert.deepEqual(await running, {
+    end: RunEnd.Stopped,
+    execution_id: testClaim().execution_id,
+    reason: null,
+    code: null,
+  });
+  assert.deepEqual(events, ["handover", "release"]);
+  assert.deepEqual(releasedStops(releases), [
+    { further_work: true, reason: WORKER_STOPPED, code: null },
+  ]);
+});
+
+test("abandon during a live one-claim execution sends no worker_stopped stop", async (t) => {
+  const live = await liveStopUnit(t, { evaluation: false, oneClaim: true });
+  const abandoning = live.unit.abandon();
+  live.resume();
+  await abandoning;
+  await live.running;
+  assert.deepEqual(live.events, []);
+  assert.deepEqual(live.releases, []);
+});
+
 test("the tool sandbox of a worker host holds its configuration directory as a credential place and its data and state directories and the server places as added places", () => {
   const env = {
     XDG_CONFIG_HOME: "/host/config",

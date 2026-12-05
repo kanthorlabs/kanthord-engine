@@ -517,7 +517,8 @@ worker evaluation uses a new instance for each case.
    in the `details` row. The run registers nothing and sends no claim.
 4. Register the one binding. Log `Worker application ready`.
 5. Start the instance heartbeat, the work read, the copy checks, the token
-   renewal and the registration heartbeat of `serve worker`.
+   renewal and the registration heartbeat of `serve worker`. The run measures
+   no footprint and runs no footprint order.
 6. Wait for the first answer of the instance heartbeat. It sets the claim gate.
    With no answer in 60 seconds, end `failed` with
    `cli.run.worker.heartbeat_unavailable`.
@@ -533,6 +534,9 @@ worker evaluation uses a new instance for each case.
 - The run sends the first pull also when the wait deadline passed. A retry pull
   is no new pull, and the deadline does not stop it.
 - The run never aborts a work pull at the wait deadline.
+- During a retry, the 300-second limits of [Pull answers and host ends](#pull-answers-and-host-ends)
+  end a closed claim gate, not the wait deadline. After a registration again
+  with no retry clock, the wait deadline ends a closed claim gate.
 - A refusal or a failure at steps 1 to 4 writes no result and exits `1`.
 - A connection opens at step 3 before the binding check. So a refused run still
   supersedes a live process of the instance.
@@ -620,11 +624,14 @@ entries of the execution.
 4. A live execution gets the coder checkpoint push and the release
    `worker_stopped`. A review ends with no assessment.
 5. A claim that arrives with the aborted pull takes no handover and gets the
-   release `worker_stopped`.
+   release `worker_stopped`. A claim that waits for a retry after a `gateway.`
+   refusal of the handover or the setup gets the same release.
 6. The run then ends `stopped`. A failed release ends `failed` with
    `worker.stop.execution_live`.
-7. A second signal exits `2` at once with no result and keeps the
-   registration. The server settles the claim as lost when the lease ends.
+7. A second signal stops the wait for the release. The run abandons the live
+   execution: it stops each tool process and removes the scratch directory. It
+   then exits `2` with no result and keeps the registration, at the latest
+   after 1 second. The server settles the claim as lost when the lease ends.
 8. The 10-second watchdog of `serve worker` applies when no execution is live.
    `SIGHUP` reopens nothing.
 

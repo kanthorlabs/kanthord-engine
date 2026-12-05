@@ -82,6 +82,7 @@ const PRIVATE_DIRECTORY_MODE = 0o700;
 const BINDING_COUNT_CODE = "cli.run.worker.binding_count";
 const SINGLE_BINDING = 1;
 const SINGLE_SIGNAL = 1;
+const FORCED_EXIT_BOUND_MS = 1000;
 
 function ignoreHangup(): void {}
 
@@ -396,7 +397,7 @@ export class Worker implements Service {
     let signals = 0;
     const stop = () => {
       signals += 1;
-      if (signals > SINGLE_SIGNAL) process.exit(RunExit.Stopped);
+      if (signals > SINGLE_SIGNAL) return this.forceStop();
       void this.quiesce();
     };
     process.on("SIGINT", stop);
@@ -453,6 +454,16 @@ export class Worker implements Service {
       failure: rule.deregister ? failure : null,
       exit: rule.deregister && failure ? RunExit.Failed : rule.exit,
     };
+  }
+
+  private forceStop(): void {
+    const exit = () => process.exit(RunExit.Stopped);
+    const bound = setTimeout(exit, FORCED_EXIT_BOUND_MS);
+    bound.unref();
+    void Promise.resolve(this.unit?.abandon()).finally(() => {
+      clearTimeout(bound);
+      exit();
+    });
   }
 
   private async abandon(): Promise<null> {
