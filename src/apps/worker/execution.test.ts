@@ -936,15 +936,40 @@ test("a refused setup releases one stop with the cause of its code and the pull 
   }
 });
 
-test("a setup answer that ends the execution releases no stop and the pull loop takes the next work", async (t) => {
-  const host = refusedSetupHost(t, {
-    status: 409,
-    code: "scheduler.execution.not_running",
-    details: null,
+function endedRecords(logs: Record<string, unknown>[]) {
+  return logs
+    .filter((record) => record.msg === EXECUTION_ENDED)
+    .map(({ kind, reason, code }) => ({ kind, reason, code }));
+}
+
+const NOT_RUNNING_ANSWER = {
+  status: 409,
+  code: EXECUTION_NOT_RUNNING_CODE,
+  details: null,
+};
+const REVOKED_RECORD = {
+  kind: ExecutionEndKind.Ended,
+  reason: EndReason.Revoked,
+  code: EXECUTION_NOT_RUNNING_CODE,
+};
+
+test("a setup answer that ends the execution releases no stop, records the end as revoked and the pull loop takes the next work", async (t) => {
+  const host = refusedSetupHost(t, NOT_RUNNING_ANSWER);
+  assert.equal(await host.running, null);
+  assert.equal(host.pulls(), TWO_PULLS);
+  assert.deepEqual(host.releases, []);
+  assert.deepEqual(endedRecords(host.logs), [REVOKED_RECORD]);
+});
+
+test("a handover answer that ends the execution releases no stop, records the end as revoked and the pull loop takes the next work", async (t) => {
+  const host = refusedSetupHost(t, NOT_RUNNING_ANSWER, undefined, {
+    handover: failureAnswer(NOT_RUNNING_ANSWER),
   });
   assert.equal(await host.running, null);
   assert.equal(host.pulls(), TWO_PULLS);
   assert.deepEqual(host.releases, []);
+  assert.deepEqual(host.setups, []);
+  assert.deepEqual(endedRecords(host.logs), [REVOKED_RECORD]);
 });
 
 test("a refused setup whose release fails ends the pull loop with the setup code", async (t) => {
