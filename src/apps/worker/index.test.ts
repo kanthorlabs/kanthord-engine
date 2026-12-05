@@ -32,6 +32,7 @@ import {
   type WorkerOptions,
 } from "./index.ts";
 import { MACHINE_CONFIG_VARIABLE, writeMachineFile } from "./machine-config.ts";
+import { WorkerUnit } from "./unit.ts";
 import {
   FAKE_INSTANCE_NAME,
   FAKE_MACHINE,
@@ -45,6 +46,7 @@ const INSTANCE_READY = "Worker instance ready";
 const REGISTRATION_READY = "Worker application ready";
 const MSG_KEY = '"msg":';
 const MISMATCH_VERSION = "0.0.0-mismatch";
+const NOT_FOUND = -1;
 const MISMATCH_CODE = "worker.version.mismatch";
 const UNAVAILABLE_CODE = "worker.version.unavailable";
 const SUPERSEDED_CODE = "worker.instance.superseded";
@@ -862,6 +864,7 @@ const GATE_WAIT_MS = 300;
 const DRAIN_WAIT_MS = 60000;
 const NO_BINDINGS = 0;
 const NO_DURATION_MS = 0;
+const FORCED_EXIT_BOUND_MS = 1000;
 const NO_WORK_ANSWER = {
   status: HttpStatus.OK,
   body: { kind: WorkPullKind.NoWork },
@@ -1023,6 +1026,43 @@ test("run worker deregisters and ends version_mismatch with exit 5 when the serv
   assert.equal(f.server.state.deregistered.length, SINGLE);
 });
 
+test("run worker releases a live execution before it deregisters when the server version changes", async (t) => {
+  const f = await fixture(t, SINGLE);
+  const handover = Promise.withResolvers<void>();
+  f.server.state.intercept = async (request) => {
+    if (request.path === FakePath.Pull) return CLAIM_ANSWER;
+    if (request.path === FakePath.Handover) {
+      await handover.promise;
+      return refusal(HttpStatus.Conflict, REVOKED_CREDENTIAL);
+    }
+    if (request.path.startsWith(RELEASE_PATH)) return releaseAnswer();
+    return undefined;
+  };
+  const running = oneClaim(f, 0, {
+    heartbeatIntervalMs: FAST_HEARTBEAT_MS,
+  }).runOnce();
+  try {
+    await until(() => f.server.requestsTo(FakePath.Handover).length, t.signal);
+    const beats = f.server.requestsTo(FakePath.InstanceHeartbeat).length;
+    f.server.state.version = MISMATCH_VERSION;
+    await until(
+      () => f.server.requestsTo(FakePath.InstanceHeartbeat).length > beats,
+      t.signal,
+    );
+  } finally {
+    handover.resolve();
+  }
+  const result = endOf(await running);
+  const paths = f.server.state.requests.map((request) => request.path);
+  const released = paths.findIndex((path) => path.startsWith(RELEASE_PATH));
+  const deregistered = paths.findIndex((path) =>
+    path.startsWith(FakePath.Deregister),
+  );
+  assert.equal(result.end, RunEnd.VersionMismatch);
+  assert.notEqual(released, NOT_FOUND);
+  assert.ok(deregistered > released);
+});
+
 test("run worker keeps its registration and ends failed with exit 5 and the code of a refused pull", async (t) => {
   const f = await fixture(t, SINGLE);
   f.server.state.intercept = (request) =>
@@ -1155,4 +1195,37 @@ test("a second signal during the wait for the release abandons the live executio
     t.mock.restoreAll();
   }
   assert.deepEqual(f.server.requestsTo(FakePath.Deregister), []);
+});
+
+test("a second signal exits 2 after 1 second when the abandon does not settle", async (t) => {
+  const f = await fixture(t, SINGLE);
+  const handover = Promise.withResolvers<void>();
+  f.server.state.intercept = async (request) => {
+    if (request.path === FakePath.Pull) return CLAIM_ANSWER;
+    if (request.path === FakePath.Handover) {
+      await handover.promise;
+      return PROOF_FAILED;
+    }
+    return undefined;
+  };
+  const exits: unknown[] = [];
+  t.mock.method(process, "exit", (code?: number | string | null) => {
+    exits.push(code);
+    return undefined as never;
+  });
+  t.mock.method(WorkerUnit.prototype, "abandon", () => new Promise(() => {}));
+  const running = oneClaim(f).runOnce();
+  try {
+    await until(() => f.server.requestsTo(FakePath.Handover).length, t.signal);
+    process.emit("SIGTERM");
+    process.emit("SIGTERM");
+    const signalled = performance.now();
+    await until(() => exits.length, t.signal);
+    assert.ok(performance.now() - signalled >= FORCED_EXIT_BOUND_MS - POLL_MS);
+    assert.deepEqual(exits, [RunExit.Stopped]);
+  } finally {
+    t.mock.restoreAll();
+    handover.resolve();
+    await running;
+  }
 });

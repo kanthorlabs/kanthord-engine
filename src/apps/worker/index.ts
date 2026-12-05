@@ -436,7 +436,7 @@ export class Worker implements Service {
     ]);
     const end = reason ? reasonEndOf(reason) : (await looping).end;
     const rule = END_RULES[end];
-    const failure = rule.deregister ? await this.stop() : await this.abandon();
+    const failure = await this.endClaim(rule.deregister, reason, looping);
     const claimed = await looping;
     return {
       ...(reason
@@ -454,6 +454,19 @@ export class Worker implements Service {
       failure: rule.deregister ? failure : null,
       exit: rule.deregister && failure ? RunExit.Failed : rule.exit,
     };
+  }
+
+  private async endClaim(
+    deregister: boolean,
+    reason: Diagnostic | null,
+    looping: Promise<ClaimEnd>,
+  ): Promise<Error | null> {
+    if (!deregister) return this.abandon();
+    if (reason) {
+      await this.quiesce();
+      await looping;
+    }
+    return this.stop();
   }
 
   private forceStop(): void {

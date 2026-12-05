@@ -71,6 +71,7 @@ interface Script {
   stopping?: CancellationContext;
   onPull?: () => void;
   onSleep?: () => void;
+  onHost?: () => void;
   again?: HostOutcome[];
 }
 
@@ -89,6 +90,7 @@ function loopOf(script: Script) {
     },
     host: async (claim) => {
       events.push(`host ${claim.execution_id}`);
+      script.onHost?.();
       const outcome = script.outcomes?.shift();
       assert.ok(outcome, "unexpected host");
       return outcome;
@@ -586,4 +588,32 @@ test("a binding that drains during the retry of setup_unavailable does not end b
     drained: () => pulled,
   });
   assert.equal((await loop.run).end, RunEnd.Released);
+});
+
+test("a stop during a host that returns setup_unavailable hosts the kept claim again once and ends stopped", async () => {
+  const stopping = new CancellationContext();
+  const loop = loopOf({
+    stopping,
+    answers: [CLAIMED],
+    outcomes: [{ kind: SETUP_UNAVAILABLE, code: SETUP_CODE }],
+    onHost: () => stopping.cancel(),
+    again: [
+      {
+        kind: ExecutionEndKind.Released,
+        reason: EndReason.WorkerStopped,
+        code: null,
+      },
+    ],
+  });
+  assert.deepEqual(await loop.run, {
+    end: RunEnd.Stopped,
+    execution_id: CLAIM.execution_id,
+    reason: null,
+    code: null,
+  });
+  assert.deepEqual(loop.events, [
+    "pull",
+    `host ${CLAIM.execution_id}`,
+    `host again ${CLAIM.execution_id}`,
+  ]);
 });

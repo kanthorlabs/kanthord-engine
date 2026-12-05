@@ -1,4 +1,4 @@
-import { addAbortListener } from "node:events";
+import { addAbortListener, once } from "node:events";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test, type TestContext } from "node:test";
@@ -36,6 +36,7 @@ import {
   sealEnvelope,
 } from "../../kernel/handover.ts";
 import { Diagnostic } from "../../kernel/errors.ts";
+import type { FauxResponseFactory } from "@earendil-works/pi-ai";
 import {
   fauxAssistantMessage,
   fauxToolCall,
@@ -56,6 +57,7 @@ const START_REFUSED = "agent.start_refused";
 const OVERLAP_REASON = "tool_sandbox: an open place overlaps a denied place";
 const NO_REQUESTS = 0;
 const SETTLE_WAIT_MS = 50;
+const ABANDON_WAIT_MS = 10000;
 const PENDING = "pending";
 const TOOL_DEADLINE_MS = 60000;
 const PS_FOUND = 0;
@@ -577,6 +579,7 @@ async function liveStopUnit(
   options: {
     evaluation: boolean;
     oneClaim?: boolean;
+    abortable?: boolean;
     release?: unknown;
     earlyOrder?: StopOrderEntry["reason"];
     serverPlaces?: (env: NodeJS.ProcessEnv) => ToolSandbox;
@@ -606,9 +609,13 @@ async function liveStopUnit(
   };
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
-  const blocked = async () => {
+  const blocked: FauxResponseFactory = async (_context, streamOptions) => {
     entered.resolve();
-    await resume.promise;
+    const signal = options.abortable ? streamOptions?.signal : undefined;
+    const aborted = signal
+      ? once(signal, "abort").then(() => undefined)
+      : new Promise<void>(() => {});
+    await Promise.race([resume.promise, aborted]);
     return fauxAssistantMessage("stopped");
   };
   const provider = scriptedProvider(
@@ -1218,12 +1225,36 @@ test("a stop during the backoff after setup_unavailable hosts the kept claim aga
 
 test("abandon during a live one-claim execution sends no worker_stopped stop", async (t) => {
   const live = await liveStopUnit(t, { evaluation: false, oneClaim: true });
+  const quiesce = live.unit.quiesce.bind(live.unit);
+  const held = Promise.withResolvers<void>();
+  t.mock.method(live.unit, "quiesce", async () => {
+    const error = await quiesce();
+    await held.promise;
+    return error;
+  });
   const abandoning = live.unit.abandon();
   live.resume();
+  await live.released;
+  held.resolve();
   await abandoning;
   await live.running;
-  assert.deepEqual(live.events, []);
-  assert.deepEqual(live.releases, []);
+  assert.equal(live.releases.length, SINGLE_RELEASE);
+  assert.equal((live.releases[0] as { stop: unknown }).stop, null);
+});
+
+test("abandon during a stop that waits for the release of a live execution cancels the execution and keeps the registration", async (t) => {
+  const live = await liveStopUnit(t, { evaluation: false, abortable: true });
+  const stopping = live.unit.stop();
+  const abandoning = live.unit.abandon();
+  const settled = await Promise.race([
+    abandoning.then(() => true),
+    delay(ABANDON_WAIT_MS).then(() => false),
+  ]);
+  live.resume();
+  await stopping;
+  await live.running;
+  assert.equal(settled, true);
+  assert.ok(!live.events.includes("deregister"));
 });
 
 test("the tool sandbox of a worker host holds its configuration directory as a credential place and its data and state directories and the server places as added places", () => {

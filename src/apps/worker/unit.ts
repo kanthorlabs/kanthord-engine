@@ -422,6 +422,7 @@ export class WorkerUnit {
   abandon(): Promise<Error | null> {
     this.abandoning = true;
     for (const entry of this.entries) entry.kept = true;
+    if (this.stopTask) this.execution?.context.cancel();
     return this.stop();
   }
 
