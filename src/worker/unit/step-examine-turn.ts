@@ -48,6 +48,7 @@ export const examineTurn: FoundryStep<
   stops: [
     "report_absent",
     "operation_failed/agent.secret_refused",
+    "operation_failed/agent.internal",
     "provider_failed",
   ],
   llm: true,

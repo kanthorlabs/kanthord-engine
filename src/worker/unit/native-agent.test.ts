@@ -30,7 +30,12 @@ import { createIdentity } from "../../kernel/identity.ts";
 import { stopAfter, temporary } from "../../kernel/test-support.ts";
 import { openNativeAgent, promptStop } from "./native-agent.ts";
 import { AgentStopCode, type SessionOpener } from "./agent-open.ts";
-import type { AgentRun } from "../../agent/agent-contract.ts";
+import {
+  type AgentRun,
+  FailureClass,
+  InternalFailure,
+  RunEnd,
+} from "../../agent/agent-contract.ts";
 import type { NativeTrace } from "./native-agent.ts";
 import { EndReason, ExecutionStop } from "./execution-stop.ts";
 import { BudgetLimit, EnvironmentFailure } from "../../scheduler/contract.ts";
@@ -72,6 +77,7 @@ const PROVIDER_CALL_COUNT = 3;
 const TRANSCRIPT_LENGTH_BEFORE = 3;
 const SINGLE_TURN_BUDGET = 1;
 const SINGLE_CALL_COUNT = 1;
+const INTERNAL_REASON = "the session prompt threw";
 const CUSTOM_REFUSED =
   "the custom entry kanthord.pinned_context contains possible sensitive data: llm_credential";
 const WALL_LIMIT_MS = 1500;
@@ -710,6 +716,53 @@ test("L6-U2: a refusal of appendCustom for the pinned context maps to operation_
   );
   assert.equal(closed, SINGLE_CALL_COUNT);
   assert.equal(context.signal.aborted, true);
+});
+
+test("a send that ends failed with the failure internal stops with operation_failed and agent.internal", async () => {
+  const setup = anthropicSetup();
+  const run = {
+    appendCustom: async () => null,
+    send: async () => ({
+      end: RunEnd.Failed,
+      budgetReached: null,
+      failure: {
+        kind: InternalFailure.Internal,
+        class: FailureClass.Terminal,
+        reason: INTERNAL_REASON,
+      },
+      refusal: null,
+      text: null,
+      complete: false,
+      warnings: [],
+    }),
+    close: async () => {},
+  } as unknown as AgentRun;
+  const agent = await openNativeAgent({
+    sessions: {
+      open: async () => ({
+        agent: setup.agents[0]!,
+        run,
+        context: new CancellationContext(background),
+        scratch: { home: "/scratch/home", tmp: "/scratch/tmp" },
+        trace: null,
+      }),
+    },
+    request: workspaceRequest(setup, setup, "/workspace"),
+    budget: new ExecutionBudget({
+      created_at: Date.now(),
+      expired_at: Date.now() + 60000,
+      resource_budget: setup.resource_budget,
+    }),
+    context: background,
+  });
+  await assert.rejects(agent.prompt(WORK), (error) => {
+    assert.ok(error instanceof ExecutionStop);
+    assert.equal(error.reason, EndReason.OperationFailed);
+    assert.equal(error.code, AgentStopCode.Internal);
+    assert.equal(error.detail, INTERNAL_REASON);
+    return true;
+  });
+  await agent.close();
 });
 
 const answerAtAbort: Parameters<typeof scriptedProvider>[0][number] = (

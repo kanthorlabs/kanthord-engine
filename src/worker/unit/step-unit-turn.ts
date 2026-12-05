@@ -18,6 +18,7 @@ export const unitTurn: FoundryStep<UnitScope, "state", never, ImplementPorts> =
       "operation_failed/worker.turn.*",
       "operation_failed/worker.git.commit_failed",
       "operation_failed/agent.secret_refused",
+      "operation_failed/agent.internal",
     ],
     llm: true,
     note: "Work | TaskRevision | CriterionRevision; gate G in write mode; budget end",
