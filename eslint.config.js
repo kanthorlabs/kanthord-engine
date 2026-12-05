@@ -263,6 +263,7 @@ const noInlineObjectTypeFiles = [
   "src/worker/unit/foundry-evaluation.ts",
   "src/worker/unit/foundry-examine.ts",
   "src/worker/unit/foundry-implement.ts",
+  "src/tracking/service.ts",
 ];
 
 export const kanthordPlugin = {
