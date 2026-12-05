@@ -409,14 +409,14 @@ test("the tracking contract imports only types from the worker contract", async 
   );
 });
 
-test("the worker contract imports the agent catalog and no other module of the agent component but its contract", async () => {
+test("only the worker contract of the service contracts imports the agent catalog, and it imports no other module of the agent component but its contract", async () => {
   const contract = "src/worker/contract.ts";
+  const catalogSource =
+    'import { WorkerTool } from "../agent/catalog.ts";\nexport const probe = WorkerTool;\n';
+  assert.equal(await boundaryErrors(contract, catalogSource), NO_REFUSALS);
   assert.equal(
-    await boundaryErrors(
-      contract,
-      'import { WorkerTool } from "../agent/catalog.ts";\nexport const probe = WorkerTool;\n',
-    ),
-    NO_REFUSALS,
+    await boundaryErrors("src/mission/contract.ts", catalogSource),
+    EXPECTED_REFUSALS,
   );
   assert.equal(
     await boundaryErrors(
