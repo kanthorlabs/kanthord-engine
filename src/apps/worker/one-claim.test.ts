@@ -4,7 +4,7 @@ import { CancellationContext, type Context } from "../../kernel/context.ts";
 import { Diagnostic } from "../../kernel/errors.ts";
 import { WORK_PULL_WAIT_MS } from "../../scheduler/contract.ts";
 import { EndReason, ExecutionEndKind } from "../../worker/unit/index.ts";
-import { Backoff } from "./api.ts";
+import { Backoff, BACKOFF_MAX_MS } from "./api.ts";
 import type { HostOutcome } from "./execution.ts";
 import {
   EXECUTION_LIVE,
@@ -270,6 +270,7 @@ test("L5-U4: the retry of indeterminate answers stops after 300 seconds with ser
     code: SERVER_UNAVAILABLE,
   });
   assert.ok(loop.now() >= RETRY_LIMIT_MS);
+  assert.ok(loop.now() < HEARTBEAT_ANSWER_MS + RETRY_LIMIT_MS + BACKOFF_MAX_MS);
   assert.ok(pulls(loop.events) > TWO_PULLS);
 });
 
@@ -303,6 +304,7 @@ test("L5-U4: the retry of setup_unavailable stops after 300 seconds with the cod
     code: LAST_SETUP_CODE,
   });
   assert.ok(loop.now() >= RETRY_LIMIT_MS);
+  assert.ok(loop.now() < HEARTBEAT_ANSWER_MS + RETRY_LIMIT_MS + BACKOFF_MAX_MS);
 });
 
 test("L5-U4: a retry pull with no work after setup_unavailable ends revoked with the first execution", async () => {

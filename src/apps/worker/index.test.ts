@@ -1006,7 +1006,7 @@ test("run worker keeps its registration and ends superseded with exit 3 when a l
   assert.equal(result.end, RunEnd.Superseded);
   assert.equal(result.exit, RunExit.Superseded);
   assert.equal(result.deregistered, false);
-  assert.deepEqual(f.server.state.deregistered, []);
+  assert.deepEqual(f.server.requestsTo(FakePath.Deregister), []);
 });
 
 test("run worker deregisters and ends version_mismatch with exit 5 when the server version changes", async (t) => {
@@ -1034,7 +1034,7 @@ test("run worker keeps its registration and ends failed with exit 5 and the code
   assert.equal(result.code, REFUSED_PULL_CODE);
   assert.equal(result.exit, RunExit.Failed);
   assert.equal(result.deregistered, false);
-  assert.deepEqual(f.server.state.deregistered, []);
+  assert.deepEqual(f.server.requestsTo(FakePath.Deregister), []);
 });
 
 test("a failed deregistration keeps the end, sets deregistered to false and exits 5 with the code of the failure", async (t) => {
