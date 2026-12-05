@@ -670,6 +670,32 @@ test("the run command takes the auto option only on rootless Podman, with no kee
   assert.deepEqual(userNamespaceOf(runArguments(base)), []);
 });
 
+test("the run command unmasks /proc for the tool sandbox only on rootless Podman, and adds no privilege", () => {
+  const base = {
+    image: IMAGE,
+    instanceName: INSTANCE_NAME,
+    owner: OWNER,
+    environment: {},
+    cacheVolume: null,
+    ...SLOT_STATE,
+  };
+  const securityOf = (args: readonly string[]) =>
+    args.filter((arg) => arg.startsWith("--security-opt"));
+  const rootless = runArguments({ ...base, rootless: true });
+  assert.deepEqual(securityOf(rootless), [
+    "--security-opt=no-new-privileges",
+    "--security-opt=unmask=/proc/*",
+  ]);
+  assert.ok(rootless.includes("--cap-drop=ALL"));
+  assert.ok(rootless.includes("--read-only"));
+  assert.ok(
+    !rootless.some((arg) => /privileged|cap-add|seccomp|apparmor/.test(arg)),
+  );
+  assert.deepEqual(securityOf(runArguments(base)), [
+    "--security-opt=no-new-privileges",
+  ]);
+});
+
 test("idMapOf picks the auto option for a labeled volume and a full map for an earlier volume", () => {
   assert.equal(idMapOf(ContainerRuntime.Podman, LINUX_FACTS, true), IdMap.Auto);
   assert.equal(

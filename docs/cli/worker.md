@@ -463,6 +463,29 @@ backoff in both cases. The other reasons stay until a human changes the host.
 refuses a new `container` binding for the three stable reasons only.
 The answer has no error code of its own.
 
+**Tool sandbox in a container.** The tool sandbox of an agent session in a
+`container` instance runs `/usr/bin/bwrap` inside the container. The image of
+the instance must hold `/usr/bin/bwrap`, for example from the Debian package
+`bubblewrap`. This applies to the environment image of a binding and to the
+image `<worker.container_image>:<version>`. The KanthorD layer of an
+environment image adds no `bwrap`.
+
+On rootless Podman, the container runs with `--security-opt=unmask=/proc/*`.
+Podman masks paths of `/proc` with mounts, and the kernel then refuses the new
+`/proc` that `bwrap` mounts. The container keeps `--cap-drop=ALL`,
+`no-new-privileges`, the read-only root file system, the default seccomp
+profile of the runtime and the masks of `/sys`.
+The container loses the masks and the read-only mounts of `/proc`. A process in
+the container then sees each path that Podman masks, when the host has it:
+`/proc/acpi`, `/proc/interrupts`, `/proc/kcore`, `/proc/keys`,
+`/proc/latency_stats`, `/proc/sched_debug`, `/proc/scsi`, `/proc/timer_list` and
+`/proc/timer_stats`. The mounts of `/proc/asound`, `/proc/bus`, `/proc/fs`,
+`/proc/irq`, `/proc/sys` and `/proc/sysrq-trigger` are not read-only. The file
+permissions of the kernel still apply to uid 10001, which holds no capability.
+On Docker and on rootful Podman, the container gets no such argument, and the
+start probe of the tool sandbox fails with
+`tool_sandbox: the sandbox probe failed`.
+
 ## Registration inspection and lifecycle
 
 **Target design:** an instance is runtime-only, hosts at most one execution and

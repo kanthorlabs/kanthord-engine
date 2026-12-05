@@ -52,3 +52,16 @@ The record has two accepted limits:
 
 - The test files that load the composed server reach every production file. They run for every production change.
 - A push to `main` runs each test file again that has no record in the cache of `main`. The cache of a pull request never reaches `main`.
+
+## The container live test
+
+`pnpm run test:container` runs `src/apps/server/container-live.test.ts` against the live container runtime of the host. `KANTHORD_TEST_CONTAINER_IMAGE` names the test image with no tag. The test appends the package version as the tag.
+
+The test image is the KanthorD image plus the package `bubblewrap`, so that the start probe of the tool sandbox finds `/usr/bin/bwrap`. Build it with Podman in two steps:
+
+1. In the superrepo root, run `CONTAINER_ENGINE=podman IMAGE=localhost/kanthord-dev scripts/release/image.sh`. It builds `localhost/kanthord-dev:<version>`.
+2. In the engine root, run `podman build --build-arg BASE_IMAGE=localhost/kanthord-dev:<version> --tag localhost/kanthord-dev-bwrap:<version> --file scripts/container-live.Containerfile scripts`.
+
+Then run `KANTHORD_TEST_CONTAINER_IMAGE=localhost/kanthord-dev-bwrap pnpm run test:container`.
+
+The probe case starts a container with the run arguments of a slot and runs the start probe of the tool sandbox in it. On rootless Podman, the probe must pass. On Docker and on rootful Podman, the probe must fail. The test log shows the result in the line `tool sandbox probe on <runtime>, rootless <true|false>: <result>`.
