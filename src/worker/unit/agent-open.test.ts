@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   statSync,
   symlinkSync,
@@ -81,6 +82,8 @@ const NEVER_SENT = "never sent";
 const DONE = "done";
 const SWE = "swe@1";
 const RE = "re@1";
+const REASONING_EFFORT = "low";
+const THINKING_LEVEL_CHANGE = "thinking_level_change";
 const NO_CONNECTS = 0;
 const ONE_CALL = 1;
 const TWO_TURNS = 2;
@@ -99,6 +102,7 @@ interface OpenOptions {
   hostTools?: HostTools;
   budget?: ExecutionBudget;
   turns?: number;
+  reasoningEffort?: string;
   reviewWorkspace?: SessionOpenRequest["reviewWorkspace"];
   workspace?: string;
 }
@@ -126,6 +130,9 @@ async function setupOf(t: TestContext, options: OpenOptions) {
     agents: [anthropicAgent({ agent_name: agentName })],
   });
   if (options.turns !== undefined) setup.resource_budget.turns = options.turns;
+  if (options.reasoningEffort !== undefined)
+    setup.agents[0]!.effective_configuration.reasoning_effort =
+      options.reasoningEffort;
   const workspace =
     options.workspace ??
     (agentName === SWE ? await swePrepared(t) : realpathSync(temporary(t)));
@@ -136,7 +143,12 @@ async function opened(t: TestContext, script: Script, options: OpenOptions) {
   const { setup, workspace } = await setupOf(t, options);
   const sessionRoot = temporary(t);
   const scratchDirectory = join(temporary(t), "scratch");
-  const provider = scriptedProvider(script);
+  const model = setup.agents[0]!.effective_configuration.model_identifier;
+  const provider = scriptedProvider(script, {
+    providerId: "anthropic",
+    modelIdentifier: model,
+    models: [{ id: model, reasoning: options.reasoningEffort !== undefined }],
+  });
   const store = new InMemoryCredentialStore();
   await store.modify("anthropic", async () => ({
     type: "api_key",
@@ -464,11 +476,11 @@ test("the close ends at the cleanup deadline when a capability does not stop", a
   assert.throws(() => api!.getActiveTools());
 });
 
-test("L6-U2: agent.open builds the system prompt, the model, the cwd, the session file and the turn limit from the setup fixture", async (t) => {
+test("L6-U2: agent.open builds the system prompt, the model, the thinking level, the cwd, the session file and the turn limit from the setup fixture", async (t) => {
   const h = await opened(
     t,
     [tool("bash", { command: "pwd" }), fauxAssistantMessage(NEVER_SENT)],
-    { turns: ONE_CALL },
+    { turns: ONE_CALL, reasoningEffort: REASONING_EFFORT },
   );
   const [agent] = h.setup.agents;
   assert.ok(agent);
@@ -484,11 +496,17 @@ test("L6-U2: agent.open builds the system prompt, the model, the cwd, the sessio
     h.sessionRoot,
     h.setup.execution_id,
   );
-  assert.ok(
-    readdirSync(directory).some((name) =>
-      name.endsWith(`_${h.session.trace!.sessionId}.jsonl`),
-    ),
+  const file = readdirSync(directory).find((name) =>
+    name.endsWith(`_${h.session.trace!.sessionId}.jsonl`),
   );
+  assert.ok(file);
+  const levels = readFileSync(join(directory, file), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { type: string; thinkingLevel?: string })
+    .filter((entry) => entry.type === THINKING_LEVEL_CHANGE)
+    .map((entry) => entry.thinkingLevel);
+  assert.deepEqual(levels, [REASONING_EFFORT]);
   assert.equal(h.session.agent, agent);
 });
 
