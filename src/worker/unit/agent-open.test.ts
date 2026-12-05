@@ -35,7 +35,7 @@ import {
   stopAfter,
   temporary,
 } from "../../kernel/test-support.ts";
-import type { HostTools } from "../contract.ts";
+import type { AgentSetup, HostTools } from "../contract.ts";
 import {
   agentOpen,
   AgentStopCode,
@@ -102,7 +102,7 @@ interface OpenOptions {
   hostTools?: HostTools;
   budget?: ExecutionBudget;
   turns?: number;
-  reasoningEffort?: string;
+  reasoningEffort?: AgentSetup["effective_configuration"]["reasoning_effort"];
   reviewWorkspace?: SessionOpenRequest["reviewWorkspace"];
   workspace?: string;
 }
