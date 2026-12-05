@@ -55,6 +55,7 @@ import {
   remapOrigin,
   scriptedModelRuntime,
   scriptedProvider,
+  useTestPiDirectory,
 } from "../../worker/unit/test-support.ts";
 import { PromptTemplate } from "../../agent/contract.ts";
 import { framing } from "../../agent/prompt-render.ts";
@@ -66,6 +67,8 @@ import {
   gatewayFixture,
   instanceNames,
 } from "./test-support.ts";
+
+useTestPiDirectory();
 
 const SUCCESSFUL_EXIT = 0;
 const ZERO_BYTE = 0;

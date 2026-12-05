@@ -54,6 +54,7 @@ import {
   remapOrigin,
   scriptedModelRuntime,
   scriptedProvider,
+  useTestPiDirectory,
 } from "../../worker/unit/test-support.ts";
 import { environment, kanthord } from "./cli-test-support.ts";
 import {
@@ -63,6 +64,8 @@ import {
   gatewayFixture,
   instanceNames,
 } from "./test-support.ts";
+
+useTestPiDirectory();
 
 const SUCCESSFUL_EXIT = 0;
 const ZERO_BYTE = 0;

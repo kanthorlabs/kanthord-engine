@@ -4,13 +4,12 @@ import {
   mkdirSync,
   readdirSync,
   realpathSync,
-  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { after, test, type TestContext } from "node:test";
+import { test, type TestContext } from "node:test";
 import { InMemoryCredentialStore, Type } from "@earendil-works/pi-ai";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type {
@@ -27,14 +26,13 @@ import {
 } from "../../agent/agent-contract.ts";
 import { RUNTIME_SETUP_DEADLINE_MS } from "../../agent/agent-session.ts";
 import { getProfile, WorkerTool } from "../../agent/catalog.ts";
-import { piAgentDirectory, usePiDirectory } from "../../agent/pi.ts";
+import { piAgentDirectory } from "../../agent/pi.ts";
 import { background, CancellationContext } from "../../kernel/context.ts";
 import {
   hostEnvironment,
   overrideEnvironment,
   stopAfter,
   temporary,
-  temporaryDirectory,
 } from "../../kernel/test-support.ts";
 import type { HostTools } from "../contract.ts";
 import {
@@ -61,7 +59,10 @@ import {
   scriptedModelRuntime,
   scriptedProvider,
   unusedHostTools,
+  useTestPiDirectory,
 } from "./test-support.ts";
+
+useTestPiDirectory();
 
 const SECRET = "test_agent_open_secret_value";
 const OUTSIDE_TEXT = "text-outside-the-review-roots";
@@ -81,12 +82,6 @@ const PRIVATE_DIRECTORY_MODE = 0o700;
 const MODE_BITS = 0o777;
 const ERROR_TEXT = "Too Many Requests";
 const RUNTIME_ERROR = "the model runtime failed";
-
-const PI_ROOT = temporaryDirectory();
-const PI_DIRECTORY = join(PI_ROOT, "pi");
-mkdirSync(join(PI_DIRECTORY, "bin"), { recursive: true });
-usePiDirectory(PI_DIRECTORY);
-after(() => rmSync(PI_ROOT, { recursive: true, force: true }));
 
 type Script = Parameters<typeof scriptedProvider>[0];
 

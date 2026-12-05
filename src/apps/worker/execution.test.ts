@@ -39,6 +39,7 @@ import {
   fauxToolCall,
   scriptedModelRuntime,
   scriptedProvider,
+  useTestPiDirectory,
 } from "../../worker/unit/test-support.ts";
 import { RepositoryComponent } from "../../repository/index.ts";
 import type { ExecutionSetup } from "../../worker/contract.ts";
@@ -58,6 +59,8 @@ import {
 import { generateSshKey } from "../../repository/ssh-key.ts";
 import type { SshAccess } from "../../repository/contract.ts";
 import { DEFAULT_SSH_PORT } from "../../repository/sshd-test-support.ts";
+
+useTestPiDirectory();
 
 const SECRET = Buffer.alloc(32, 7).toString("base64");
 const EXECUTION_NOT_RUNNING_CODE = "scheduler.execution.not_running";

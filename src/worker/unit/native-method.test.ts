@@ -2,7 +2,7 @@ import { credentialSecrets } from "../../agent/known-secrets.ts";
 import { ExecutionBudget } from "./budget.ts";
 import { BudgetLimit, EnvironmentFailure } from "../../scheduler/contract.ts";
 import assert from "node:assert/strict";
-import { unusedHostTools } from "./test-support.ts";
+import { unusedHostTools, useTestPiDirectory } from "./test-support.ts";
 import { existsSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { simpleGit } from "simple-git";
@@ -69,6 +69,8 @@ import { openNativeAgent } from "./native-agent.ts";
 import type { NativeAgent } from "./native-agent-session.ts";
 import { renderWorkPrompt } from "../../agent/prompt-composer.ts";
 import { SHIPPED_TEMPLATES } from "../../agent/prompt-templates.ts";
+
+useTestPiDirectory();
 
 const EXPECTED_CALL_COUNT = 1;
 const NO_RELEASES = 0;

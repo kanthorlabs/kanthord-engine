@@ -16,6 +16,7 @@ import { loadPi } from "../../agent/pi.ts";
 import {
   scriptedProvider,
   type ScriptedProvider,
+  useTestPiDirectory,
 } from "../../agent/test-support.ts";
 import { background } from "../../kernel/context.ts";
 import {
@@ -85,6 +86,7 @@ export { LOCAL_GIT_SSH_ACCESS } from "../../repository/sshd-test-support.ts";
 export {
   scriptedProvider,
   type ScriptedProvider,
+  useTestPiDirectory,
 } from "../../agent/test-support.ts";
 export {
   fauxAssistantMessage,
@@ -730,6 +732,7 @@ export interface TestSessionsInput {
 export function testSessions(
   input: TestSessionsInput,
 ): SessionOpener<NativeTrace> {
+  useTestPiDirectory();
   const tools = () => input.hostTools ?? unusedHostTools;
   return agentOpen({
     capabilities: {

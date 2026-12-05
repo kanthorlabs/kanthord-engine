@@ -6,8 +6,7 @@ import { ulid } from "ulid";
 import { IdentityKind } from "../../kernel/caller.ts";
 import { join } from "node:path";
 import { WorkerUnit } from "../worker/unit.ts";
-import { PI_DIRECTORY_NAME, usePiDirectory } from "../../agent/pi.ts";
-import { installPiTools } from "../../agent/pi-tools.ts";
+import { useTestPiDirectory } from "../../agent/test-support.ts";
 import { directories } from "../../kernel/xdg.ts";
 import type { ModelRuntimeFactory } from "../../worker/unit/index.ts";
 import { httpTransport } from "../worker/transport.ts";
@@ -389,18 +388,6 @@ function removedOnThrow<T>(directories: string[], create: () => T): T {
   }
 }
 
-let processPiRoot: string | null = null;
-
-export function pinProcessPiDirectory(): void {
-  if (processPiRoot !== null) return;
-  const root = temporaryDirectory();
-  processPiRoot = root;
-  const directory = join(root, PI_DIRECTORY_NAME);
-  installPiTools({ directory });
-  usePiDirectory(directory);
-  process.once("exit", () => rmSync(root, { recursive: true, force: true }));
-}
-
 export async function inProcessWorker(
   t: TestContext,
   input: {
@@ -412,7 +399,7 @@ export async function inProcessWorker(
   },
 ) {
   requirePiTools();
-  pinProcessPiDirectory();
+  useTestPiDirectory();
   const root = temporaryDirectory();
   const env = {
     ...process.env,

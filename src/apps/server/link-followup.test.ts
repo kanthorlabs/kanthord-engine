@@ -83,6 +83,7 @@ import {
   remapOrigin,
   scriptedModelRuntime,
   scriptedProvider,
+  useTestPiDirectory,
 } from "../../worker/unit/test-support.ts";
 import { unusedHostTools } from "../../worker/test-support.ts";
 import {
@@ -101,6 +102,8 @@ import {
   instanceNames,
   mappedTransport,
 } from "./test-support.ts";
+
+useTestPiDirectory();
 
 const TIMEOUT = 180000;
 const POLL_INTERVAL_MS = 50;

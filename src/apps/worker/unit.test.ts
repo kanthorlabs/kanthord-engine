@@ -1,32 +1,21 @@
 import { addAbortListener } from "node:events";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { after, test, type TestContext } from "node:test";
+import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { stringify } from "yaml";
 import type { Context } from "../../kernel/context.ts";
-import {
-  requirePiTools,
-  temporary,
-  temporaryDirectory,
-} from "../../kernel/test-support.ts";
+import { requirePiTools, temporary } from "../../kernel/test-support.ts";
 import { directories } from "../../kernel/xdg.ts";
 import { OperationResultType } from "../../kernel/operation.ts";
 import { packageVersion } from "../../kernel/version.ts";
 import { HttpStatus } from "../../kernel/http.ts";
 import { WorkPullKind } from "../../scheduler/contract.ts";
 import { installPiTools } from "../../agent/pi-tools.ts";
-import { PI_DIRECTORY_NAME, usePiDirectory } from "../../agent/pi.ts";
 import { hostToolSandbox, WorkerUnit } from "./unit.ts";
 import type { WorkerTransport } from "./transport.ts";
 import { testClaim } from "./test-support.ts";
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  utimesSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { hostEnvironment } from "../../kernel/test-support.ts";
 import {
@@ -56,15 +45,12 @@ import {
   scriptedProvider,
   STEPS_KEY,
   task,
+  useTestPiDirectory,
 } from "../../worker/unit/test-support.ts";
 
+useTestPiDirectory();
+
 const CLIENT_SECRET_BYTES = 32;
-const PI_ROOT = temporaryDirectory();
-const PI_DIRECTORY = join(PI_ROOT, PI_DIRECTORY_NAME);
-requirePiTools();
-installPiTools({ directory: PI_DIRECTORY });
-usePiDirectory(PI_DIRECTORY);
-after(() => rmSync(PI_ROOT, { recursive: true, force: true }));
 const START_REFUSED = "agent.start_refused";
 const OVERLAP_REASON = "tool_sandbox: an open place overlaps a denied place";
 const NO_REQUESTS = 0;

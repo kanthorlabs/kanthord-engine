@@ -63,9 +63,9 @@ import {
   enableCoveringAgents,
   gatewayFixture,
   humanCaller,
-  pinProcessPiDirectory,
   provisionRepositoryCredentials,
 } from "./test-support.ts";
+import { useTestPiDirectory } from "../../agent/test-support.ts";
 import { threadEnvironment } from "./thread-driver.ts";
 
 const TEST_TIMEOUT_MS = 180000;
@@ -322,7 +322,7 @@ class ModelThreadDriver implements SlotDriver, UnitHost {
   }
 
   launch(launch: SlotLaunch): SlotInstance {
-    pinProcessPiDirectory();
+    useTestPiDirectory();
     const unit = new ModelUnit(launch, this);
     const name = launch.instance.name;
     this.units.set(name, [...(this.units.get(name) ?? []), unit]);
