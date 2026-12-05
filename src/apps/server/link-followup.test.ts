@@ -855,7 +855,6 @@ test(
             setup.repositories,
           ),
           workspaces,
-          hostHome: temporary(t),
           toolSandbox: { credentialPlaces: [], addedPlaces: [] },
           scratchDirectory: temporary(t),
           env: hostEnvironment(),

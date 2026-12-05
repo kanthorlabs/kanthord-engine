@@ -12,6 +12,7 @@ export interface NativeAgent {
   ): Promise<void>;
   lastText(): string | undefined;
   completeReply(): boolean;
+  partFile(part: string): string;
   abort(): Promise<void>;
   readonly budget: ExecutionBudget;
   closeTrace(status: SpanStatus): void;

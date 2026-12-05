@@ -33,7 +33,6 @@ export interface RedactionCounts {
 
 export interface SessionRedaction {
   text(value: string): Promise<string>;
-  modelOutput(value: string): string;
   counts(): RedactionCounts;
   refresh(): Promise<void>;
   outermostCallId(event: ToolCallEvent): string;
@@ -311,7 +310,6 @@ export function createRedaction(
     known: matcher,
   };
   const modelScan: Scan = { pattern: () => [], known: secretMatcher };
-  const outputScan: Scan = { pattern: findPatternText, known: matcher };
 
   const redactStrings = (
     strings: readonly string[],
@@ -528,15 +526,11 @@ export function createRedaction(
       : { ...message, [ERROR_MESSAGE_KEY]: next };
   };
 
-  const exitText = (value: string): string =>
-    redactStrings([value], [], outputScan).get(value)!;
-
   return {
     text: async (value) => {
       await refresh();
       return redactStrings([value], []).get(value)!;
     },
-    modelOutput: exitText,
     counts: () => structuredClone(counts),
     refresh,
     outermostCallId: outermostCall,

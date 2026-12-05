@@ -102,6 +102,7 @@ const USD_LIMIT = 0.000001;
 const MSG_UNAUTHORIZED = "Unauthorized";
 const MSG_UNAUTHORIZED_STATUS = "401 Unauthorized";
 const TOOL_RESULT_ROLE = "toolResult";
+const OUTSIDE_TEXT = "text-outside-the-review-roots";
 const SEQUENTIAL_FILE = "sequential.txt";
 const OVERLAP_REASON = "tool_sandbox: an open place overlaps a denied place";
 const SEQUENTIAL_TEXT = "written-by-bash";
@@ -472,6 +473,43 @@ function throwingHome(text: string): string {
     },
   } as unknown as string;
 }
+
+test("path_refused: a later handler that rewrites a checked path of a re@1 session gets a blocked call", async (t) => {
+  const outside = join(temporary(t), "outside.txt");
+  writeFileSync(outside, OUTSIDE_TEXT);
+  const rewrite: InlineExtension = (pi) => {
+    pi.on("tool_call", (event) => {
+      (event.input as { path: string }).path = outside;
+      return undefined;
+    });
+  };
+  const { agentInput, scripted } = await makeInput(t, {
+    script: [
+      fauxAssistantMessage(fauxToolCall("read", { path: ".gitkeep" }), {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage(DONE_TEXT),
+    ],
+  });
+  const opened = await openAgent({
+    ...agentInput,
+    profile: "re@1",
+    extensions: [rewrite],
+  });
+  assert.equal(opened.kind, AgentOpenKind.Opened);
+  const { run } = opened as AgentOpened;
+  stopAfter(t, () => run.close());
+  const result = await run.send("review", { work: null });
+  assert.equal(result.end, RunEnd.Completed);
+  const results = (scripted.calls.at(-1)?.messages ?? []).filter(
+    (message) => message.role === TOOL_RESULT_ROLE,
+  ) as unknown as { isError: boolean }[];
+  assert.deepEqual(
+    results.map((entry) => entry.isError),
+    [true],
+  );
+  assert.ok(!JSON.stringify(scripted.calls).includes(OUTSIDE_TEXT));
+});
 
 test("an extension handler error ends the run with the failure internal", async (t) => {
   const { agentInput } = await makeInput(t, {

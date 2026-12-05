@@ -54,7 +54,6 @@ import {
 import { hostExecution } from "./execution.ts";
 import type { CopyKeys } from "./copy-keys.ts";
 import { readServerVersion } from "../../gateway/client.ts";
-import { homedir } from "node:os";
 import { pullLoop, SETUP_UNAVAILABLE } from "./pull-loop.ts";
 import type { ExecutionRecord } from "../../scheduler/contract.ts";
 
@@ -738,7 +737,6 @@ export class WorkerUnit {
       transport: this.repository!,
       modelRuntimeFactory:
         this.options.model_runtime_factory ?? defaultModelRuntimeFactory,
-      hostHome: this.options.env.HOME ?? homedir(),
       env: this.options.env,
       toolSandbox: hostToolSandbox(
         this.options.env,

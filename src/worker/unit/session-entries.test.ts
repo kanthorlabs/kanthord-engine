@@ -8,11 +8,6 @@ import {
   SESSION_ENTRY_MAX_BYTES,
   sessionEntryRecord,
 } from "./session-entries.ts";
-import {
-  knownMatcher,
-  SensitiveRule,
-  tracerMarker,
-} from "../../agent/sensitive-text.ts";
 
 const TRACE_ID = "a".repeat(32);
 const SESSION_ID = "1".repeat(16);
@@ -31,7 +26,6 @@ const PARENT_ID = "0a1b2c3d";
 const TIMESTAMP = "2026-01-02T03:04:05.000Z";
 const USAGE = { input: 10, output: 2, cacheRead: 0, cacheWrite: 0 };
 const FIRST_SEQUENCE = 1;
-const NO_SECRETS: string[] = [];
 const MARKER = /\n\[cut (\d+) characters\]\n/;
 const MARKER_SPLIT = /\n\[cut \d+ characters\]\n/;
 
@@ -63,18 +57,12 @@ function toolResult(content: unknown, extra: Record<string, unknown> = {}) {
   });
 }
 
-function recordOf(
-  value: SessionEntry,
-  secrets: readonly string[] = NO_SECRETS,
-) {
-  const matcher = knownMatcher();
-  for (const secret of secrets) matcher.addSecret(secret);
+function recordOf(value: SessionEntry) {
   return sessionEntryRecord({
     traceId: TRACE_ID,
     sessionId: SESSION_ID,
     sequence: FIRST_SEQUENCE,
     entry: value,
-    matcher,
   });
 }
 
@@ -89,9 +77,9 @@ function manyStrings(count: number) {
   }));
 }
 
-test("a small entry is whole and a secret becomes the tracer marker", () => {
+test("a small entry is whole and holds the entry as pi gives it", () => {
   const value = toolResult([{ type: "text", text: `key ${SECRET} end` }]);
-  const record = recordOf(value, [SECRET]);
+  const record = recordOf(value);
   assert.ok(record);
   assert.equal(record.truncated, false);
   assert.deepEqual(record.entry.message, {
@@ -102,7 +90,7 @@ test("a small entry is whole and a secret becomes the tracer marker", () => {
     content: [
       {
         type: "text",
-        text: `key ${tracerMarker(SensitiveRule.LlmCredential)} end`,
+        text: `key ${SECRET} end`,
       },
     ],
     timestamp: 1,
@@ -110,34 +98,31 @@ test("a small entry is whole and a secret becomes the tracer marker", () => {
   assert.equal(sessionEntryRecordSchema.safeParse(record).success, true);
 });
 
-test("the record copies the entry, keeps its keys and ignores an empty secret", () => {
+test("the record copies the entry and keeps its keys", () => {
   const data = { [SECRET]: [`a ${SECRET} b ${SECRET}`, 3, null, true] };
   const value = custom({ data });
-  const record = recordOf(value, ["", SECRET]);
-  const marker = tracerMarker(SensitiveRule.LlmCredential);
+  const record = recordOf(value);
+  assert.notEqual(record?.entry.data, data);
   assert.deepEqual(record?.entry.data, {
-    [SECRET]: [`a ${marker} b ${marker}`, 3, null, true],
+    [SECRET]: [`a ${SECRET} b ${SECRET}`, 3, null, true],
   });
   assert.deepEqual((value as unknown as { data: unknown }).data, {
     [SECRET]: [`a ${SECRET} b ${SECRET}`, 3, null, true],
   });
 });
 
-test("the record masks a pattern finding with the tracer marker", () => {
+test("the record keeps a pattern value as pi gives it", () => {
   const fakeKey = ["AKIA", "KANTHORDCANARY01"].join("");
   const record = recordOf(
     toolResult([{ type: "text", text: `id ${fakeKey} end` }]),
   );
   const message = record?.entry.message as { content: { text: string }[] };
-  assert.equal(
-    message.content[0]?.text,
-    `id ${tracerMarker(SensitiveRule.AwsAccessKeyId)} end`,
-  );
+  assert.equal(message.content[0]?.text, `id ${fakeKey} end`);
 });
 
 test("commit, tool call, UUID and kanthord identities stay whole", () => {
   const text = [COMMIT, TOOL_CALL_ID, UUID, KANTHORD_IDENTITY].join(" ");
-  const record = recordOf(toolResult([{ type: "text", text }]), [SECRET]);
+  const record = recordOf(toolResult([{ type: "text", text }]));
   assert.ok(record);
   const message = record.entry.message as { content: { text: string }[] };
   assert.equal(message.content[0]?.text, text);

@@ -1,30 +1,26 @@
 import assert from "node:assert/strict";
-import type {
-  AgentSession,
-  SessionEntry,
-} from "@earendil-works/pi-coding-agent";
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { type Attributes, SpanStatus } from "../../tracking/contract.ts";
 import type { AgentSetup } from "../contract.ts";
-import { isObject } from "../../kernel/values.ts";
 import { providerFailureOf } from "../../scheduler/contract.ts";
+import {
+  type AgentEvent,
+  AgentEventType,
+  AgentMessageRole,
+  type EntryEvent,
+  type MessageEndEvent,
+  type ToolEndEvent,
+  type ToolStartEvent,
+  type TurnEndEvent,
+} from "../../agent/agent-contract.ts";
 import { SpanOperation, type SpanRecorder } from "./telemetry.ts";
 import { sessionEntryRecord } from "./session-entries.ts";
-import { knownMatcher } from "../../agent/sensitive-text.ts";
 import type { TurnPrompt } from "./native-agent.ts";
-import type { ToolProcesses, ToolTimeout } from "../../agent/tool-table.ts";
-import type { BashProcess } from "../../agent/bash-process.ts";
 
-const TURN_START = "turn_start";
-const TURN_END = "turn_end";
-const MESSAGE_END = "message_end";
 const MESSAGE_ENTRY = "message";
 const CHAT_OPERATION = "chat";
 const TOOL_OPERATION = "execute_tool";
-const TOOL_START = "tool_execution_start";
-const TOOL_END = "tool_execution_end";
-const ASSISTANT_ROLE = "assistant";
 const ERROR_STOP = "error";
 const TOOLS_OPEN_MAX = 1024;
 const ToolOutcome = { Ok: "ok", Error: "error" } as const;
@@ -38,15 +34,13 @@ const PROMPT_WORK_DIGEST_ATTRIBUTE = "kanthord.prompt.work.digest";
 const WORKER_BINDING_ATTRIBUTE = "kanthord.worker_binding.id";
 const AGENT_ENABLEMENT_ATTRIBUTE = "kanthord.agent_enablement.id";
 const SESSION_ENTRY_ATTRIBUTE = "kanthord.session.entry_id";
-const TOOL_TIMEOUT_APPLIED_ATTRIBUTE = "kanthord.tool.timeout.applied_ms";
-const TOOL_TIMEOUT_REQUESTED_ATTRIBUTE = "kanthord.tool.timeout.requested_ms";
-const FIRST_SEQUENCE = 1;
 const NO_ENTRIES = 0;
 
-function isAssistant(message: AgentMessage): message is AssistantMessage {
-  return (
-    isObject(message) && "role" in message && message.role === ASSISTANT_ROLE
-  );
+function assistantOf(entry: SessionEntry): AssistantMessage | null {
+  if (entry.type !== MESSAGE_ENTRY) return null;
+  return entry.message.role === AgentMessageRole.Assistant
+    ? entry.message
+    : null;
 }
 
 function usageAttributes(usage: AssistantMessage["usage"]): Attributes {
@@ -62,63 +56,35 @@ function usageAttributes(usage: AssistantMessage["usage"]): Attributes {
   };
 }
 
-interface TurnTiming {
-  entryId: string | null;
-  modelDurationMs: number | null;
-}
-
 function turnOptionalAttributes(
   message: AssistantMessage,
-  { entryId, modelDurationMs }: TurnTiming,
+  entryId: string | null,
 ): Attributes {
   const failure =
     message.stopReason === ERROR_STOP
       ? providerFailureOf(message.errorMessage ?? "")
       : null;
-  const duration = Number.isFinite(message.durationMs)
-    ? message.durationMs
-    : modelDurationMs;
   return {
     ...(failure === null ? {} : { "error.type": failure }),
     ...(entryId === null ? {} : { [SESSION_ENTRY_ATTRIBUTE]: entryId }),
-    ...(duration === null || duration === undefined
-      ? {}
-      : { "kanthord.turn.model_duration_ms": duration }),
+    ...(Number.isFinite(message.durationMs)
+      ? { "kanthord.turn.model_duration_ms": message.durationMs }
+      : {}),
   };
 }
 
 function turnAttributes(
   message: AssistantMessage,
   entryId: string | null,
-  modelDurationMs: number | null,
 ): Attributes {
   assert.ok(message.usage);
-  assert.equal(message.role, ASSISTANT_ROLE);
+  assert.equal(message.role, AgentMessageRole.Assistant);
   return {
     "gen_ai.response.model": message.responseModel ?? message.model,
     "gen_ai.provider.name": message.provider,
     ...usageAttributes(message.usage),
     "gen_ai.response.finish_reasons": [message.stopReason],
-    ...turnOptionalAttributes(message, { entryId, modelDurationMs }),
-  };
-}
-
-function processAttributes(bashProcess: BashProcess | undefined): Attributes {
-  if (bashProcess === undefined) return {};
-  return {
-    "process.pid": bashProcess.pid,
-    "process.group_leader.pid": bashProcess.pid,
-    "kanthord.tool.killed": bashProcess.killed,
-  };
-}
-
-function timeoutAttributes(timeout: ToolTimeout | undefined): Attributes {
-  if (timeout === undefined) return {};
-  return {
-    [TOOL_TIMEOUT_APPLIED_ATTRIBUTE]: timeout.appliedMs,
-    ...(timeout.requestedMs === null
-      ? {}
-      : { [TOOL_TIMEOUT_REQUESTED_ATTRIBUTE]: timeout.requestedMs }),
+    ...turnOptionalAttributes(message, entryId),
   };
 }
 
@@ -130,12 +96,6 @@ function promptAttributes(prompt: TurnPrompt | null): Attributes {
     [PROMPT_WORK_DIGEST_ATTRIBUTE]: prompt.work_digest,
   };
 }
-
-type SessionEvent = Parameters<Parameters<AgentSession["subscribe"]>[0]>[0];
-type EventOf<T extends SessionEvent["type"]> = Extract<
-  SessionEvent,
-  { type: T }
->;
 
 type TracedAgent = Pick<
   AgentSetup,
@@ -149,10 +109,12 @@ type TracedAgent = Pick<
 
 export interface AgentTracing {
   sessionId: string;
-  secrets: readonly string[];
-  refreshSecrets: () => Promise<readonly string[]>;
-  processes: Pick<ToolProcesses, "take" | "takeTimeout">;
   promptOf: () => TurnPrompt | null;
+}
+
+interface OpenTool {
+  span: string;
+  started: number;
 }
 
 class AgentTracer {
@@ -164,33 +126,18 @@ class AgentTracer {
   private readonly enablementId: string | null;
   private readonly workerBindingId: string;
   private turn: string | null = null;
-  private turnStartedAt = NO_ENTRIES;
-  private turnEntryCount = NO_ENTRIES;
-  private modelDurationMs: number | null = null;
   private reply: AssistantMessage | null = null;
-  private readonly tools = new Map<string, { span: string; started: number }>();
-  private readonly session: AgentSession;
+  private replyEntryId: string | null = null;
+  private readonly tools = new Map<string, OpenTool>();
   private readonly sessionId: string;
-  private readonly refreshSecrets: AgentTracing["refreshSecrets"];
-  private readonly processes: AgentTracing["processes"];
   private readonly promptOf: AgentTracing["promptOf"];
-  private readonly matcher = knownMatcher();
   private sent = NO_ENTRIES;
 
-  constructor(
-    session: AgentSession,
-    spans: SpanRecorder,
-    agent: TracedAgent,
-    tracing: AgentTracing,
-  ) {
+  constructor(spans: SpanRecorder, agent: TracedAgent, tracing: AgentTracing) {
     assert.ok(spans);
     assert.ok(agent.agent_name);
     assert.ok(tracing.sessionId);
-    this.session = session;
     this.sessionId = tracing.sessionId;
-    this.addSecrets(tracing.secrets);
-    this.refreshSecrets = tracing.refreshSecrets;
-    this.processes = tracing.processes;
     this.promptOf = tracing.promptOf;
     this.spans = spans;
     this.agentName = agent.agent_name;
@@ -201,32 +148,19 @@ class AgentTracer {
     this.workerBindingId = agent.worker_binding_id;
   }
 
-  observe(event: SessionEvent): void {
+  observe(event: AgentEvent): void {
     assert.ok(event.type);
     assert.ok(this.tools.size <= TOOLS_OPEN_MAX);
-    if (event.type === TURN_START) this.turnStarted();
-    else if (event.type === TOOL_START) this.toolStarted(event);
-    else if (event.type === TOOL_END) this.toolEnded(event);
-    else if (event.type === TURN_END) this.turnEnded(event);
-    else if (event.type === MESSAGE_END) this.messageEnded(event);
+    if (event.type === AgentEventType.Entry) this.entryAdded(event);
+    else if (event.type === AgentEventType.TurnStart) this.turnStarted();
+    else if (event.type === AgentEventType.MessageEnd) this.messageEnded(event);
+    else if (event.type === AgentEventType.ToolStart) this.toolStarted(event);
+    else if (event.type === AgentEventType.ToolEnd) this.toolEnded(event);
+    else if (event.type === AgentEventType.TurnEnd) this.turnEnded(event);
   }
 
   sentCount(): number {
     return this.sent;
-  }
-
-  sendEntries(): void {
-    const count = this.session.sessionManager.getEntryCount();
-    if (count <= this.sent) return;
-    const entries = this.session.sessionManager.getEntries();
-    const first = this.sent;
-    this.sent = count;
-    const records = entries.slice(first, count).flatMap((entry, offset) => {
-      const record = this.entryRecord(entry, first + offset + FIRST_SEQUENCE);
-      if (record === null) this.spans.fault();
-      return record === null ? [] : [record];
-    });
-    this.spans.sessionEntries(records);
   }
 
   stop(): void {
@@ -237,13 +171,7 @@ class AgentTracer {
     this.turn = null;
     this.endStopped(
       open,
-      this.reply === null
-        ? {}
-        : turnAttributes(
-            this.reply,
-            this.assistantEntryId(),
-            this.modelDurationMs,
-          ),
+      this.reply === null ? {} : turnAttributes(this.reply, this.replyEntryId),
     );
   }
 
@@ -254,6 +182,18 @@ class AgentTracer {
     });
   }
 
+  private entryAdded(event: EntryEvent): void {
+    const { entry } = event;
+    this.sent += 1;
+    if (this.turn !== null) this.reply = assistantOf(entry) ?? this.reply;
+    const record = this.entryRecord(entry, this.sent);
+    if (record === null) {
+      this.spans.fault();
+      return;
+    }
+    this.spans.sessionEntries([record]);
+  }
+
   private entryRecord(entry: SessionEntry, sequence: number) {
     try {
       return sessionEntryRecord({
@@ -261,23 +201,14 @@ class AgentTracer {
         sessionId: this.sessionId,
         sequence,
         entry,
-        matcher: this.matcher,
       });
     } catch {
       return null;
     }
   }
 
-  private addSecrets(secrets: readonly string[]): void {
-    for (const secret of secrets) this.matcher.addSecret(secret);
-  }
-
   private turnStarted(): void {
     assert.ok(this.agentName);
-    this.refreshSecrets().then(
-      (secrets) => this.addSecrets(secrets),
-      () => {},
-    );
     if (this.turn !== null)
       this.spans.end(this.turn, { status: SpanStatus.Error });
     const index = this.spans.nextTurn();
@@ -299,36 +230,20 @@ class AgentTracer {
         ...promptAttributes(this.promptOf()),
       },
     });
-    this.turnStartedAt = Date.now();
-    this.turnEntryCount = this.session.sessionManager.getEntryCount();
-    this.modelDurationMs = null;
     this.reply = null;
+    this.replyEntryId = null;
     assert.ok(this.turn);
   }
 
-  private messageEnded(event: EventOf<typeof MESSAGE_END>): void {
-    if (this.turn === null || !isAssistant(event.message)) return;
-    this.modelDurationMs = Date.now() - this.turnStartedAt;
-    this.reply = event.message;
+  private messageEnded(event: MessageEndEvent): void {
+    if (this.turn === null || event.role !== AgentMessageRole.Assistant) return;
+    this.replyEntryId = event.entryId;
   }
 
-  private assistantEntryId(): string | null {
-    const entries = this.session.sessionManager
-      .getEntries()
-      .slice(this.turnEntryCount);
-    const entry = entries.findLast(
-      (candidate) =>
-        candidate.type === MESSAGE_ENTRY &&
-        candidate.message.role === ASSISTANT_ROLE,
-    );
-    return entry?.id ?? null;
-  }
-
-  private toolStarted(event: EventOf<typeof TOOL_START>): void {
+  private toolStarted(event: ToolStartEvent): void {
     assert.ok(this.tools.size <= TOOLS_OPEN_MAX);
     if (this.turn === null || !event.toolCallId) return;
     assert.ok(this.turn);
-    const entryId = this.assistantEntryId();
     this.tools.set(event.toolCallId, {
       started: Date.now(),
       span: this.spans.start({
@@ -338,18 +253,16 @@ class AgentTracer {
         attributes: {
           "gen_ai.operation.name": TOOL_OPERATION,
           "gen_ai.conversation.id": this.sessionId,
-          "gen_ai.tool.name": event.toolName,
+          "gen_ai.tool.name": event.name,
           "gen_ai.tool.call.id": event.toolCallId,
-          ...(entryId === null ? {} : { [SESSION_ENTRY_ATTRIBUTE]: entryId }),
+          [SESSION_ENTRY_ATTRIBUTE]: event.entryId,
         },
       }),
     });
   }
 
-  private toolEnded(event: EventOf<typeof TOOL_END>): void {
+  private toolEnded(event: ToolEndEvent): void {
     assert.ok(this.tools.size <= TOOLS_OPEN_MAX);
-    const bashProcess = this.processes.take(event.toolCallId);
-    const timeout = this.processes.takeTimeout(event.toolCallId);
     const tool = this.tools.get(event.toolCallId);
     if (!tool) return;
     assert.ok(tool.span);
@@ -362,62 +275,56 @@ class AgentTracer {
           : ToolOutcome.Ok,
         "kanthord.tool.duration_ms": Date.now() - tool.started,
         ...(event.isError ? { "error.type": AgentErrorType.ToolError } : {}),
-        ...processAttributes(bashProcess),
-        ...timeoutAttributes(timeout),
       },
     });
   }
 
-  private turnEnded(event: EventOf<typeof TURN_END>): void {
-    assert.ok(event.message);
+  private turnEnded(event: TurnEndEvent): void {
     const ended = this.turn;
     if (ended === null) return;
+    const { reply, replyEntryId } = this;
     this.turn = null;
     this.reply = null;
-    assert.ok(ended);
-    if (!isAssistant(event.message)) {
-      this.spans.end(ended, { status: SpanStatus.Ok });
-      return;
-    }
-    const failed = event.message.stopReason === ERROR_STOP;
+    this.replyEntryId = null;
     this.spans.end(ended, {
-      status: failed ? SpanStatus.Error : SpanStatus.Ok,
-      attributes: turnAttributes(
-        event.message,
-        this.assistantEntryId(),
-        this.modelDurationMs,
-      ),
+      status:
+        event.stopReason === ERROR_STOP ? SpanStatus.Error : SpanStatus.Ok,
+      attributes: reply === null ? {} : turnAttributes(reply, replyEntryId),
     });
   }
 }
 
+export interface AgentTrace {
+  observe(event: AgentEvent): void;
+  stop(): number;
+}
+
 export function traceAgent(
-  session: AgentSession,
   spans: SpanRecorder,
   agent: TracedAgent,
   tracing: AgentTracing,
-): () => number {
-  assert.ok(session);
+): AgentTrace {
   assert.ok(agent.agent_name);
-  const tracer = new AgentTracer(session, spans, agent, tracing);
-  const guarded = (work: () => void) => {
-    try {
-      work();
-    } catch {
-      spans.fault();
-    }
-  };
-  const unsubscribe = session.subscribe((event) => {
-    guarded(() => tracer.observe(event));
-    guarded(() => tracer.sendEntries());
-  });
+  const tracer = new AgentTracer(spans, agent, tracing);
   let stopped = false;
-  return () => {
-    if (stopped) return tracer.sentCount();
-    stopped = true;
-    guarded(() => tracer.sendEntries());
-    guarded(() => tracer.stop());
-    unsubscribe();
-    return tracer.sentCount();
+  return {
+    observe(event) {
+      if (stopped) return;
+      try {
+        tracer.observe(event);
+      } catch {
+        spans.fault();
+      }
+    },
+    stop() {
+      if (stopped) return tracer.sentCount();
+      stopped = true;
+      try {
+        tracer.stop();
+      } catch {
+        spans.fault();
+      }
+      return tracer.sentCount();
+    },
   };
 }

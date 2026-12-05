@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { SensitiveRule, tracerMarker } from "../../agent/sensitive-text.ts";
 import { test } from "node:test";
-import type {
-  AgentSession,
-  SessionEntry,
-} from "@earendil-works/pi-coding-agent";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import {
+  type AgentEvent,
+  AgentEventType,
+  AgentMessageRole,
+} from "../../agent/agent-contract.ts";
 import {
   RecordKind,
   SpanStatus,
@@ -18,7 +19,6 @@ import {
 } from "./telemetry.ts";
 import { AgentErrorType, traceAgent } from "./agent-telemetry.ts";
 import type { TurnPrompt } from "./native-agent.ts";
-import type { ToolTimeout } from "../../agent/tool-table.ts";
 import {
   environmentDigestsOf,
   taskEnd,
@@ -63,23 +63,15 @@ const LAST_COMMAND = "npm test";
 const NO_SENT = 0;
 const ONE_ENTRY = 1;
 const TWO_ENTRIES = 2;
-const ONE_UNSUBSCRIBE = 1;
 const TOOL_CALL = "call_1";
-const TWO_REFRESHES = 2;
 const NO_TOOL_SPANS = 0;
 const SESSION_ID = "2".repeat(16);
-const CREDENTIAL_SECRET = "test_tracer_credential_secret";
-const REFRESHED_SECRET = "test_tracer_refreshed_secret";
 const TRACING = {
   sessionId: SESSION_ID,
-  secrets: [] as readonly string[],
-  refreshSecrets: async (): Promise<readonly string[]> => [],
-  processes: { take: () => undefined, takeTimeout: () => undefined },
   promptOf: (): TurnPrompt | null => null,
 };
 const MODEL = "glm-test-model";
 const OUTCOME_OK = "ok";
-const OUTCOME_ERROR = "error";
 const RATE_LIMITED = "rate_limited";
 const EFFECTIVE_CONFIGURATION = {
   agent_provider: "zai",
@@ -176,37 +168,57 @@ function recorder() {
   return { records, spans: new SpanRecorder(CLAIM, WORKER, sink) };
 }
 
-function scriptedSession() {
-  const entries: SessionEntry[] = [];
-  let listener: (event: unknown) => void = () => {};
-  let unsubscribed = 0;
-  const session = {
-    subscribe: (next: (event: unknown) => void) => {
-      listener = next;
-      return () => {
-        unsubscribed += 1;
-      };
-    },
-    sessionManager: {
-      getEntryCount: () => entries.length,
-      getEntries: () => entries,
-    },
-  } as unknown as AgentSession;
+function entryIdOf(index: number): string {
+  return index.toString(16).padStart(8, "0");
+}
+
+function scriptedTrace(tracing: typeof TRACING = TRACING) {
+  const { records, spans } = recorder();
+  const trace = traceAgent(spans, TRACED_AGENT, tracing);
+  let count = 0;
   return {
-    session,
-    emit: (event: unknown) => listener(event),
+    records,
+    spans,
+    stop: () => trace.stop(),
+    emit: (event: AgentEvent) => trace.observe(event),
     append: (fields: Record<string, unknown> = {}) => {
-      const id = (entries.length + 1).toString(16).padStart(8, "0");
-      entries.push({
-        type: "custom",
-        customType: "x",
-        id,
-        parentId: entries.at(-1)?.id ?? null,
-        timestamp: "2026-01-02T03:04:05.000Z",
-        ...fields,
-      } as SessionEntry);
+      count += 1;
+      const id = entryIdOf(count);
+      trace.observe({
+        type: AgentEventType.Entry,
+        entry: {
+          type: "custom",
+          customType: "x",
+          id,
+          parentId: count === ONE_ENTRY ? null : entryIdOf(count - ONE_ENTRY),
+          timestamp: "2026-01-02T03:04:05.000Z",
+          ...fields,
+        } as SessionEntry,
+      });
+      return id;
     },
-    unsubscribed: () => unsubscribed,
+  };
+}
+
+function reply(
+  scripted: ReturnType<typeof scriptedTrace>,
+  message: Record<string, unknown>,
+): string {
+  const entryId = scripted.append({ type: "message", message });
+  scripted.emit({
+    type: AgentEventType.MessageEnd,
+    role: AgentMessageRole.Assistant,
+    entryId,
+  });
+  return entryId;
+}
+
+function turnEnd(stopReason: string): AgentEvent {
+  return {
+    type: AgentEventType.TurnEnd,
+    turn: 1,
+    usage: assistantMessage().usage as never,
+    stopReason,
   };
 }
 
@@ -488,40 +500,34 @@ test("the digests of the repositories skip a repository with no environment", ()
 });
 
 test("the agent tracer writes a turn and its tool call without a text", () => {
-  const { records, spans } = recorder();
-  const scripted = scriptedSession();
-  traceAgent(scripted.session, spans, TRACED_AGENT, TRACING);
-  scripted.emit({ type: "turn_start" });
-  scripted.emit({
-    type: "tool_execution_start",
-    toolCallId: TOOL_CALL,
-    toolName: "bash",
-    args: { command: "npm test" },
-  });
-  scripted.emit({
-    type: "tool_execution_end",
-    toolCallId: TOOL_CALL,
-    toolName: "bash",
-    result: { content: [{ type: "text", text: "1 passed" }] },
-    isError: false,
-  });
-  scripted.append({
-    type: "message",
-    message: assistantMessage(),
-  });
-  scripted.emit({
-    type: "turn_end",
-    message: assistantMessage({
+  const scripted = scriptedTrace();
+  const { records } = scripted;
+  scripted.emit({ type: AgentEventType.TurnStart, turn: 1 });
+  const entryId = reply(
+    scripted,
+    assistantMessage({
       responseModel: "glm-served",
       durationMs: MESSAGE_DURATION_MS,
     }),
-    toolResults: [],
+  );
+  scripted.emit({
+    type: AgentEventType.ToolStart,
+    toolCallId: TOOL_CALL,
+    name: "bash",
+    entryId,
   });
+  scripted.emit({
+    type: AgentEventType.ToolEnd,
+    toolCallId: TOOL_CALL,
+    name: "bash",
+    isError: false,
+  });
+  scripted.emit(turnEnd("stop"));
   const turnStart = startOf(records, SpanOperation.Turn);
-  const turnEnd = endOf(records, SpanOperation.Turn);
+  const turnEndRecord = endOf(records, SpanOperation.Turn);
   const toolStart = startOf(records, SpanOperation.Tool);
   const toolEnd = endOf(records, SpanOperation.Tool);
-  assert.equal(toolStart?.parent_span_id, turnEnd?.span_id);
+  assert.equal(toolStart?.parent_span_id, turnEndRecord?.span_id);
   assert.deepEqual(turnStart?.attributes, {
     "kanthord.agent.name": TRACED_AGENT.agent_name,
     "kanthord.agent.chain_position": 0,
@@ -534,8 +540,8 @@ test("the agent tracer writes a turn and its tool call without a text", () => {
     "kanthord.agent_enablement.id": ENABLEMENT_ID,
     ...identityOf(turnStart?.attributes),
   });
-  assert.equal(turnEnd?.status, SpanStatus.Ok);
-  assert.deepEqual(turnEnd?.attributes, {
+  assert.equal(turnEndRecord?.status, SpanStatus.Ok);
+  assert.deepEqual(turnEndRecord?.attributes, {
     "gen_ai.response.model": "glm-served",
     "gen_ai.provider.name": "zai",
     "gen_ai.usage.input_tokens": INPUT_TOKENS + CACHE_READ + CACHE_WRITE,
@@ -544,7 +550,7 @@ test("the agent tracer writes a turn and its tool call without a text", () => {
     "gen_ai.usage.cache_creation.input_tokens": CACHE_WRITE,
     "kanthord.usage.cost_usd": COST_USD,
     "gen_ai.response.finish_reasons": ["stop"],
-    "kanthord.session.entry_id": "00000001",
+    "kanthord.session.entry_id": entryId,
     "kanthord.turn.model_duration_ms": MESSAGE_DURATION_MS,
   });
   assert.deepEqual(toolStart?.attributes, {
@@ -552,6 +558,7 @@ test("the agent tracer writes a turn and its tool call without a text", () => {
     "gen_ai.conversation.id": SESSION_ID,
     "gen_ai.tool.name": "bash",
     "gen_ai.tool.call.id": TOOL_CALL,
+    "kanthord.session.entry_id": entryId,
     ...identityOf(toolStart?.attributes),
   });
   assert.deepEqual(names(toolEnd?.attributes), TOOL_END_ATTRIBUTES);
@@ -562,6 +569,20 @@ test("the agent tracer writes a turn and its tool call without a text", () => {
     assert.deepEqual(span.text_ids ?? [], []);
 });
 
+test("a reply with no duration of its own ends the turn with no model duration", () => {
+  const scripted = scriptedTrace();
+  scripted.emit({ type: AgentEventType.TurnStart, turn: 1 });
+  reply(scripted, assistantMessage());
+  scripted.emit(turnEnd("stop"));
+  const end = endOf(scripted.records, SpanOperation.Turn);
+  assert.equal(end?.status, SpanStatus.Ok);
+  assert.equal(
+    end?.attributes !== undefined &&
+      "kanthord.turn.model_duration_ms" in end.attributes,
+    false,
+  );
+});
+
 const TURN_PROMPT: TurnPrompt = {
   template: PromptTemplate.Repair,
   template_digest: "a".repeat(64),
@@ -569,14 +590,9 @@ const TURN_PROMPT: TurnPrompt = {
 };
 
 test("a turn start holds the prompt facts that promptOf answers", () => {
-  const { records, spans } = recorder();
-  const scripted = scriptedSession();
-  traceAgent(scripted.session, spans, TRACED_AGENT, {
-    ...TRACING,
-    promptOf: () => TURN_PROMPT,
-  });
-  scripted.emit({ type: "turn_start" });
-  const attributes = startOf(records, SpanOperation.Turn)?.attributes;
+  const scripted = scriptedTrace({ ...TRACING, promptOf: () => TURN_PROMPT });
+  scripted.emit({ type: AgentEventType.TurnStart, turn: 1 });
+  const attributes = startOf(scripted.records, SpanOperation.Turn)?.attributes;
   assert.equal(attributes?.["kanthord.prompt.template"], TURN_PROMPT.template);
   assert.equal(
     attributes?.["kanthord.prompt.template.digest"],
@@ -589,18 +605,14 @@ test("a turn start holds the prompt facts that promptOf answers", () => {
 });
 
 test("a turn error ends with the provider failure code and no text", () => {
-  const { records, spans } = recorder();
-  const scripted = scriptedSession();
-  traceAgent(scripted.session, spans, TRACED_AGENT, TRACING);
-  scripted.emit({ type: "turn_start" });
-  scripted.emit({
-    type: "turn_end",
-    message: assistantMessage({
-      stopReason: "error",
-      errorMessage: "429 rate limit",
-    }),
-    toolResults: [],
-  });
+  const scripted = scriptedTrace();
+  const { records } = scripted;
+  scripted.emit({ type: AgentEventType.TurnStart, turn: 1 });
+  reply(
+    scripted,
+    assistantMessage({ stopReason: "error", errorMessage: "429 rate limit" }),
+  );
+  scripted.emit(turnEnd("error"));
   const end = endOf(records, SpanOperation.Turn);
   assert.equal(end?.status, SpanStatus.Error);
   assert.equal(end?.attributes?.["error.type"], RATE_LIMITED);
@@ -608,99 +620,6 @@ test("a turn error ends with the provider failure code and no text", () => {
     "error",
   ]);
   assert.deepEqual(textRecordsOf(records), []);
-});
-
-const BASH_PID = 4242;
-const REQUESTED_TIMEOUT_MS = 3600000;
-const APPLIED_TIMEOUT_MS = 599000;
-
-function timeoutEnd(timeout: ToolTimeout | undefined) {
-  const { records, spans } = recorder();
-  const scripted = scriptedSession();
-  const pending = new Map(timeout === undefined ? [] : [[TOOL_CALL, timeout]]);
-  traceAgent(scripted.session, spans, TRACED_AGENT, {
-    ...TRACING,
-    processes: {
-      take: () => undefined,
-      takeTimeout: (toolCallId: string) => {
-        const recorded = pending.get(toolCallId);
-        pending.delete(toolCallId);
-        return recorded;
-      },
-    },
-  });
-  scripted.emit({ type: "turn_start" });
-  scripted.emit({
-    type: "tool_execution_start",
-    toolCallId: TOOL_CALL,
-    toolName: "bash",
-    args: {},
-  });
-  scripted.emit({
-    type: "tool_execution_end",
-    toolCallId: TOOL_CALL,
-    toolName: "bash",
-    result: { content: [{ type: "text", text: "ok" }] },
-    isError: false,
-  });
-  assert.equal(pending.has(TOOL_CALL), false);
-  return endOf(records, SpanOperation.Tool)?.attributes ?? {};
-}
-
-test("a bash call with a requested and a cut timeout records both values", () => {
-  const attributes = timeoutEnd({
-    requestedMs: REQUESTED_TIMEOUT_MS,
-    appliedMs: APPLIED_TIMEOUT_MS,
-  });
-  assert.equal(
-    attributes["kanthord.tool.timeout.requested_ms"],
-    REQUESTED_TIMEOUT_MS,
-  );
-  assert.equal(
-    attributes["kanthord.tool.timeout.applied_ms"],
-    APPLIED_TIMEOUT_MS,
-  );
-});
-
-function bashProcessEnd(killed: boolean) {
-  const { records, spans } = recorder();
-  const scripted = scriptedSession();
-  const ended = new Map([[TOOL_CALL, { pid: BASH_PID, killed }]]);
-  traceAgent(scripted.session, spans, TRACED_AGENT, {
-    ...TRACING,
-    processes: {
-      take: (toolCallId: string) => {
-        const bashProcess = ended.get(toolCallId);
-        ended.delete(toolCallId);
-        return bashProcess;
-      },
-      takeTimeout: () => undefined,
-    },
-  });
-  scripted.emit({ type: "turn_start" });
-  scripted.emit({
-    type: "tool_execution_start",
-    toolCallId: TOOL_CALL,
-    toolName: "bash",
-    args: {},
-  });
-  scripted.emit({
-    type: "tool_execution_end",
-    toolCallId: TOOL_CALL,
-    toolName: "bash",
-    result: { content: [{ type: "text", text: "Command timed out" }] },
-    isError: killed,
-  });
-  assert.equal(ended.has(TOOL_CALL), false);
-  return endOf(records, SpanOperation.Tool)?.attributes ?? {};
-}
-
-test("a bash call that the timeout or the abort ended records its process and the kill", () => {
-  const attributes = bashProcessEnd(true);
-  assert.equal(attributes["process.pid"], BASH_PID);
-  assert.equal(attributes["process.group_leader.pid"], BASH_PID);
-  assert.equal(attributes["kanthord.tool.killed"], true);
-  assert.equal(attributes["kanthord.tool.outcome"], OUTCOME_ERROR);
 });
 
 test("a text split never cuts a surrogate pair", () => {
@@ -718,20 +637,17 @@ test("a text split never cuts a surrogate pair", () => {
 });
 
 test("a tracer fault is counted and never thrown", () => {
-  const { records, spans } = recorder();
-  const scripted = scriptedSession();
-  const { session } = scripted;
-  const listener = scripted.emit;
-  traceAgent(session, spans, TRACED_AGENT, TRACING);
-  listener({ type: "turn_start" });
-  listener({ type: "tool_execution_start", toolCallId: "", toolName: "bash" });
-  assert.doesNotThrow(() =>
-    listener({
-      type: "turn_end",
-      message: { role: "assistant", content: [] },
-      toolResults: [],
-    }),
-  );
+  const scripted = scriptedTrace();
+  const { records, spans } = scripted;
+  scripted.emit({ type: AgentEventType.TurnStart, turn: 1 });
+  scripted.emit({
+    type: AgentEventType.ToolStart,
+    toolCallId: "",
+    name: "bash",
+    entryId: entryIdOf(1),
+  });
+  reply(scripted, { role: "assistant", content: [] });
+  assert.doesNotThrow(() => scripted.emit(turnEnd("stop")));
   assert.equal(spans.faultCount(), ONE_FAULT);
   assert.equal(
     spanRecords(records).filter(
@@ -742,15 +658,12 @@ test("a tracer fault is counted and never thrown", () => {
 });
 
 test("the tracer sends each entry once, in order, from sequence 1", () => {
-  const { records, spans } = recorder();
-  const scripted = scriptedSession();
-  traceAgent(scripted.session, spans, TRACED_AGENT, TRACING);
+  const scripted = scriptedTrace();
+  const { records, spans } = scripted;
   scripted.append();
-  scripted.emit({ type: "turn_start" });
+  scripted.emit({ type: AgentEventType.TurnStart, turn: 1 });
   scripted.append();
   scripted.append();
-  scripted.emit({ type: "message_end" });
-  scripted.emit({ type: "message_end" });
   const sent = entryRecords(records);
   assert.deepEqual(
     sent.map((record) => record.sequence),
@@ -765,33 +678,29 @@ test("the tracer sends each entry once, in order, from sequence 1", () => {
   assert.equal(spans.faultCount(), NO_SENT);
 });
 
-test("the returned function sends the entry that pi appended after the last event", () => {
-  const { records, spans } = recorder();
-  const scripted = scriptedSession();
-  const stop = traceAgent(scripted.session, spans, TRACED_AGENT, TRACING);
+test("the returned function answers the count of the sent entries and sends no entry after it", () => {
+  const scripted = scriptedTrace();
+  const { records } = scripted;
   scripted.append();
-  scripted.emit({ type: "message_end" });
   scripted.append();
-  assert.equal(entryRecords(records).length, ONE_ENTRY);
-  assert.equal(stop(), TWO_ENTRIES);
-  assert.deepEqual(
-    entryRecords(records).map((record) => record.sequence),
-    [1, 2],
-  );
+  assert.equal(entryRecords(records).length, TWO_ENTRIES);
+  assert.equal(scripted.stop(), TWO_ENTRIES);
+  scripted.append();
+  assert.equal(entryRecords(records).length, TWO_ENTRIES);
+  assert.equal(scripted.stop(), TWO_ENTRIES);
 });
 
 test("the returned function ends the open tool and turn with Error and stopped, once", () => {
-  const { records, spans } = recorder();
-  const scripted = scriptedSession();
-  const stop = traceAgent(scripted.session, spans, TRACED_AGENT, TRACING);
-  scripted.emit({ type: "turn_start" });
+  const scripted = scriptedTrace();
+  const { records } = scripted;
+  scripted.emit({ type: AgentEventType.TurnStart, turn: 1 });
   scripted.emit({
-    type: "tool_execution_start",
+    type: AgentEventType.ToolStart,
     toolCallId: "call_1",
-    toolName: "bash",
-    args: {},
+    name: "bash",
+    entryId: entryIdOf(1),
   });
-  assert.equal(stop(), NO_SENT);
+  assert.equal(scripted.stop(), NO_SENT);
   const ends = spanRecords(records).filter((record) => record.end_time);
   assert.deepEqual(
     ends.map((record) => record.operation),
@@ -803,27 +712,22 @@ test("the returned function ends the open tool and turn with Error and stopped, 
   }
   const written = records.length;
   scripted.append();
-  assert.equal(stop(), NO_SENT);
+  assert.equal(scripted.stop(), NO_SENT);
   assert.equal(records.length, written);
-  assert.equal(scripted.unsubscribed(), ONE_UNSUBSCRIBE);
 });
 
 test("a stop during a tool call ends the turn with stopped and the usage of its finished reply", () => {
-  const { records, spans } = recorder();
-  const scripted = scriptedSession();
-  const stop = traceAgent(scripted.session, spans, TRACED_AGENT, TRACING);
-  scripted.emit({ type: "turn_start" });
+  const scripted = scriptedTrace();
+  const { records } = scripted;
+  scripted.emit({ type: AgentEventType.TurnStart, turn: 1 });
+  const entryId = reply(scripted, assistantMessage({ stopReason: "toolUse" }));
   scripted.emit({
-    type: "message_end",
-    message: assistantMessage({ stopReason: "toolUse" }),
-  });
-  scripted.emit({
-    type: "tool_execution_start",
+    type: AgentEventType.ToolStart,
     toolCallId: TOOL_CALL,
-    toolName: "bash",
-    args: {},
+    name: "bash",
+    entryId,
   });
-  stop();
+  scripted.stop();
   const tool = endOf(records, SpanOperation.Tool);
   assert.equal(tool?.status, SpanStatus.Error);
   assert.deepEqual(tool?.attributes, { "error.type": AgentErrorType.Stopped });
@@ -846,69 +750,11 @@ test("a stop during a tool call ends the turn with stopped and the usage of its 
   assert.equal(turn?.attributes?.["kanthord.usage.cost_usd"], COST_USD);
 });
 
-test("a credential secret in a tool result reaches the sink as the tracer marker", () => {
-  const { records, spans } = recorder();
-  const scripted = scriptedSession();
-  traceAgent(scripted.session, spans, TRACED_AGENT, {
-    ...TRACING,
-    secrets: [CREDENTIAL_SECRET],
-  });
-  scripted.append({
-    type: "message",
-    message: {
-      role: "toolResult",
-      toolCallId: "call_1",
-      toolName: "bash",
-      isError: false,
-      content: [{ type: "text", text: `token ${CREDENTIAL_SECRET}` }],
-    },
-  });
-  scripted.emit({ type: "message_end" });
-  const [record] = entryRecords(records);
-  assert.equal(record?.tool_call_id, TOOL_CALL);
-  assert.ok(!JSON.stringify(records).includes(CREDENTIAL_SECRET));
-  assert.ok(
-    JSON.stringify(record?.entry).includes(
-      `token ${tracerMarker(SensitiveRule.LlmCredential)}`,
-    ),
-  );
-});
-
-test("a turn start refreshes the secrets and a rejection keeps the old list", async () => {
-  const { records, spans } = recorder();
-  const scripted = scriptedSession();
-  const refreshes: (() => Promise<readonly string[]>)[] = [
-    async () => [REFRESHED_SECRET],
-    async () => {
-      throw new Error("refresh failed");
-    },
-  ];
-  let calls = 0;
-  traceAgent(scripted.session, spans, TRACED_AGENT, {
-    ...TRACING,
-    secrets: [CREDENTIAL_SECRET],
-    refreshSecrets: () => refreshes[calls++]!(),
-  });
-  scripted.emit({ type: "turn_start" });
-  await new Promise((resolve) => setImmediate(resolve));
-  scripted.emit({ type: "turn_start" });
-  await new Promise((resolve) => setImmediate(resolve));
-  scripted.append({ data: `a ${REFRESHED_SECRET} b ${CREDENTIAL_SECRET}` });
-  scripted.emit({ type: "message_end" });
-  assert.equal(calls, TWO_REFRESHES);
-  assert.ok(!JSON.stringify(records).includes(REFRESHED_SECRET));
-  assert.ok(!JSON.stringify(records).includes(CREDENTIAL_SECRET));
-  const marker = tracerMarker(SensitiveRule.LlmCredential);
-  assert.ok(JSON.stringify(records).includes(`a ${marker} b ${marker}`));
-});
-
 test("an entry with an invalid identity is skipped and counted as a fault", () => {
-  const { records, spans } = recorder();
-  const scripted = scriptedSession();
-  traceAgent(scripted.session, spans, TRACED_AGENT, TRACING);
+  const scripted = scriptedTrace();
+  const { records, spans } = scripted;
   scripted.append({ id: "BAD ID" });
   scripted.append({ parentId: null });
-  scripted.emit({ type: "message_end" });
   assert.deepEqual(
     entryRecords(records).map((record) => record.sequence),
     [2],

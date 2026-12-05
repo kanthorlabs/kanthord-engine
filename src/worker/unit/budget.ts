@@ -9,6 +9,20 @@ import { BudgetLimit } from "../../scheduler/contract.ts";
 
 const BUDGET_FLOOR = 0;
 export { COMMAND_LIMIT_MS } from "../../agent/tool-table.ts";
+
+export interface BudgetInput {
+  created_at: number;
+  expired_at: number;
+  resource_budget: ResourceBudgetInput;
+}
+
+export interface ResourceBudgetInput {
+  turns?: number;
+  wall_time_ms: number;
+}
+
+export type TurnCount = (turn: number) => void;
+
 export class ExecutionBudget {
   private readonly deadline: number;
   private readonly expiredAt: number;
@@ -19,11 +33,7 @@ export class ExecutionBudget {
   private readonly agents = new Set<CancellationContext>();
   private deadlineReached = false;
 
-  constructor(input: {
-    created_at: number;
-    expired_at: number;
-    resource_budget: { turns?: number; wall_time_ms: number };
-  }) {
+  constructor(input: BudgetInput) {
     assert.ok(
       Number.isSafeInteger(input.created_at) &&
         Number.isSafeInteger(input.expired_at),
@@ -58,11 +68,16 @@ export class ExecutionBudget {
   wallDeadlineReached(): void {
     this.deadlineReached = true;
   }
-  turnEnded(): void {
-    assert.ok(Number.isSafeInteger(this.endedTurns));
-    assert.ok(this.endedTurns >= BUDGET_FLOOR);
-    this.endedTurns++;
-    if (this.exhausted()) for (const context of this.agents) context.cancel();
+  turnCount(): TurnCount {
+    const opened = this.endedTurns;
+    return (turn) => {
+      assert.ok(Number.isSafeInteger(turn) && turn >= BUDGET_FLOOR);
+      this.endedTurns = opened + turn;
+    };
+  }
+  remainingTurns(): number | undefined {
+    if (this.turns === undefined) return undefined;
+    return Math.max(BUDGET_FLOOR, this.turns - this.endedTurns);
   }
   endedTurnCount(): number {
     return this.endedTurns;

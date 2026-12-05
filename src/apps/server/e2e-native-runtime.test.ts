@@ -473,7 +473,6 @@ test(
         modelRuntimeFactory: scriptedModelRuntime(provider),
         knownSecrets: agentSecrets,
         budget: agentBudget,
-        hostHome,
         scratchDirectory: temporary(t),
       }),
       request: workspaceRequest(
@@ -481,7 +480,6 @@ test(
         x.execution,
         prepared.directory,
       ),
-      knownSecrets: agentSecrets,
       budget: agentBudget,
       context: background,
     });
@@ -490,11 +488,10 @@ test(
       "E07.5 layered inference and execution credentials",
       async () => {
         const work = renderWorkPrompt(SHIPPED_TEMPLATES, runtimeX.revision);
-        const turns = t.mock.method(agent.budget, "turnEnded");
         await agent.prompt(work);
         assert.ok(existsSync(join(prepared.directory, "hello.txt")));
         assert.equal(provider.calls.length, THREE_CALLS);
-        assert.equal(turns.mock.callCount(), THREE_CALLS);
+        assert.equal(agent.budget.endedTurnCount(), THREE_CALLS);
         for (const call of provider.calls) {
           assert.equal(call.apiKey, SECRET);
           assert.ok(
@@ -659,22 +656,19 @@ test(
           modelRuntimeFactory: scriptedModelRuntime(fake),
           knownSecrets: labAgentSecrets,
           budget: labAgentBudget,
-          hostHome,
           scratchDirectory: temporary(t),
         }),
         request: workspaceRequest(runtimeY.setup, y.execution, lab.directory),
-        knownSecrets: labAgentSecrets,
         budget: labAgentBudget,
         context: background,
       });
       try {
-        const turns = t.mock.method(labAgent.budget, "turnEnded");
         await labAgent.prompt(
           renderWorkPrompt(SHIPPED_TEMPLATES, runtimeY.revision),
         );
         assert.equal(labAgent.budget.exhausted(), true);
         assert.equal(fake.calls.length, SINGLE_CALL);
-        assert.equal(turns.mock.callCount(), SINGLE_TURN);
+        assert.equal(labAgent.budget.endedTurnCount(), SINGLE_TURN);
       } finally {
         await labAgent.close();
         root.release(root.nodeKey(y.execution.node_id), WorkspaceKind.Node);

@@ -21,6 +21,7 @@ import {
   rangeLog,
 } from "./local-git.ts";
 import { implementRepositoriesOf, type StepsState } from "./steps-implement.ts";
+import type { WorkspaceParts } from "./judgement.ts";
 import { mergedBranchesOf } from "./setup-repository.ts";
 import type { WorkspaceCheckout } from "./workspace-layout.ts";
 import { type ImplementPorts, PortResultKind } from "./foundry-ports.ts";
@@ -64,6 +65,10 @@ export interface ConflictPrompt {
   directory: string;
   base_branch: string;
   base_changes?: string;
+}
+
+function basePart(parts: WorkspaceParts, changes: string): string {
+  return changes ? parts.partFile(changes) : NO_TEXT;
 }
 
 export function conflictInstruction(
@@ -195,10 +200,11 @@ async function conflictTurn(
     templateUses(templates[PromptTemplate.Conflict], BASE_CHANGES)
       ? {
           ...prompt,
-          base_changes: await withinGit(
-            state.ports.telemetry,
-            GitStep.MergeBase,
-            () => baseChanges(state, turn),
+          base_changes: basePart(
+            state.agent,
+            await withinGit(state.ports.telemetry, GitStep.MergeBase, () =>
+              baseChanges(state, turn),
+            ),
           ),
         }
       : prompt,

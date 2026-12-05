@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { execFileSync } from "node:child_process";
 import { renderTemplate } from "../../agent/prompt-templates.ts";
 import { PromptTemplate } from "../../agent/contract.ts";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { simpleGit } from "simple-git";
 import { background } from "../../kernel/context.ts";
 import { temporary } from "../../kernel/test-support.ts";
@@ -522,6 +528,21 @@ function conflictPromptOf(provider: { calls: { messages: unknown[] }[] }) {
   return found;
 }
 
+const BASE_CHANGES_FILE = /The file `([^`]+)` holds the base branch change/;
+const PART_FILE_MODE = 0o600;
+const MODE_BITS = 0o777;
+const SCRATCH_TMP = "tmp";
+
+function baseChangesOf(prompt: string): string {
+  const [, path] = prompt.match(BASE_CHANGES_FILE) ?? [];
+  assert.ok(path, prompt);
+  assert.equal(basename(dirname(path)), SCRATCH_TMP);
+  assert.equal(statSync(path).mode & MODE_BITS, PART_FILE_MODE);
+  const changes = readFileSync(path, "utf8");
+  assert.equal(prompt.includes(changes), false);
+  return changes;
+}
+
 async function baseAdvance(
   bare: string,
   t: TestContext,
@@ -537,7 +558,7 @@ async function baseAdvance(
   await git.push("origin", "main");
 }
 
-test("the shipped Conflict template holds the base-side log and diff of each conflicted file and of no other file", async (t) => {
+test("L6-U15: the shipped Conflict template names the file in tmp/ of the scratch directory that holds the base-side log and diff of each conflicted file and of no other file", async (t) => {
   const { h, web, webBare } = await fixture(t, [fauxAssistantMessage("done")]);
   for (const file of [CONFLICT_FILE, SECOND_FILE])
     writeFileSync(join(web.directory, file), NODE_SIDE);
@@ -555,13 +576,15 @@ test("the shipped Conflict template holds the base-side log and diff of each con
     ExecutionStop,
   );
   const prompt = conflictPromptOf(h.provider);
+  const changes = baseChangesOf(prompt);
   for (const file of [CONFLICT_FILE, SECOND_FILE]) {
-    assert.ok(prompt.includes(`## ${file}`));
-    assert.ok(prompt.includes(`+++ b/${file}`));
+    assert.ok(changes.includes(`## ${file}`));
+    assert.ok(changes.includes(`+++ b/${file}`));
   }
-  assert.ok(prompt.includes("base change of the files"));
-  assert.ok(prompt.includes(`+${BASE_SIDE}`));
-  assert.equal(prompt.includes(BASE_ONLY_FILE), false);
+  assert.ok(changes.includes("base change of the files"));
+  assert.ok(changes.includes(`+${BASE_SIDE}`));
+  assert.equal(changes.includes(BASE_ONLY_FILE), false);
+  assert.equal(prompt.includes(`+${BASE_SIDE}`), false);
 });
 
 test("the base-side changes of the shipped template stop on a line edge at the byte limit and state the cut", async (t) => {
@@ -580,8 +603,8 @@ test("the base-side changes of the shipped template stop on a line edge at the b
     refreshAtRelease(h, workerPorts(h.input, h.run)),
     ExecutionStop,
   );
-  const prompt = conflictPromptOf(h.provider);
-  const changes = prompt.slice(prompt.indexOf(`## ${CONFLICT_FILE}`));
+  const all = baseChangesOf(conflictPromptOf(h.provider));
+  const changes = all.slice(all.indexOf(`## ${CONFLICT_FILE}`));
   assert.ok(Buffer.byteLength(changes) <= BASE_CHANGES_MAX_BYTES);
   assert.ok(changes.endsWith(`\n${BASE_CHANGES_CUT}`));
   const lines = changes.split("\n");
@@ -708,10 +731,10 @@ test("pathspec magic in a conflicted file name selects only that file for the ba
     ExecutionStop,
   );
   assert.deepEqual((h as StepsState).conflictOwners, ["task_conflicted"]);
-  const prompt = conflictPromptOf(h.provider);
-  for (const file of PATHSPEC_FILES) assert.ok(prompt.includes(`## ${file}`));
-  assert.equal(prompt.includes(OTHER_BASE_FILE), false);
-  assert.equal(prompt.includes(GLOB_MATCH), false);
+  const changes = baseChangesOf(conflictPromptOf(h.provider));
+  for (const file of PATHSPEC_FILES) assert.ok(changes.includes(`## ${file}`));
+  assert.equal(changes.includes(OTHER_BASE_FILE), false);
+  assert.equal(changes.includes(GLOB_MATCH), false);
 });
 
 test("a non-ASCII conflicted file name reaches the conflict list, the marker check, the base-side changes and the owner log as the real name", async (t) => {
@@ -743,9 +766,10 @@ test("a non-ASCII conflicted file name reaches the conflict list, the marker che
   assert.equal((h as StepsState).openMerge?.resolved, true);
   assert.deepEqual((h as StepsState).conflictOwners, [h.input.claim.node_id]);
   const prompt = conflictPromptOf(h.provider);
+  const changes = baseChangesOf(prompt);
   assert.ok(prompt.includes(`: ${NON_ASCII_FILE}.`));
-  assert.ok(prompt.includes(`## ${NON_ASCII_FILE}`));
-  assert.ok(prompt.includes(`+++ b/${NON_ASCII_FILE}`));
+  assert.ok(changes.includes(`## ${NON_ASCII_FILE}`));
+  assert.ok(changes.includes(`+++ b/${NON_ASCII_FILE}`));
 });
 
 test("the base-side cut counts bytes, not UTF-16 units, for multibyte lines", async (t) => {
@@ -761,8 +785,8 @@ test("the base-side cut counts bytes, not UTF-16 units, for multibyte lines", as
     refreshAtRelease(h, workerPorts(h.input, h.run)),
     ExecutionStop,
   );
-  const prompt = conflictPromptOf(h.provider);
-  const changes = prompt.slice(prompt.indexOf(`## ${CONFLICT_FILE}`));
+  const all = baseChangesOf(conflictPromptOf(h.provider));
+  const changes = all.slice(all.indexOf(`## ${CONFLICT_FILE}`));
   assert.ok(Buffer.byteLength(changes) <= BASE_CHANGES_MAX_BYTES);
   assert.ok(changes.length < Buffer.byteLength(changes));
   assert.ok(changes.endsWith(`\n${BASE_CHANGES_CUT}`));
@@ -805,10 +829,10 @@ test("a modify/delete and an add/add conflict give the base-side deletion and ad
     [TWO_FILES],
   );
   assert.deepEqual((h as StepsState).conflictOwners, [h.input.claim.node_id]);
-  const prompt = conflictPromptOf(h.provider);
-  assert.ok(prompt.includes("deleted file mode"));
-  assert.ok(prompt.includes("new file mode"));
-  assert.ok(prompt.includes(`## ${SECOND_FILE}`));
+  const changes = baseChangesOf(conflictPromptOf(h.provider));
+  assert.ok(changes.includes("deleted file mode"));
+  assert.ok(changes.includes("new file mode"));
+  assert.ok(changes.includes(`## ${SECOND_FILE}`));
 });
 
 const MARKERLESS_FILE = "markerless.bin";

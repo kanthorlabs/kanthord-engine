@@ -3,6 +3,7 @@ import {
   type ExecutionCtx,
   type FoundryIo,
   type FoundryStep,
+  type StopCode,
 } from "./chain.ts";
 import { namedCheckouts } from "./environment-setup.ts";
 import {
@@ -23,6 +24,13 @@ import {
 
 type OpenKeys = "claim" | "setup" | "reviewWorkspace";
 
+const OPEN_STOPS: readonly StopCode[] = [
+  "operation_failed",
+  "operation_failed/agent.start_refused",
+  "operation_failed/agent.secret_refused",
+  "operation_failed/agent.internal",
+];
+
 export const agentOpenImplement: FoundryStep<
   unknown,
   "claim" | "setup" | "workspace",
@@ -35,7 +43,8 @@ export const agentOpenImplement: FoundryStep<
   deadline: DeadlineKind.Work,
   reads: ["claim", "setup", "workspace"],
   writes: ["agent"],
-  stops: ["operation_failed"],
+  stops: OPEN_STOPS,
+  note: "budget end",
   run(ctx, scope, io) {
     return stopsReturned(scope, async () => {
       const opened = await io.ports.agent.open(
@@ -95,7 +104,7 @@ export const agentOpenExamine: FoundryStep<
   deadline: DeadlineKind.Work,
   reads: ["claim", "setup", "reviewWorkspace"],
   writes: ["agent"],
-  stops: ["operation_failed"],
+  stops: OPEN_STOPS,
   note: "budget end after the open",
   run(ctx, scope, io) {
     return stopsReturned(scope, () =>

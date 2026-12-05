@@ -191,6 +191,7 @@ export function gatedAgent(
     commits: () => commits,
     lastText: () => agent.lastText(),
     completeReply: () => agent.completeReply(),
+    partFile: (part: string) => agent.partFile(part),
     abort: () => agent.abort(),
     closeTrace: (status) => agent.closeTrace(status),
     close: () => agent.close(),

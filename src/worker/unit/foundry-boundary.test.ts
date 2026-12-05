@@ -23,6 +23,7 @@ const FORBIDDEN_MODULES = [
   "src/kernel/handover.ts",
   "src/kernel/key-derivation.ts",
   "src/worker/unit/agent-port.ts",
+  "src/worker/unit/agent-open.ts",
   "src/worker/unit/native-method.ts",
   "src/worker/unit/model-runtime.ts",
   "src/worker/unit/method-clients.ts",

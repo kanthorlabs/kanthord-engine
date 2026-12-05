@@ -315,8 +315,17 @@ export interface JudgementIssue {
   message: string;
 }
 
-export type ParsedJudgement<T> =
-  { reply: T; issues: null } | { reply: null; issues: JudgementIssue[] };
+export interface JudgementReply<T> {
+  reply: T;
+  issues: null;
+}
+
+export interface RefusedJudgement {
+  reply: null;
+  issues: JudgementIssue[];
+}
+
+export type ParsedJudgement<T> = JudgementReply<T> | RefusedJudgement;
 
 export function parseJudgement<T extends z.ZodType>(
   text: string | undefined,
@@ -488,42 +497,57 @@ export function failedVerificationReport(
   return parts.join("\n\n");
 }
 
+export type WorkspaceParts = Pick<NativeAgent, "partFile">;
+
+export interface RevisionRun {
+  verification: Verification;
+  commands: readonly string[];
+  output: string;
+}
+
+function partPath(parts: WorkspaceParts, part: string): string {
+  return part ? parts.partFile(part) : "";
+}
+
+interface RevisionText {
+  run: RevisionRun;
+  parts: WorkspaceParts;
+  release: boolean;
+}
+
 function revisionInstruction(
   templates: PromptTemplates,
-  verification: Verification,
-  commands: readonly string[],
-  output: string,
-  release: boolean,
+  text: RevisionText,
 ): string {
+  const { run, parts, release } = text;
   return renderTemplate(templates, PromptTemplate.TaskRevision, {
-    rationale: failedVerificationRationale(verification, commands),
-    results: verification.results,
-    output,
+    rationale: failedVerificationRationale(run.verification, run.commands),
+    results: run.verification.results,
+    output: partPath(parts, run.output),
     release,
   });
 }
 
 export function taskRevisionInstruction(
   templates: PromptTemplates,
-  verification: Verification,
-  commands: readonly string[],
-  output: string,
+  run: RevisionRun,
+  parts: WorkspaceParts,
 ): string {
-  return revisionInstruction(templates, verification, commands, output, false);
+  return revisionInstruction(templates, { run, parts, release: false });
 }
 
 export function releaseRevisionInstruction(
   templates: PromptTemplates,
-  verification: Verification,
-  commands: readonly string[],
-  output: string,
+  run: RevisionRun,
+  parts: WorkspaceParts,
 ): string {
-  return revisionInstruction(templates, verification, commands, output, true);
+  return revisionInstruction(templates, { run, parts, release: true });
 }
 
 export function affectedRevisionInstruction(
   templates: PromptTemplates,
   failed: readonly AffectedRun[],
+  parts: WorkspaceParts,
 ): string {
   assert.ok(failed.length > NO_ITEMS);
   return renderTemplate(templates, PromptTemplate.TaskRevision, {
@@ -534,7 +558,7 @@ export function affectedRevisionInstruction(
       })
       .join(RATIONALE_SEPARATOR),
     results: failed.map((run) => run.head),
-    output: failed[FIRST_ENTRY]!.output,
+    output: partPath(parts, failed[FIRST_ENTRY]!.output),
     release: true,
   });
 }
@@ -569,25 +593,32 @@ export interface RevisionFinding {
   why: string;
 }
 
+export interface CriterionJudgement {
+  rationale: string;
+  findings: readonly RevisionFinding[];
+}
+
+function findingLine(finding: RevisionFinding): string {
+  return `- ${finding.id} (${finding.label}, round ${finding.round}) ${finding.name}: ${finding.description} fix: ${finding.fix} why: ${finding.why}`;
+}
+
 export function criterionRevisionInstruction(
   templates: PromptTemplates,
-  rationale: string,
-  findings: readonly RevisionFinding[] = [],
+  judgement: CriterionJudgement,
+  parts: WorkspaceParts,
 ): string {
+  const { rationale, findings } = judgement;
   assert.ok(rationale.trim());
   assert.ok(rationale.length);
   return renderTemplate(templates, PromptTemplate.CriterionRevision, {
     rationale,
-    findings: findings.map((finding) => ({
-      id: finding.id,
-      label: finding.label,
-      round: finding.round,
-      name: finding.name,
-      description: finding.description,
-      fix: finding.fix,
-      why: finding.why,
-    })),
+    findings: partPath(parts, findings.map(findingLine).join("\n")),
   });
+}
+
+export interface EvaluationRound {
+  number: number;
+  review_base: unknown;
 }
 
 export function evaluationInstruction(
@@ -600,7 +631,7 @@ export function evaluationInstruction(
     evidence: unknown;
     dependencies?: unknown;
     affected: unknown;
-    round: { number: number; review_base: unknown };
+    round: EvaluationRound;
     priorFindings: readonly Finding[];
   },
 ): string {

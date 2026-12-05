@@ -9,6 +9,7 @@ const STOPS: readonly StopCode[] = [
   "operation_failed/worker.turn.*",
   "operation_failed/worker.git.commit_failed",
   "operation_failed/worker.merge.markers_left",
+  "operation_failed/agent.secret_refused",
   "provider_failed",
 ];
 const NOTE =

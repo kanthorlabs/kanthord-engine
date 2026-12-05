@@ -63,6 +63,7 @@ import {
   enableCoveringAgents,
   gatewayFixture,
   humanCaller,
+  pinProcessPiDirectory,
   provisionRepositoryCredentials,
 } from "./test-support.ts";
 import { threadEnvironment } from "./thread-driver.ts";
@@ -321,6 +322,7 @@ class ModelThreadDriver implements SlotDriver, UnitHost {
   }
 
   launch(launch: SlotLaunch): SlotInstance {
+    pinProcessPiDirectory();
     const unit = new ModelUnit(launch, this);
     const name = launch.instance.name;
     this.units.set(name, [...(this.units.get(name) ?? []), unit]);
@@ -329,17 +331,18 @@ class ModelThreadDriver implements SlotDriver, UnitHost {
 
   runtime(instanceName: string): ModelRuntimeFactory {
     const command = `until [ -e "${this.gates.path(instanceName)}" ]; do sleep ${GATE_POLL_SECONDS}; done; printf ${HELLO} > hello.txt`;
-    return (input) => {
-      this.agentRuns++;
-      return scriptedModelRuntime(
+    return (input) =>
+      scriptedModelRuntime(
         scriptedProvider([
-          fauxAssistantMessage(fauxToolCall(BASH, { command }), {
-            stopReason: TOOL_USE,
-          }),
+          () => {
+            this.agentRuns++;
+            return fauxAssistantMessage(fauxToolCall(BASH, { command }), {
+              stopReason: TOOL_USE,
+            });
+          },
           fauxAssistantMessage(DONE),
         ]),
       )(input);
-    };
   }
 
   record(line: string): void {

@@ -7,7 +7,6 @@ import type { ExecutionRun } from "./execution-run.ts";
 import {
   type AgentOpenRequest,
   type AgentPort,
-  type AgentSession,
   type CheckoutRef,
   type CommandTree,
   type CommonPorts,
@@ -37,7 +36,7 @@ import {
 import { GitStep, withinGit } from "./method-telemetry.ts";
 import type { NativeAgent } from "./native-agent-session.ts";
 import { readSetupRecord } from "./setup-record.ts";
-import { endedByBudget } from "./step-support.ts";
+import { openFailureOf } from "./agent-open.ts";
 import { mergedBranchesOf, repositoryOf } from "./setup-repository.ts";
 import type { HostInput } from "./chain-host.ts";
 import { PoolClass, prepareTree } from "./tree-pool.ts";
@@ -336,32 +335,13 @@ export interface AgentHost {
   open: AgentOpener;
 }
 
-async function openedNode(
-  host: AgentHost,
-  request: AgentOpenRequest,
-): Promise<PortResult<AgentSession>> {
-  try {
-    return ok(await host.open(request));
-  } catch (error) {
-    return host.run.failureOf(error);
-  }
-}
-
 export function agentOpenPort(host: AgentHost): AgentPort {
   return {
     async open(request) {
-      if (request.reviewWorkspace === null) return openedNode(host, request);
       try {
         return ok(await host.open(request));
       } catch (error) {
-        if (
-          endedByBudget(
-            { budget: host.budget, context: host.run.operationContext },
-            error,
-          )
-        )
-          return { kind: PortResultKind.BudgetEnd };
-        return host.run.failureOf(error);
+        return openFailureOf(host, error);
       }
     },
   };

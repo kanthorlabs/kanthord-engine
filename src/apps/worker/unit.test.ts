@@ -1,24 +1,40 @@
 import { addAbortListener } from "node:events";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { test, type TestContext } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { stringify } from "yaml";
 import type { Context } from "../../kernel/context.ts";
-import { requirePiTools, temporary } from "../../kernel/test-support.ts";
+import {
+  requirePiTools,
+  temporary,
+  temporaryDirectory,
+} from "../../kernel/test-support.ts";
 import { directories } from "../../kernel/xdg.ts";
 import { OperationResultType } from "../../kernel/operation.ts";
 import { packageVersion } from "../../kernel/version.ts";
 import { HttpStatus } from "../../kernel/http.ts";
 import { WorkPullKind } from "../../scheduler/contract.ts";
 import { installPiTools } from "../../agent/pi-tools.ts";
+import { PI_DIRECTORY_NAME, usePiDirectory } from "../../agent/pi.ts";
 import { hostToolSandbox, WorkerUnit } from "./unit.ts";
 import type { WorkerTransport } from "./transport.ts";
 import { testClaim } from "./test-support.ts";
-import { existsSync, mkdirSync, readFileSync, utimesSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+} from "node:fs";
 import { join } from "node:path";
 import { hostEnvironment } from "../../kernel/test-support.ts";
-import { runVerifications, WorkspaceRoot } from "../../worker/unit/index.ts";
+import {
+  EndReason,
+  runVerifications,
+  WorkspaceRoot,
+} from "../../worker/unit/index.ts";
+import type { ToolSandbox } from "../../agent/agent-contract.ts";
 import { spawnSync } from "node:child_process";
 import { createIdentity } from "../../kernel/identity.ts";
 import { InstanceCleanableKind } from "../../kernel/cleanup.ts";
@@ -43,6 +59,15 @@ import {
 } from "../../worker/unit/test-support.ts";
 
 const CLIENT_SECRET_BYTES = 32;
+const PI_ROOT = temporaryDirectory();
+const PI_DIRECTORY = join(PI_ROOT, PI_DIRECTORY_NAME);
+requirePiTools();
+installPiTools({ directory: PI_DIRECTORY });
+usePiDirectory(PI_DIRECTORY);
+after(() => rmSync(PI_ROOT, { recursive: true, force: true }));
+const START_REFUSED = "agent.start_refused";
+const OVERLAP_REASON = "tool_sandbox: an open place overlaps a denied place";
+const NO_REQUESTS = 0;
 const SETTLE_WAIT_MS = 50;
 const PENDING = "pending";
 const TOOL_DEADLINE_MS = 60000;
@@ -555,6 +580,7 @@ async function liveStopUnit(
     evaluation: boolean;
     release?: unknown;
     earlyOrder?: StopOrderEntry["reason"];
+    serverPlaces?: (env: NodeJS.ProcessEnv) => ToolSandbox;
   },
 ) {
   const h = await implementFixture(t, [task("a", "true")], []);
@@ -717,6 +743,9 @@ async function liveStopUnit(
     bindings: [{ transport, client_secret: secret }],
     directories: directoriesOf(env),
     env,
+    ...(options.serverPlaces === undefined
+      ? {}
+      : { server_places: options.serverPlaces(env) }),
     log: (line) => records.push(JSON.parse(line) as Record<string, unknown>),
     model_runtime_factory: scriptedModelRuntime(provider),
     repository_transport: {
@@ -746,7 +775,7 @@ async function liveStopUnit(
     resume.resolve();
     await unit.abandon();
   });
-  if (options.earlyOrder === undefined)
+  if (options.earlyOrder === undefined && options.serverPlaces === undefined)
     await Promise.race([
       entered.promise,
       running.then((error) => {
@@ -756,6 +785,7 @@ async function liveStopUnit(
   return {
     unit,
     running,
+    provider,
     resume: () => resume.resolve(),
     bare: h.bare,
     claim,
@@ -767,6 +797,28 @@ async function liveStopUnit(
     pulledAgain: pulledAgain.promise,
   };
 }
+
+test("a server credential place that holds the workspace reaches the session open, which refuses the start with agent.start_refused and sends no request", async (t) => {
+  const live = await liveStopUnit(t, {
+    evaluation: false,
+    serverPlaces: (env) => ({
+      credentialPlaces: [directories(env).state],
+      addedPlaces: [],
+    }),
+  });
+  await live.released;
+  const [release] = live.releases as {
+    stop: { reason: string; code: string | null; detail: string };
+  }[];
+  assert.ok(release);
+  assert.equal(release.stop.reason, EndReason.OperationFailed);
+  assert.equal(release.stop.code, START_REFUSED);
+  assert.equal(release.stop.detail, OVERLAP_REASON);
+  assert.equal(live.provider.calls.length, NO_REQUESTS);
+  live.resume();
+  assert.equal(await live.unit.stop(), null);
+  assert.equal(await live.running, null);
+});
 
 test("a stop during a live steps execution pushes the checkpoint, releases with worker_stopped and then deregisters", async (t) => {
   const live = await liveStopUnit(t, { evaluation: false });

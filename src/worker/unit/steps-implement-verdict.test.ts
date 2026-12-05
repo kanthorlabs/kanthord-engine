@@ -484,16 +484,16 @@ suite("steps implement verdict", { concurrency: SUITE_CONCURRENCY }, () => {
     await releasedEnd(h);
     assert.equal(h.provider.calls.length, TWO_TURNS);
     const first = JSON.stringify(h.provider.calls[0]);
-    assert.ok(
-      first.includes(
+    const [, path] = first.match(/in the file `([^`]+)`/) ?? [];
+    assert.ok(path);
+    assert.equal(
+      readFileSync(path, "utf8"),
+      [
         "- finding_round_one (S2, round 1) name S2: defect S2 fix: fix S2 why: why S2",
-      ),
-    );
-    assert.ok(
-      first.includes(
         "- finding_round_two (B1, round 2) name B1: defect B1 fix: fix B1 why: why B1",
-      ),
+      ].join("\n"),
     );
+    assert.ok(!first.includes("defect S2"));
     assert.ok(first.includes("answer each finding id with FIXED or OPEN"));
     const taskStart = starts.mock.calls.find(
       (call) => call.arguments[0].operation === SpanOperation.Task,

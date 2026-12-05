@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import { VERIFICATION_RERUNS } from "./verification.ts";
-import {
-  SensitiveRule,
-  SESSION_MARKER_PATTERN,
-} from "../../agent/sensitive-text.ts";
+import { SensitiveRule } from "../../agent/sensitive-text.ts";
 import { suite, test } from "node:test";
 import {
   existsSync,
@@ -535,9 +532,10 @@ suite("steps implement task loop", { concurrency: SUITE_CONCURRENCY }, () => {
     assert.equal(stopped.code, ProviderFailure.Unauthorized);
   });
 
-  test("a provider error reply carries its cause text with secrets removed and cut to 300 characters", async (t) => {
+  test("a provider error reply carries its cause text cut to 300 characters", async (t) => {
     const current = task("provider", "false");
-    const cause = `OAuth auth derivation failed for anthropic: Cannot find module 'x' key ${STEPS_KEY} Bearer opaque`;
+    const cause =
+      "OAuth auth derivation failed for anthropic: Cannot find module 'x'";
     const h = await fixture(
       t,
       [current],
@@ -551,15 +549,26 @@ suite("steps implement task loop", { concurrency: SUITE_CONCURRENCY }, () => {
     const stopped = await stopOf(runTask(h, current));
     assert.equal(stopped.reason, EndReason.ProviderFailed);
     assert.equal(stopped.code, ProviderFailure.Unavailable);
-    const [marker] = stopped.detail?.match(SESSION_MARKER_PATTERN) ?? [""];
-    assert.ok(marker.startsWith(`<redacted:${SensitiveRule.LlmCredential}:`));
-    assert.ok(
-      stopped.detail?.startsWith(
-        `OAuth auth derivation failed for anthropic: Cannot find module 'x' key ${marker} [redacted]`,
-      ),
+    assert.ok(stopped.detail?.startsWith(`${cause} word`));
+    assert.equal(stopped.detail?.length, REASON_MAX_LENGTH);
+  });
+
+  test("a provider error reply with a secret in its cause text carries the blocked text of the failure reason and never the secret", async (t) => {
+    const current = task("provider", "false");
+    const cause = `OAuth auth derivation failed for anthropic: Cannot find module 'x' key ${STEPS_KEY} Bearer opaque`;
+    const h = await fixture(
+      t,
+      [current],
+      [fauxAssistantMessage("", { stopReason: "error", errorMessage: cause })],
+    );
+    const stopped = await stopOf(runTask(h, current));
+    assert.equal(stopped.reason, EndReason.ProviderFailed);
+    assert.equal(stopped.code, ProviderFailure.Unavailable);
+    assert.equal(
+      stopped.detail,
+      `blocked: the failure reason contains possible sensitive data: ${SensitiveRule.LlmCredential}.`,
     );
     assert.equal(stopped.detail?.includes(STEPS_KEY), false);
-    assert.equal(stopped.detail?.length, REASON_MAX_LENGTH);
   });
 
   test("an implement execution submits the coder report of the last turn of each unit before the push and the head commit", async (t) => {

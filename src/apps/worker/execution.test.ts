@@ -167,7 +167,6 @@ test("host takes handover before setup and method, discards on every method end,
     modelRuntimeFactory: async () => {
       throw new Error("Unexpected inference");
     },
-    hostHome: temporary(t),
     toolSandbox: { credentialPlaces: ["/config"], addedPlaces: ["/data"] },
     env: hostEnvironment(),
     sessionRoot: SESSION_ROOT,
@@ -522,7 +521,6 @@ test("host builds the SSH access of each repository from the handover and leaves
       modelRuntimeFactory: async () => {
         throw new Error("Unexpected inference");
       },
-      hostHome: temporary(t),
       toolSandbox: { credentialPlaces: [], addedPlaces: [] },
       env: hostEnvironment(),
       sessionRoot: SESSION_ROOT,
@@ -641,7 +639,6 @@ test("host builds a relay SSH access for a repository whose handover holds no SS
       modelRuntimeFactory: async () => {
         throw new Error("Unexpected inference");
       },
-      hostHome: temporary(t),
       toolSandbox: { credentialPlaces: [], addedPlaces: [] },
       env: hostEnvironment(),
       sessionRoot: SESSION_ROOT,
@@ -878,7 +875,6 @@ function refusedSetupHost(
           modelRuntimeFactory: async () => {
             throw new Error("Unexpected inference");
           },
-          hostHome: temporary(t),
           toolSandbox: { credentialPlaces: [], addedPlaces: [] },
           env: hostEnvironment(),
           sessionRoot: SESSION_ROOT,
@@ -1123,7 +1119,6 @@ test("a stop context reaches the execution with the given stop and keeps the con
       modelRuntimeFactory: async () => {
         throw new Error("Unexpected inference");
       },
-      hostHome: temporary(t),
       toolSandbox: { credentialPlaces: [], addedPlaces: [] },
       env: hostEnvironment(),
       log: () => {},
@@ -1226,7 +1221,6 @@ test("an execution-end answer of an agent tool call ends the execution as revoke
       workspaces: WorkspaceRoot.open(temporary(t)),
       transport: new RepositoryComponent(),
       modelRuntimeFactory: scriptedModelRuntime(provider),
-      hostHome: temporary(t),
       toolSandbox: { credentialPlaces: [], addedPlaces: [] },
       env: hostEnvironment(),
       log: (record) => records.push(record),
@@ -1305,7 +1299,6 @@ test("the host log of a no_progress stop holds the stop detail with no agent_rea
         modelRuntimeFactory: async () => {
           throw new Error("Unexpected inference");
         },
-        hostHome: temporary(t),
         toolSandbox: { credentialPlaces: [], addedPlaces: [] },
         env: hostEnvironment(),
         log: (record) => records.push(record),
