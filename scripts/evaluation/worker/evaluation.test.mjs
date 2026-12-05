@@ -10,6 +10,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -1713,27 +1714,59 @@ test("L7: --auth sets the credential file of the judge, the digest and the refre
   assert.equal(missing.error, "auth.json is no regular file");
 });
 
-test("L7: a leftover of an earlier evaluation removes its own work folder", async (t) => {
+async function leftoverRun(t, rename) {
   const run = await evaluate(t, {
     failAt: (argv) => argv.join(" ").startsWith("mission node create"),
   });
-  const folder = runFolders(run.results)[0];
-  rmSync(join(run.results, folder, "removed"));
-  const leftover = join(workBase(run.fixture), "c1", folder);
-  writeFile(join(leftover, "file"), "x");
+  const first = runFolders(run.results)[0];
+  rmSync(join(run.results, first, "removed"));
+  const folder = rename ? "c1-gone-1-1" : first;
+  if (rename) renameSync(join(run.results, first), join(run.results, folder));
+  const workRoot = join(workBase(run.fixture), "c1", folder);
+  writeFile(join(workRoot, "file"), "x");
+  git(run.fixture.entry.bare, [
+    "update-ref",
+    `refs/heads/eval/${folder}`,
+    "refs/heads/main",
+  ]);
   const plan = await startRun(
     run.fixture.start(args("c2", run.fixture.keyFile)),
   );
+  const ops = fakeOps(run.fixture, run.s, {});
+  run.s.keys.push({ id: 1, title: folder });
   const again = await captured(() =>
     runPlan(plan, {
-      ops: fakeOps(run.fixture, run.s, {}),
+      ops,
       refresh: async () => {},
       runAgent: judgeAgent().runAgent,
       makeWrapper: () => ({ probe: () => null }),
     }),
   );
+  return { run, folder, workRoot, again };
+}
+
+test("L7: a leftover of a case in the set removes its deploy key, its branch and its work root", async (t) => {
+  const { run, folder, workRoot, again } = await leftoverRun(t, false);
   assert.equal(again.value, 0, again.stderr);
-  assert.equal(existsSync(leftover), false);
+  assert.ok(existsSync(join(run.results, folder, "removed")));
+  assert.equal(existsSync(workRoot), false);
+  assertRemoved(run);
+});
+
+test("regression: a leftover of a case outside the set keeps its deploy key, its branch and its work root, and stops", async (t) => {
+  const { run, folder, workRoot, again } = await leftoverRun(t, true);
+  assert.equal(again.value, 1);
+  assert.match(again.stderr, new RegExp(`leftover ${folder}: `));
+  assert.equal(existsSync(join(run.results, folder, "removed")), false);
+  assert.ok(existsSync(join(workRoot, "file")));
+  assert.deepEqual(
+    run.s.keys.map((key) => key.title),
+    [folder],
+  );
+  assert.match(
+    git(run.fixture.entry.bare, ["for-each-ref", "--format=%(refname)"]),
+    new RegExp(`refs/heads/eval/${folder}`),
+  );
 });
 
 test("L7: a failed registration list stops the run before the grading", async (t) => {

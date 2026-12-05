@@ -2121,17 +2121,14 @@ async function serverRemovalErrors(ctx, ref) {
 
 export async function removeRun(ctx, ref) {
   const { errors, projectId } = await serverRemovalErrors(ctx, ref);
-  if (ref.repository) {
-    const listed = projectId
-      ? await nodeIdsOf(ctx, projectId)
-      : { nodeIds: [] };
-    if (listed.error) errors.push(listed.error);
-    const branches = [
-      `eval/${ref.runId}`,
-      ...(listed.nodeIds ?? []).map((id) => `kanthord/${id}`),
-    ];
-    errors.push(githubRemovalError(ctx, { ...ref, branches }));
-  }
+  if (!ref.repository) return "the case repository of the run is unknown";
+  const listed = projectId ? await nodeIdsOf(ctx, projectId) : { nodeIds: [] };
+  if (listed.error) errors.push(listed.error);
+  const branches = [
+    `eval/${ref.runId}`,
+    ...(listed.nodeIds ?? []).map((id) => `kanthord/${id}`),
+  ];
+  errors.push(githubRemovalError(ctx, { ...ref, branches }));
   rmSync(ref.workRoot, { recursive: true, force: true });
   const error = errors.find(Boolean) ?? null;
   if (error === null)
