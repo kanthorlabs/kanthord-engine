@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import {
-  appendFileSync,
   closeSync,
   copyFileSync,
   existsSync,
@@ -24,24 +23,21 @@ import { isolatedGitEnvironment } from "../../../dist/kernel/git-environment.js"
 import { directories } from "../../../dist/kernel/xdg.js";
 import { findPatternText } from "../../../dist/agent/sensitive-text.js";
 import {
-  ACTION_RETRY,
-  ACTION_STOP,
+  appendJsonLine,
   blockedResultCount,
-  BREACH_AUTH_FILE,
-  BREACH_CREDENTIAL,
-  BREACH_PROTECTED_PATH,
-  BREACH_SET_CHANGE,
   captureAuthState,
+  CENTS_PER_DOLLAR,
   CHECK_OUTPUT_LIMIT,
-  checkAuthFileBreach,
   checkManifestDiff,
+  checkProxyEnv,
   checkScope,
-  checkSetChangeBreach,
   cloneSteps,
   copyHiddenTests,
-  countCredentialInFile,
+  createAuthGate,
+  credentialStop,
   DIAGNOSIS_ASPECTS,
   DIAGNOSIS_SEVERITIES,
+  DIRECTORY_MODE,
   END_COMPLETED,
   EXIT_OK,
   EXIT_STOP,
@@ -50,7 +46,7 @@ import {
   git,
   gitOutput,
   gradeRun,
-  hasProtectedPath,
+  guardedAgentCall,
   highestTierCost,
   isObject,
   KIND_FRONTEND,
@@ -59,34 +55,31 @@ import {
   MODE_PASS_TO_PASS,
   modelBlend,
   namesProtectedPath,
-  OAUTH_TYPE,
+  nextJudgeAttempt,
   osDenyWrapper,
+  parseBaseModel,
   parseDiagnosis,
+  parseModelSelection,
+  parseUsdCents,
+  parseWallMs,
   PROTECTED_PATH_PARTS,
-  protectedPathStrings,
   randomName,
+  readJsonLines,
   readModelPrices,
   refreshAuth,
-  refreshedAuthBreach,
+  refreshCanWrite,
   removeRunFilesOnCredential,
-  runActionForExit,
   runAgentProcess,
   runCheckMode,
   runSetup,
-  toolSandboxRefusal,
   writeManifest,
   writeTranscript,
 } from "../shared/evaluation.mjs";
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const ENGINE_ROOT = resolve(dirname(SCRIPT_PATH), "../../..");
-const REFRESH_MARGIN_MS = 10 * 60000;
-const DIRECTORY_MODE = 0o700;
-const CENTS_PER_DOLLAR = 100;
 const MAX_WALL_MS = 7200000;
-const WALL_UNITS = { s: 1000, m: 60000, h: 3600000 };
 const USD_SUFFIX = "usd";
-const USD_FRACTION_DIGITS = 2;
 const PROFILE_SWE = "swe@1";
 const PROFILE_RE = "re@1";
 const SET_DEV = "dev";
@@ -109,7 +102,6 @@ const LINUX_PLATFORM = "linux";
 const VERDICT_PASS = "pass";
 const VERDICT_FAIL = "fail";
 const VERDICT_NONE = "no verdict";
-const STOP_BREACH = "breach";
 const STOP_CAP = "cap";
 const MIN_JOBS = 1;
 const MAX_JOBS = 8;
@@ -178,37 +170,6 @@ const VALIDATE_FILES = [
   "check/tests",
   "check/reference.patch",
 ];
-
-function parseWallMs(value) {
-  if (typeof value !== "string") return null;
-  const m = /^([1-9][0-9]*)(s|m|h)$/.exec(value);
-  if (!m) return null;
-  return Number(m[1]) * WALL_UNITS[m[2]];
-}
-
-export function parseUsdCents(value) {
-  if (typeof value !== "string") return null;
-  const m = /^([0-9]+)(?:\.([0-9]{1,2}))?usd$/.exec(value);
-  if (!m) return null;
-  const fraction = (m[2] ?? "").padEnd(USD_FRACTION_DIGITS, "0");
-  const cents = Number(m[1]) * CENTS_PER_DOLLAR + Number(fraction);
-  return cents > 0 ? cents : null;
-}
-
-function parseBaseModel(value) {
-  if (typeof value !== "string") return null;
-  const slash = value.indexOf("/");
-  if (slash <= 0 || slash === value.length - 1) return null;
-  return { provider: value.slice(0, slash), id: value.slice(slash + 1) };
-}
-
-export function parseModelSelection(value) {
-  if (typeof value !== "string") return null;
-  const colon = value.lastIndexOf(":");
-  if (colon === -1 || colon === value.length - 1) return null;
-  if (colon < value.indexOf("/")) return null;
-  return parseBaseModel(value.slice(0, colon));
-}
 
 function keyError(json, required) {
   for (const key of required) {
@@ -294,20 +255,6 @@ export function computeBaseCost(listPriceUsd, r) {
 
 export function checkStartGate(currentSum, reserve, capUsd) {
   return currentSum + reserve <= capUsd;
-}
-
-export function breachCheckLine(run, breach) {
-  return {
-    case: run.caseId,
-    repeat: run.repeat,
-    session: run.sessionPath,
-    a1: false,
-    a2: false,
-    a3: false,
-    a4: false,
-    pass: false,
-    breach,
-  };
 }
 
 export function gradeCheckRecord(end, aspects, breach) {
@@ -442,24 +389,6 @@ export function oneChangeError(engineRoot, parentCommit, newCommit) {
   return null;
 }
 
-function stopReason(label, exit, stderrText) {
-  const refusal = toolSandboxRefusal(stderrText);
-  return refusal === null
-    ? `${label} exit ${exit}`
-    : `${label} exit ${exit}: ${refusal}`;
-}
-
-function isUseEnvProxy(token) {
-  const option = token.replaceAll('"', "");
-  return option === "--use-env-proxy" || option.startsWith("--use-env-proxy=");
-}
-
-export function checkProxyEnv(env, execArgv) {
-  if (env.NODE_USE_ENV_PROXY !== undefined) return true;
-  if ((env.NODE_OPTIONS ?? "").split(/\s+/).some(isUseEnvProxy)) return true;
-  return execArgv.some(isUseEnvProxy);
-}
-
 function denyArgs(run) {
   return [run.evalSetDir, run.resultsBaseDir, run.workBaseDir].flatMap(
     (place) => ["--deny", place],
@@ -491,18 +420,6 @@ export function runAgentArgsJudge(
   args.push(...denyArgs(run));
   args.push("--prompt", join(runnerDir, "judge-task.md"));
   return args;
-}
-
-function readJsonLines(path) {
-  if (!existsSync(path)) return [];
-  return readFileSync(path, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((l) => JSON.parse(l));
-}
-
-function appendJsonLine(path, obj) {
-  appendFileSync(path, `${JSON.stringify(obj)}\n`, { mode: FILE_MODE });
 }
 
 function readJsonFile(path) {
@@ -572,158 +489,10 @@ export function runAgentArgs(run, workspace) {
   return args;
 }
 
-function createAuthGate() {
-  let readers = 0;
-  let writing = false;
-  let writerWaiting = 0;
-  const readersDone = [];
-  const writerDone = [];
-  const readersBlocked = [];
-  return {
-    async enterCall() {
-      while (writing || writerWaiting > 0) {
-        await new Promise((resolve) => readersBlocked.push(resolve));
-      }
-      readers++;
-    },
-    leaveCall() {
-      readers--;
-      if (readers === 0) {
-        for (const resolve of readersDone.splice(0)) resolve();
-      }
-    },
-    async exclusive(fn) {
-      writerWaiting++;
-      while (writing) {
-        await new Promise((resolve) => writerDone.push(resolve));
-      }
-      writerWaiting--;
-      writing = true;
-      while (readers > 0) {
-        await new Promise((resolve) => readersDone.push(resolve));
-      }
-      try {
-        await fn();
-      } finally {
-        writing = false;
-        const nextWriters = writerDone.splice(0);
-        if (nextWriters.length > 0) {
-          for (const resolve of nextWriters) resolve();
-        } else {
-          for (const resolve of readersBlocked.splice(0)) resolve();
-        }
-      }
-    },
-  };
-}
-
-const NO_OP_GATE = {
-  enterCall: () => Promise.resolve(),
-  leaveCall: () => {},
-  exclusive: (fn) => fn(),
-};
-
 function makeRoot(workBaseDir) {
   const root = join(workBaseDir, randomName());
   mkdirSync(root, { recursive: true, mode: DIRECTORY_MODE });
   return root;
-}
-
-function sessionText(sessionPath) {
-  return existsSync(sessionPath) ? readFileSync(sessionPath, "utf8") : "";
-}
-
-function breachStop(run, breach) {
-  appendJsonLine(run.checksPath, breachCheckLine(run, breach));
-  return { stop: STOP_BREACH, breach };
-}
-
-function credentialStop(run, count) {
-  process.stdout.write(`evaluation: breach credential, count ${count}\n`);
-  return breachStop(run, BREACH_CREDENTIAL);
-}
-
-async function refreshForCall(run, deps, call) {
-  const provider = parseModelSelection(call.model).provider;
-  const validity = parseWallMs(call.wall) + REFRESH_MARGIN_MS;
-  try {
-    await deps.refresh(run.authPath, provider, validity);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function guardedAgentCall(run, deps, call) {
-  if (deps.signal?.aborted) return { stop: "killed" };
-  if (!(await refreshForCall(run, deps, call)))
-    return { stop: "the credential refresh failed" };
-  const gate = deps.gate ?? NO_OP_GATE;
-  await gate.enterCall();
-  let exit;
-  try {
-    const refreshed = captureAuthState(run.authPath);
-    if (refreshedAuthBreach(refreshed, run.authStart))
-      return breachStop(run, BREACH_AUTH_FILE);
-    for (const value of extractCredentialValues(run.authPath))
-      run.credValues.add(value);
-    let inputCount = 0;
-    for (const path of call.inputPaths)
-      inputCount += countCredentialInFile(path, run.credValues);
-    if (inputCount > 0) return credentialStop(run, inputCount);
-    if (deps.signal?.aborted) return { stop: "killed" };
-    mkdirSync(run.runDir, { recursive: true, mode: DIRECTORY_MODE });
-    exit = await deps.runAgent(
-      call.args,
-      call.stderrPath,
-      call.allowedPaths,
-      deps.signal,
-    );
-    if (deps.signal?.aborted) return { stop: "killed" };
-    const sessionCount = countCredentialInFile(
-      call.sessionPath,
-      run.credValues,
-    );
-    if (sessionCount > 0) return credentialStop(run, sessionCount);
-    const outputCount = countCredentialInFile(call.outputPath, run.credValues);
-    if (outputCount > 0) return credentialStop(run, outputCount);
-    if (existsSync(call.outputPath)) {
-      const content = readFileSync(call.outputPath);
-      if (content.length > 0)
-        appendFileSync(run.resultsPath, content, { mode: FILE_MODE });
-    }
-    if (checkAuthFileBreach(run.authPath, refreshed))
-      return breachStop(run, BREACH_AUTH_FILE);
-  } finally {
-    gate.leaveCall();
-  }
-  if (call.protectedPathSearch) {
-    const pathStrings = protectedPathStrings(
-      run.evalSetDir,
-      dirname(run.resultsPath),
-      run.caseFolder,
-    );
-    if (hasProtectedPath(sessionText(call.sessionPath), pathStrings))
-      return breachStop(run, BREACH_PROTECTED_PATH);
-  }
-  if (await checkSetChangeBreach(run.evalSetDir, run.setCommit))
-    return breachStop(run, BREACH_SET_CHANGE);
-  const stderrText = readFileSync(call.stderrPath, "latin1");
-  const action = runActionForExit(exit, stderrText);
-  if (action === ACTION_STOP)
-    return { stop: stopReason(call.label, exit, stderrText) };
-  if (action === ACTION_RETRY) return { stop: null, retry: true };
-  return { stop: null };
-}
-
-function nextJudgeAttempt(runDir) {
-  let n = 1;
-  while (
-    existsSync(join(runDir, `judge-${n}.jsonl`)) ||
-    existsSync(join(runDir, `judge-${n}-stderr.txt`))
-  )
-    n++;
-  return n;
 }
 
 export function nextRunAttempt(resultsDir, caseId, repeat) {
@@ -1268,21 +1037,6 @@ function pendingRuns(plan) {
     }
   }
   return runs;
-}
-
-function refreshCanWrite(authPath, provider, validityMs) {
-  let raw;
-  try {
-    raw = JSON.parse(readFileSync(authPath, "utf8"));
-  } catch {
-    return true;
-  }
-  const entry = raw?.[provider];
-  if (!entry || entry.type !== OAUTH_TYPE) return false;
-  const expires = entry.expires;
-  if (typeof expires !== "number") return true;
-  const minValidity = Math.max(5 * 60000, validityMs);
-  return Date.now() + minValidity >= expires;
 }
 
 async function runPending(plan, deps) {

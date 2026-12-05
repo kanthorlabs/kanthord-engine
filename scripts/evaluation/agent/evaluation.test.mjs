@@ -24,10 +24,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import {
-  breachCheckLine,
   budgetText,
   buildReport,
-  checkProxyEnv,
   checkResultKeys,
   checkStartGate,
   comparabilityError,
@@ -40,8 +38,6 @@ import {
   gradeCheckRecord,
   nextRunAttempt,
   oneChangeError,
-  parseModelSelection,
-  parseUsdCents,
   passFlipsCount,
   reDigestError,
   reKeysDiffer,
@@ -58,10 +54,12 @@ import {
 import {
   blend100,
   blockedResultCount,
+  breachCheckLine,
   captureAuthState,
   checkAuthFileBreach,
   checkFrontend,
   checkManifestDiff,
+  checkProxyEnv,
   checkScope,
   cloneSteps,
   copyHiddenTests,
@@ -76,6 +74,8 @@ import {
   osDenyArgs,
   osDenyWrapper,
   parseDiagnosis,
+  parseModelSelection,
+  parseUsdCents,
   protectedPathStrings,
   readModelPrices,
   refreshAuth,

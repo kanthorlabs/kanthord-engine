@@ -149,6 +149,12 @@ const EMPTY_GROUP_CODES = ["ESRCH", "EPERM"];
 const SET_SYMLINK_MODE = "120000";
 const SET_EXEC_MODE = "100755";
 const SET_PLAIN_MODE = "100644";
+const REFRESH_MARGIN_MS = 10 * 60000;
+export const DIRECTORY_MODE = 0o700;
+export const CENTS_PER_DOLLAR = 100;
+const WALL_UNITS = { s: 1000, m: 60000, h: 3600000 };
+const USD_FRACTION_DIGITS = 2;
+const STOP_BREACH = "breach";
 
 export function randomName() {
   let name = "";
@@ -1204,4 +1210,242 @@ export async function checkSetChangeBreach(evalSetDir, setCommit) {
   if (head !== setCommit) return true;
   if (setChangeFromTree(evalSetDir, setCommit)) return true;
   return (await checkManifestDiff(evalSetDir)) !== null;
+}
+
+export function parseWallMs(value) {
+  if (typeof value !== "string") return null;
+  const m = /^([1-9][0-9]*)(s|m|h)$/.exec(value);
+  if (!m) return null;
+  return Number(m[1]) * WALL_UNITS[m[2]];
+}
+
+export function parseUsdCents(value) {
+  if (typeof value !== "string") return null;
+  const m = /^([0-9]+)(?:\.([0-9]{1,2}))?usd$/.exec(value);
+  if (!m) return null;
+  const fraction = (m[2] ?? "").padEnd(USD_FRACTION_DIGITS, "0");
+  const cents = Number(m[1]) * CENTS_PER_DOLLAR + Number(fraction);
+  return cents > 0 ? cents : null;
+}
+
+export function parseBaseModel(value) {
+  if (typeof value !== "string") return null;
+  const slash = value.indexOf("/");
+  if (slash <= 0 || slash === value.length - 1) return null;
+  return { provider: value.slice(0, slash), id: value.slice(slash + 1) };
+}
+
+export function parseModelSelection(value) {
+  if (typeof value !== "string") return null;
+  const colon = value.lastIndexOf(":");
+  if (colon === -1 || colon === value.length - 1) return null;
+  if (colon < value.indexOf("/")) return null;
+  return parseBaseModel(value.slice(0, colon));
+}
+
+export function breachCheckLine(run, breach) {
+  return {
+    case: run.caseId,
+    repeat: run.repeat,
+    session: run.sessionPath,
+    a1: false,
+    a2: false,
+    a3: false,
+    a4: false,
+    pass: false,
+    breach,
+  };
+}
+
+function stopReason(label, exit, stderrText) {
+  const refusal = toolSandboxRefusal(stderrText);
+  return refusal === null
+    ? `${label} exit ${exit}`
+    : `${label} exit ${exit}: ${refusal}`;
+}
+
+function isUseEnvProxy(token) {
+  const option = token.replaceAll('"', "");
+  return option === "--use-env-proxy" || option.startsWith("--use-env-proxy=");
+}
+
+export function checkProxyEnv(env, execArgv) {
+  if (env.NODE_USE_ENV_PROXY !== undefined) return true;
+  if ((env.NODE_OPTIONS ?? "").split(/\s+/).some(isUseEnvProxy)) return true;
+  return execArgv.some(isUseEnvProxy);
+}
+
+export function readJsonLines(path) {
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => JSON.parse(l));
+}
+
+export function appendJsonLine(path, obj) {
+  appendFileSync(path, `${JSON.stringify(obj)}\n`, { mode: FILE_MODE });
+}
+
+export function createAuthGate() {
+  let readers = 0;
+  let writing = false;
+  let writerWaiting = 0;
+  const readersDone = [];
+  const writerDone = [];
+  const readersBlocked = [];
+  return {
+    async enterCall() {
+      while (writing || writerWaiting > 0) {
+        await new Promise((resolve) => readersBlocked.push(resolve));
+      }
+      readers++;
+    },
+    leaveCall() {
+      readers--;
+      if (readers === 0) {
+        for (const resolve of readersDone.splice(0)) resolve();
+      }
+    },
+    async exclusive(fn) {
+      writerWaiting++;
+      while (writing) {
+        await new Promise((resolve) => writerDone.push(resolve));
+      }
+      writerWaiting--;
+      writing = true;
+      while (readers > 0) {
+        await new Promise((resolve) => readersDone.push(resolve));
+      }
+      try {
+        await fn();
+      } finally {
+        writing = false;
+        const nextWriters = writerDone.splice(0);
+        if (nextWriters.length > 0) {
+          for (const resolve of nextWriters) resolve();
+        } else {
+          for (const resolve of readersBlocked.splice(0)) resolve();
+        }
+      }
+    },
+  };
+}
+
+const NO_OP_GATE = {
+  enterCall: () => Promise.resolve(),
+  leaveCall: () => {},
+  exclusive: (fn) => fn(),
+};
+
+function sessionText(sessionPath) {
+  return existsSync(sessionPath) ? readFileSync(sessionPath, "utf8") : "";
+}
+
+function breachStop(run, breach) {
+  appendJsonLine(run.checksPath, breachCheckLine(run, breach));
+  return { stop: STOP_BREACH, breach };
+}
+
+export function credentialStop(run, count) {
+  process.stdout.write(`evaluation: breach credential, count ${count}\n`);
+  return breachStop(run, BREACH_CREDENTIAL);
+}
+
+async function refreshForCall(run, deps, call) {
+  const provider = parseModelSelection(call.model).provider;
+  const validity = parseWallMs(call.wall) + REFRESH_MARGIN_MS;
+  try {
+    await deps.refresh(run.authPath, provider, validity);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function guardedAgentCall(run, deps, call) {
+  if (deps.signal?.aborted) return { stop: "killed" };
+  if (!(await refreshForCall(run, deps, call)))
+    return { stop: "the credential refresh failed" };
+  const gate = deps.gate ?? NO_OP_GATE;
+  await gate.enterCall();
+  let exit;
+  try {
+    const refreshed = captureAuthState(run.authPath);
+    if (refreshedAuthBreach(refreshed, run.authStart))
+      return breachStop(run, BREACH_AUTH_FILE);
+    for (const value of extractCredentialValues(run.authPath))
+      run.credValues.add(value);
+    let inputCount = 0;
+    for (const path of call.inputPaths)
+      inputCount += countCredentialInFile(path, run.credValues);
+    if (inputCount > 0) return credentialStop(run, inputCount);
+    if (deps.signal?.aborted) return { stop: "killed" };
+    mkdirSync(run.runDir, { recursive: true, mode: DIRECTORY_MODE });
+    exit = await deps.runAgent(
+      call.args,
+      call.stderrPath,
+      call.allowedPaths,
+      deps.signal,
+    );
+    if (deps.signal?.aborted) return { stop: "killed" };
+    const sessionCount = countCredentialInFile(
+      call.sessionPath,
+      run.credValues,
+    );
+    if (sessionCount > 0) return credentialStop(run, sessionCount);
+    const outputCount = countCredentialInFile(call.outputPath, run.credValues);
+    if (outputCount > 0) return credentialStop(run, outputCount);
+    if (existsSync(call.outputPath)) {
+      const content = readFileSync(call.outputPath);
+      if (content.length > 0)
+        appendFileSync(run.resultsPath, content, { mode: FILE_MODE });
+    }
+    if (checkAuthFileBreach(run.authPath, refreshed))
+      return breachStop(run, BREACH_AUTH_FILE);
+  } finally {
+    gate.leaveCall();
+  }
+  if (call.protectedPathSearch) {
+    const pathStrings = protectedPathStrings(
+      run.evalSetDir,
+      dirname(run.resultsPath),
+      run.caseFolder,
+    );
+    if (hasProtectedPath(sessionText(call.sessionPath), pathStrings))
+      return breachStop(run, BREACH_PROTECTED_PATH);
+  }
+  if (await checkSetChangeBreach(run.evalSetDir, run.setCommit))
+    return breachStop(run, BREACH_SET_CHANGE);
+  const stderrText = readFileSync(call.stderrPath, "latin1");
+  const action = runActionForExit(exit, stderrText);
+  if (action === ACTION_STOP)
+    return { stop: stopReason(call.label, exit, stderrText) };
+  if (action === ACTION_RETRY) return { stop: null, retry: true };
+  return { stop: null };
+}
+
+export function nextJudgeAttempt(runDir) {
+  let n = 1;
+  while (
+    existsSync(join(runDir, `judge-${n}.jsonl`)) ||
+    existsSync(join(runDir, `judge-${n}-stderr.txt`))
+  )
+    n++;
+  return n;
+}
+
+export function refreshCanWrite(authPath, provider, validityMs) {
+  let raw;
+  try {
+    raw = JSON.parse(readFileSync(authPath, "utf8"));
+  } catch {
+    return true;
+  }
+  const entry = raw?.[provider];
+  if (!entry || entry.type !== OAUTH_TYPE) return false;
+  const expires = entry.expires;
+  if (typeof expires !== "number") return true;
+  const minValidity = Math.max(5 * 60000, validityMs);
+  return Date.now() + minValidity >= expires;
 }
