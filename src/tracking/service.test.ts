@@ -964,6 +964,26 @@ test("a rebuild of a cut entry answers the full entry with truncated false", asy
   assert.deepEqual(service.sessionEntryGet(CUT_ENTRY, caller(store)), stored);
 });
 
+test("regression: a rebuild of a cut entry answers the full entry when the commit parses the rebuild output, as the gateway commit does", async (t) => {
+  const { store, service } = rebuildHarness(t, {
+    result: { outcome: SessionReadOutcome.Resolved, entry: FULL_ENTRY },
+    ...REBUILD_TARGET,
+  });
+  const gateway: CallerContext = {
+    ...caller(store),
+    commit: (write) =>
+      trackingOperations.sessionEntryRebuild.output.parse(
+        store.transaction(write),
+      ) as ReturnType<typeof write>,
+  };
+  const stored = service.sessionEntryGet(CUT_ENTRY, caller(store));
+  assert.deepEqual(await service.sessionEntryRebuild(CUT_ENTRY, gateway), {
+    ...stored,
+    truncated: false,
+    entry: FULL_ENTRY,
+  });
+});
+
 test("a rebuild of an uncut entry answers the stored entry and reads no host", async (t) => {
   const { store, service, reads } = rebuildHarness(t, {
     result: { outcome: SessionReadOutcome.Unreadable },
