@@ -1746,6 +1746,16 @@ async function leftoverRun(t) {
   return { run, folder, workRoot };
 }
 
+function rewriteRecords(run, folder, lines) {
+  const path = join(run.results, "repositories.jsonl");
+  assert.equal(lstatSync(path).mode & 0o777, 0o600);
+  assert.deepEqual(jsonLines(path), [{ run: folder, slug: SLUG }]);
+  writeFileSync(
+    path,
+    lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
+  );
+}
+
 function assertLeftoverKept(run, folder, workRoot) {
   assert.equal(existsSync(join(run.results, folder, "removed")), false);
   assert.ok(existsSync(join(workRoot, "file")));
@@ -1764,7 +1774,7 @@ const stopAfterLeftovers = (argv) =>
 
 test("L7: a leftover of a case in the set removes its deploy key, its branch and its work root", async (t) => {
   const { run, folder, workRoot } = await leftoverRun(t);
-  rmSync(join(run.results, folder, "repository.json"));
+  rewriteRecords(run, folder, []);
   const again = await leftoverAgain(run, "c2");
   assert.equal(again.value, 0, again.stderr);
   assert.ok(existsSync(join(run.results, folder, "removed")));
@@ -1774,7 +1784,7 @@ test("L7: a leftover of a case in the set removes its deploy key, its branch and
 
 test("regression: a leftover of a case outside the set with no recorded repository keeps its deploy key, its branch and its work root, and stops until the case is back", async (t) => {
   const { run, folder, workRoot } = await leftoverRun(t);
-  rmSync(join(run.results, folder, "repository.json"));
+  rewriteRecords(run, folder, []);
   const again = await leftoverAgain(run, "c2", {
     onPlan: (plan) => (plan.cases = []),
   });
@@ -1796,7 +1806,7 @@ test("regression: a leftover of a case outside the set with no recorded reposito
 
 test("L7: a leftover with an invalid recorded repository keeps its deploy key, its branch and its work root, and stops", async (t) => {
   const { run, folder, workRoot } = await leftoverRun(t);
-  writeFileSync(join(run.results, folder, "repository.json"), "{}\n");
+  rewriteRecords(run, folder, [{ run: folder, slug: "no slug" }]);
   const again = await leftoverAgain(run, "c2");
   assert.equal(again.value, 1);
   assert.match(again.stderr, new RegExp(`leftover ${folder}: `));

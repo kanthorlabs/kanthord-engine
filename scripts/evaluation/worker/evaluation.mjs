@@ -155,7 +155,7 @@ const CONNECT_POLL_MS = 1000;
 const STOP_GRACE_MS = 10000;
 const PAGE_LIMIT = "100";
 const REMOVED_MARK = "removed";
-const REPOSITORY_FILE = "repository.json";
+const REPOSITORIES_FILE = "repositories.jsonl";
 const WORKERS_FILE = "workers.jsonl";
 const SECRET_REFUSED_CODE = "agent.secret_refused";
 const NO_UNRESOLVED_REQUEST = "mission.node.no_unresolved_request";
@@ -1973,11 +1973,10 @@ function workerJudge(ctx, run) {
 
 async function caseSteps(ctx, run) {
   toPrivateDirectory(run.runDir);
-  writeFileSync(
-    join(run.runDir, REPOSITORY_FILE),
-    `${JSON.stringify({ slug: repositorySlug(run.caseJson.repository) })}\n`,
-    { mode: FILE_MODE },
-  );
+  appendJsonLine(join(ctx.plan.resultsDir, REPOSITORIES_FILE), {
+    run: run.runId,
+    slug: repositorySlug(run.caseJson.repository),
+  });
   toPrivateDirectory(run.workRoot);
   const steps = [
     () => repositoryCheckError(ctx, run),
@@ -2150,10 +2149,9 @@ function caseOfRun(evalId, runId) {
   return m ? m[1] : null;
 }
 
-function leftoverRepository(runDir, fromSet) {
-  if (!existsSync(join(runDir, REPOSITORY_FILE))) return fromSet ?? null;
-  const slug = readJsonFile(join(runDir, REPOSITORY_FILE))?.slug;
-  const repository = `git@github.com:${slug}.git`;
+function leftoverRepository(recorded, runId, fromSet) {
+  if (!recorded.has(runId)) return fromSet ?? null;
+  const repository = `git@github.com:${recorded.get(runId)}.git`;
   return REPOSITORY_RE.test(repository) ? repository : null;
 }
 
@@ -2166,6 +2164,12 @@ export async function leftoverError(ctx) {
   for (const evalId of readdirSync(plan.resultsBaseDir).sort()) {
     const evalDir = join(plan.resultsBaseDir, evalId);
     if (!lstatSync(evalDir).isDirectory()) continue;
+    const recorded = new Map(
+      readJsonLines(join(evalDir, REPOSITORIES_FILE)).map((line) => [
+        line.run,
+        line.slug,
+      ]),
+    );
     for (const runId of readdirSync(evalDir).sort()) {
       const runDir = join(evalDir, runId);
       if (
@@ -2178,7 +2182,8 @@ export async function leftoverError(ctx) {
         runDir,
         workRoot: join(plan.workBaseDir, evalId, runId),
         repository: leftoverRepository(
-          runDir,
+          recorded,
+          runId,
           repositoryOf.get(caseOfRun(evalId, runId)),
         ),
       });
