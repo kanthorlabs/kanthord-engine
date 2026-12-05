@@ -18,6 +18,7 @@ const PRIVATE_MODE = 0o700;
 const EXECUTABLE_MODE = 0o755;
 const PRIVATE_KEY_MODE = 0o600;
 const RELAY_FREE_KEY = "relay-free-key";
+const RELAY_FREE_DIRECTORY = "relay-free";
 
 export type CliRead = (args: string[]) => Promise<string>;
 
@@ -96,18 +97,25 @@ export async function repositoryFixture(
   return bare;
 }
 
+export interface RelayFreeRepository {
+  bare: string;
+  bin: string;
+}
+
 export async function relayFreeRepositoryFixture(
   t: TestContext,
   sshd: TestSshd,
   directory: string,
-): Promise<string> {
+): Promise<RelayFreeRepository> {
   const bare = await repositoryFixture(t, sshd, directory);
+  const relayFree = join(directory, RELAY_FREE_DIRECTORY);
+  mkdirSync(join(relayFree, "bin"), { recursive: true, mode: PRIVATE_MODE });
   const key = generateSshKey(RELAY_FREE_KEY);
-  const identity = join(directory, RELAY_FREE_KEY);
+  const identity = join(relayFree, RELAY_FREE_KEY);
   writeFileSync(identity, key.private_key, { mode: PRIVATE_KEY_MODE });
   await sshd.authorize(key.public_key);
-  writeFakeSsh(directory, { sshd, bare, identity });
-  return bare;
+  writeFakeSsh(relayFree, { sshd, bare, identity });
+  return { bare, bin: join(relayFree, "bin") };
 }
 
 export async function trustRepository(

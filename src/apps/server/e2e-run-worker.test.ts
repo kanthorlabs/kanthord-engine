@@ -6,6 +6,7 @@ import { RunEnd } from "../worker/index.ts";
 import { until } from "./cli-test-support.ts";
 import { K, TEST_TIMEOUT_MS } from "./e2e-environment-agent-test-support.ts";
 import {
+  assertJwtPattern,
   assertNoSecret,
   clientSecrets,
   CODER,
@@ -29,6 +30,7 @@ const SUPERSEDED_EXIT = 3;
 const FIRST_REQUEST = 1;
 const WORKER_STOPPED = "worker_stopped";
 const CHILD_NAME = "PATH";
+const PARENT_TOKEN = "parent-token-text";
 const KANTHORD_NAMES = [
   "KANTHORD_WORKER_CONFIG",
   "KANTHORD_MACHINE_CONFIG",
@@ -44,7 +46,15 @@ test(
     const sshd = await startTestSshd(t);
     const fixture = await coderFixture(t, stub, sshd);
     const nodeId = await implementNode(fixture);
-    const run = startRunWorker(t, fixture);
+    assertJwtPattern(fixture);
+    const run = startRunWorker(t, {
+      ...fixture,
+      env: {
+        ...fixture.env,
+        KANTHORD_ENDPOINT: fixture.gateway.endpoint,
+        KANTHORD_TOKEN: PARENT_TOKEN,
+      },
+    });
     const secrets = [
       K,
       instancePrivateKey(fixture),

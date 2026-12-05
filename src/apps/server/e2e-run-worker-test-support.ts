@@ -34,6 +34,7 @@ import {
   jsonFile,
   K,
   LLM_CREDENTIAL,
+  OPENAI_COMPATIBLE,
   PRIVATE_MODE,
   startStubGateway,
   STUB_MODEL,
@@ -45,14 +46,16 @@ import {
 } from "./e2e-repository-fixture-test-support.ts";
 
 export const RUN_INSTANCE = "run-worker";
-export const RUN_MACHINE = "run-machine";
+const RUN_MACHINE = "run-machine";
 export const CODER = "coder@1";
 export const REVIEWER = "reviewer@1";
 const SESSION_SPAN = "agent.session";
+const EXECUTION_ATTRIBUTE = "kanthord.execution.id";
 const REPOSITORY_BINDING = "repo";
 const SUCCESS_EXIT = 0;
 const REFUSAL_EXIT = 1;
 const SINGLE_LINE = 1;
+const NO_ENTRIES = 0;
 const NO_OUTPUT = "";
 const FIRST_VERSION = 1;
 const FIRST_REVISION = 1;
@@ -63,7 +66,7 @@ const FUNCTION_CALL = "function_call";
 const FUNCTION_CALL_OUTPUT = "function_call_output";
 const JWT = /eyJ[\w-]+\.[\w-]+\.[\w-]+/;
 
-export const WRITE_CALL: ToolCall = {
+const WRITE_CALL: ToolCall = {
   name: "bash",
   args: { command: "printf hello > hello.txt" },
 };
@@ -179,7 +182,7 @@ async function holdCredential(
     "--file",
     jsonFile(files, "held.json", {
       name: LLM_CREDENTIAL,
-      platform: "openai-compatible",
+      platform: OPENAI_COMPATIBLE,
       metadata: { base_url: baseUrl, models: [] },
       secret: { key: K },
     }),
@@ -206,8 +209,9 @@ export async function runWorkerFixture(
   options: RunWorkerFixtureOptions,
 ): Promise<RunWorkerFixture> {
   const root = temporary(t);
-  const bare = await relayFreeRepositoryFixture(t, options.sshd, root);
-  if (options.files !== undefined) await commitFiles(t, bare, options.files);
+  const repository = await relayFreeRepositoryFixture(t, options.sshd, root);
+  if (options.files !== undefined)
+    await commitFiles(t, repository.bare, options.files);
   const gateway = await startStubGateway(t, root, options);
   const files = join(root, "files");
   await gateway.success([
@@ -270,7 +274,7 @@ export async function runWorkerFixture(
     mkdirSync(join(worker, directory), { recursive: true, mode: PRIVATE_MODE });
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    PATH: `${join(root, "bin")}:${process.env.PATH}`,
+    PATH: `${repository.bin}:${join(root, "bin")}:${process.env.PATH}`,
     XDG_CONFIG_HOME: join(root, "client"),
     XDG_DATA_HOME: join(worker, "data"),
     XDG_STATE_HOME: join(worker, "state"),
@@ -336,6 +340,7 @@ export function startRunWorker(
     child.kill("SIGTERM");
     await exited;
     clearTimeout(kill);
+    rmSync(fixture.root, { recursive: true, force: true });
   });
   return { child, exited };
 }
@@ -359,7 +364,7 @@ export async function read<T>(
   return JSON.parse(result.stdout) as T;
 }
 
-export async function createNode(
+async function createNode(
   fixture: RunWorkerFixture,
   content: NodeContent,
 ): Promise<string> {
@@ -495,16 +500,21 @@ export function sessionFiles(
     .map((path) => readFileSync(path, "utf8"));
 }
 
+export interface SessionOf {
+  nodeId: string;
+  executionId: string;
+}
+
 export async function sessionEntries(
   fixture: RunWorkerFixture,
-  nodeId: string,
+  session: SessionOf,
 ): Promise<SessionEntry[]> {
   const traces = await read<Page<TraceListItem>>(fixture, [
     "tracking",
     "trace",
     "list",
     "--node",
-    nodeId,
+    session.nodeId,
   ]);
   const entries: SessionEntry[] = [];
   for (const trace of traces.items) {
@@ -517,7 +527,9 @@ export async function sessionEntries(
       PAGE_LIMIT,
     ]);
     for (const span of spans.items.filter(
-      (item) => item.operation === SESSION_SPAN,
+      (item) =>
+        item.operation === SESSION_SPAN &&
+        item.attributes[EXECUTION_ATTRIBUTE] === session.executionId,
     ))
       entries.push(
         ...(
@@ -534,7 +546,15 @@ export async function sessionEntries(
         ).items,
       );
   }
+  assert.notEqual(entries.length, NO_ENTRIES);
   return entries;
+}
+
+export function assertJwtPattern(fixture: RunWorkerFixture): void {
+  const client = parse(
+    readFileSync(join(fixture.root, "client", "kanthord", "cli.yaml"), "utf8"),
+  ) as { token: string };
+  assert.ok(JWT.test(client.token));
 }
 
 export function assertNoSecret(texts: string[], secrets: string[]): void {

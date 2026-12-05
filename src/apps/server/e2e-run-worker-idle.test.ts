@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startTestSshd } from "../../repository/sshd-test-support.ts";
+import { WORK_PULL_WAIT_MS } from "../../scheduler/contract.ts";
 import { llmStub } from "../cli/e2e-llm-stub-test-support.ts";
 import { RunEnd } from "../worker/index.ts";
 import { TEST_TIMEOUT_MS } from "./e2e-environment-agent-test-support.ts";
@@ -53,7 +54,7 @@ const bindingVariants: {
 
 test(
   "L5-AC2: a run with no work exits after the wait",
-  { timeout: TEST_TIMEOUT_MS },
+  { timeout: TEST_TIMEOUT_MS + WORK_PULL_WAIT_MS },
   async (t) => {
     const stub = await llmStub(t, [], "", { responder: coderTurn });
     const sshd = await startTestSshd(t);

@@ -31,7 +31,6 @@ import {
 } from "./e2e-run-worker-test-support.ts";
 
 const DONE_EXIT = 0;
-const NO_ENTRIES = 0;
 const SERVER_CODER = "server-coder";
 const SECRET_FILE = "secret.txt";
 const NOTES_FILE = "notes.txt";
@@ -97,8 +96,10 @@ test(
     assert.equal(toolResult(stub, READ_CALL), BLOCKED);
     for (const request of stub.requests)
       assert.ok(!JSON.stringify(request.body).includes(K));
-    const entries = await sessionEntries(fixture, nodeId);
-    assert.notEqual(entries.length, NO_ENTRIES);
+    const entries = await sessionEntries(fixture, {
+      nodeId,
+      executionId: evaluation.execution_id,
+    });
     for (const entry of entries) assert.ok(!JSON.stringify(entry).includes(K));
     assert.equal(toolResult(stub, UPLOAD_CALL), NOT_FOUND);
     const evidence = await read<{ items: { subject: string }[] }>(fixture, [
@@ -146,8 +147,11 @@ test(
       `The path ${fixture.instanceFile} ${DENIED_PLACE}`,
     );
     const key = instancePrivateKey(fixture);
-    const entries = await sessionEntries(fixture, nodeId);
-    assert.notEqual(entries.length, NO_ENTRIES);
+    const [claimed] = await executions(fixture, nodeId);
+    const entries = await sessionEntries(fixture, {
+      nodeId,
+      executionId: claimed!.execution_id,
+    });
     for (const entry of entries)
       assert.ok(!JSON.stringify(entry).includes(key));
   },
@@ -179,7 +183,10 @@ test(
     const record = await execution(fixture, claimed!.execution_id);
     assert.equal(record.stop?.reason, BUDGET_END);
     assert.equal(record.stop?.code, TURNS_CODE);
-    const entries = await sessionEntries(fixture, nodeId);
+    const entries = await sessionEntries(fixture, {
+      nodeId,
+      executionId: record.execution_id,
+    });
     assert.ok(
       entries.some(
         (entry) =>
