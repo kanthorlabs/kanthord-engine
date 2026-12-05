@@ -475,13 +475,13 @@ Podman masks paths of `/proc` with mounts, and the kernel then refuses the new
 `/proc` that `bwrap` mounts. The container keeps `--cap-drop=ALL`,
 `no-new-privileges`, the read-only root file system, the default seccomp
 profile of the runtime and the masks of `/sys`.
-The container loses the masks and the read-only mounts of `/proc`. On Podman
-6.1, a process in the container then sees
-`/proc/acpi`, `/proc/kcore`, `/proc/keys`, `/proc/timer_list`,
-`/proc/interrupts`, `/proc/asound`, `/proc/bus`, `/proc/fs`, `/proc/irq`,
-`/proc/sys` and `/proc/sysrq-trigger`, and `/proc/sys` is not read-only. The
-file permissions of the kernel still apply to uid 10001, which holds no
-capability.
+The container loses the masks and the read-only mounts of `/proc`. A process in
+the container then sees each path that Podman masks, when the host has it:
+`/proc/acpi`, `/proc/interrupts`, `/proc/kcore`, `/proc/keys`,
+`/proc/latency_stats`, `/proc/sched_debug`, `/proc/scsi`, `/proc/timer_list` and
+`/proc/timer_stats`. The mounts of `/proc/asound`, `/proc/bus`, `/proc/fs`,
+`/proc/irq`, `/proc/sys` and `/proc/sysrq-trigger` are not read-only. The file
+permissions of the kernel still apply to uid 10001, which holds no capability.
 On Docker and on rootful Podman, the container gets no such argument, and the
 start probe of the tool sandbox fails with
 `tool_sandbox: the sandbox probe failed`.
