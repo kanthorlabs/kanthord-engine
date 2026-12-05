@@ -1423,6 +1423,19 @@ export function nextJudgeAttempt(runDir) {
   return n;
 }
 
+export function gatedRefresh(gate, refresh) {
+  return async (authPath, provider, validityMs) => {
+    if (!refreshCanWrite(authPath, provider, validityMs)) {
+      await refresh(authPath, provider, validityMs);
+      return;
+    }
+    await gate.exclusive(async () => {
+      if (refreshCanWrite(authPath, provider, validityMs))
+        await refresh(authPath, provider, validityMs);
+    });
+  };
+}
+
 export function refreshCanWrite(authPath, provider, validityMs) {
   let raw;
   try {

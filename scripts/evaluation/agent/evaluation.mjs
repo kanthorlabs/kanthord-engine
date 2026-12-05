@@ -38,6 +38,7 @@ import {
   EXIT_STOP,
   extractCredentialValues,
   FILE_MODE,
+  gatedRefresh,
   git,
   gitOutput,
   gradeRun,
@@ -59,7 +60,6 @@ import {
   readJsonLines,
   readModelPrices,
   refreshAuth,
-  refreshCanWrite,
   removeRunFilesOnCredential,
   runAgentProcess,
   runDiagnosis,
@@ -1028,17 +1028,7 @@ async function runPending(plan, deps) {
     get inFlightReserveSum() {
       return inFlightReserveSum;
     },
-    refresh: async (authPath, provider, validityMs) => {
-      if (refreshCanWrite(authPath, provider, validityMs)) {
-        await gate.exclusive(async () => {
-          if (refreshCanWrite(authPath, provider, validityMs)) {
-            await origRefresh(authPath, provider, validityMs);
-          }
-        });
-      } else {
-        await origRefresh(authPath, provider, validityMs);
-      }
-    },
+    refresh: gatedRefresh(gate, origRefresh),
   };
 
   async function runTask(run) {
