@@ -279,9 +279,9 @@ function jsonFile(directory: string, name: string, body: unknown): string {
   return path;
 }
 
-function bindings(environment: unknown) {
+function bindings() {
   return {
-    [REPOSITORY_BINDING]: repositoryBinding(environment),
+    [REPOSITORY_BINDING]: repositoryBinding(),
     [WORKER_BINDING]: {
       kind: "worker",
       config: {
@@ -439,7 +439,7 @@ export async function startStubServer(
       "--file",
       jsonFile(files, "bindings.json", {
         version: FIRST_VERSION,
-        bindings: bindings(undefined),
+        bindings: bindings(),
       }),
     ]),
   ) as { bindings: Record<string, { id: string }> };

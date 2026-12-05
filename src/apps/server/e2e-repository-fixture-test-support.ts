@@ -103,7 +103,7 @@ export async function trustRepository(
   ]);
 }
 
-export function repositoryBinding(environment?: unknown) {
+export function repositoryBinding() {
   return {
     kind: "repository",
     config: {
@@ -115,7 +115,6 @@ export function repositoryBinding(environment?: unknown) {
         base_branch: "main",
         action: { name: "push", follows: { type: "assessment_passed" } },
       },
-      ...(environment === undefined ? {} : { environment }),
     },
   };
 }
