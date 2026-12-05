@@ -322,6 +322,8 @@ const noInlineObjectTypeFiles = [
   "src/apps/worker/index.ts",
   "src/apps/cli/run-worker.ts",
   "scripts/evaluation/shared/evaluation.mjs",
+  "scripts/evaluation/agent/evaluation.mjs",
+  "scripts/evaluation/worker/evaluation.mjs",
 ];
 
 export const kanthordPlugin = {
