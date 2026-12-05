@@ -1813,6 +1813,20 @@ test("L7: a leftover with an invalid recorded repository keeps its deploy key, i
   assertLeftoverKept(run, folder, workRoot);
 });
 
+test("L7: an unreadable repository record stops the evaluation and keeps the leftover", async (t) => {
+  for (const text of ["not json\n", "null\n"]) {
+    const { run, folder, workRoot } = await leftoverRun(t);
+    writeFileSync(join(run.results, "repositories.jsonl"), text);
+    run.s.serverStopped = false;
+    const again = await leftoverAgain(run, "c2");
+    assert.equal(again.value, 1);
+    assert.match(again.stderr, /evaluation: stop: leftover c1: /);
+    assert.equal(again.stderr.includes(text.trim()), false);
+    assert.equal(run.s.serverStopped, true);
+    assertLeftoverKept(run, folder, workRoot);
+  }
+});
+
 test("regression: a leftover folder of another evaluation id maps to no case and keeps its work root", async (t) => {
   const run = await evaluate(t, {
     failAt: (argv) => argv.join(" ").startsWith("mission node create"),

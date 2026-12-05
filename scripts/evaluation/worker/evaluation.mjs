@@ -2155,6 +2155,18 @@ function leftoverRepository(recorded, runId, fromSet) {
   return REPOSITORY_RE.test(repository) ? repository : null;
 }
 
+function recordedRepositories(evalDir) {
+  let lines;
+  try {
+    lines = readJsonLines(join(evalDir, REPOSITORIES_FILE));
+  } catch {
+    return null;
+  }
+  if (!lines.every((line) => typeof line === "object" && line !== null))
+    return null;
+  return new Map(lines.map((line) => [line.run, line.slug]));
+}
+
 export async function leftoverError(ctx) {
   const { plan } = ctx;
   if (!existsSync(plan.resultsBaseDir)) return null;
@@ -2164,12 +2176,9 @@ export async function leftoverError(ctx) {
   for (const evalId of readdirSync(plan.resultsBaseDir).sort()) {
     const evalDir = join(plan.resultsBaseDir, evalId);
     if (!lstatSync(evalDir).isDirectory()) continue;
-    const recorded = new Map(
-      readJsonLines(join(evalDir, REPOSITORIES_FILE)).map((line) => [
-        line.run,
-        line.slug,
-      ]),
-    );
+    const recorded = recordedRepositories(evalDir);
+    if (recorded === null)
+      return `leftover ${evalId}: the repository record is invalid`;
     for (const runId of readdirSync(evalDir).sort()) {
       const runDir = join(evalDir, runId);
       if (
