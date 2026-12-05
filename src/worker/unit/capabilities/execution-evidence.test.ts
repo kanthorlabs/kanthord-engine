@@ -6,7 +6,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { canonicalJSON } from "../../../kernel/json.ts";
 import { Diagnostic } from "../../../kernel/errors.ts";
-import { HostTool, type HostTools } from "../../contract.ts";
+import { WorkerTool } from "../../../agent/catalog.ts";
+import type { HostTools } from "../../contract.ts";
 import { unusedHostTools } from "../test-support.ts";
 import { executionEvidence } from "./execution-evidence.ts";
 
@@ -45,7 +46,7 @@ test("executionEvidence registers only the tool evidence-upload, and a call uplo
   });
   assert.deepEqual(
     h.tools.map((tool) => tool.name),
-    [HostTool.EvidenceUpload],
+    [WorkerTool.EvidenceUpload],
   );
   const answer = await h.run("a.txt");
   assert.deepEqual(h.workspaces, [WORKSPACE]);

@@ -4,8 +4,8 @@ import type {
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { canonicalJSON } from "../../../kernel/json.ts";
+import { WorkerTool } from "../../../agent/catalog.ts";
 import {
-  HostTool,
   type HostTools,
   LINK_UPDATE_LIMIT_DEFAULT,
   LINK_UPDATE_LIST_PARAMETERS,
@@ -16,7 +16,7 @@ import { asToolError, type SessionHostTools } from "./host-tools.ts";
 type LinkUpdateListTool = ToolDefinition<typeof LINK_UPDATE_LIST_PARAMETERS>;
 
 const DECLARATION = {
-  name: HostTool.LinkUpdateList,
+  name: WorkerTool.LinkUpdateList,
   label: "List link updates",
   description:
     "List a page of the updates of the external links of this node, newest first. Pass the cursor of a page to read the next page.",

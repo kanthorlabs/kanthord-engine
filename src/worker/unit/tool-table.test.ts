@@ -20,7 +20,8 @@ import { childEnvironment } from "../../agent/environment.ts";
 import { evidenceUploadTool } from "./capabilities/execution-evidence.ts";
 import { linkUpdateListTool } from "./capabilities/link-updates.ts";
 import { unusedHostTools } from "./test-support.ts";
-import { HOST_TOOL_PARAMETERS, HostTool } from "../contract.ts";
+import { HOST_TOOL_PARAMETERS } from "../contract.ts";
+import { WorkerTool } from "../../agent/catalog.ts";
 
 const MILLISECONDS_PER_SECOND = 1000;
 const MODEL_TIMEOUT_SECONDS = 30;
@@ -168,7 +169,7 @@ test("sessionTools of swe@1 names both host tools in the tools option and holds 
       env: hostEnvironment(),
       processes,
     });
-  const names = Object.values(HostTool);
+  const names = Object.values(WorkerTool);
   const swe = tools("swe@1");
   for (const name of names) assert.ok(swe.allowlist.includes(name), name);
   assert.deepEqual(
@@ -183,7 +184,7 @@ test("sessionTools of swe@1 names both host tools in the tools option and holds 
   for (const tool of hosts)
     assert.deepEqual(
       JSON.stringify(tool.parameters),
-      JSON.stringify(HOST_TOOL_PARAMETERS[tool.name as HostTool]),
+      JSON.stringify(HOST_TOOL_PARAMETERS[tool.name as WorkerTool]),
     );
   const reviewer = tools("re@1");
   assert.deepEqual(reviewer.customTools, []);

@@ -4,8 +4,8 @@ import { validateToolArguments } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { canonicalJSON } from "../../kernel/json.ts";
 import { Diagnostic } from "../../kernel/errors.ts";
+import { WorkerTool } from "../../agent/catalog.ts";
 import {
-  HostTool,
   LINK_UPDATE_LIMIT_DEFAULT,
   LINK_UPDATE_LIMIT_MAX,
   type LinkUpdatePageQuery,
@@ -64,7 +64,7 @@ function harness(failure: Error | null = null) {
 
 test("a call with no argument reads the first page with the default limit and answers the canonical page", async () => {
   const h = harness();
-  assert.equal(h.tool.name, HostTool.LinkUpdateList);
+  assert.equal(h.tool.name, WorkerTool.LinkUpdateList);
   const answer = await h.run(h.validate({}));
   assert.deepEqual(h.reads, [{ limit: LINK_UPDATE_LIMIT_DEFAULT }]);
   assert.deepEqual(answer.content, [
