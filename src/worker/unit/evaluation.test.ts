@@ -1008,6 +1008,7 @@ test("a review verification at the command limit stops with verification_timeout
     limit_ms: COMMAND_LIMIT_MS,
     exit_code: null,
     command,
+    output_tail: "",
   });
 });
 
@@ -1454,6 +1455,7 @@ test("a review verification that fails the same way on the base commit ends with
     exit_code: 1,
     timed_out: false,
     last_line: "",
+    output_tail: "",
   });
 });
 

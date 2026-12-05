@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { type Context, DeadlineExceeded } from "./context.ts";
 import {
   ResourceFailureReason,
@@ -19,6 +21,7 @@ const PATH_SEPARATOR = "/";
 const PATH_MIN_SEPARATORS = 3;
 const TOKEN_MIN_LENGTH = 32;
 const TOKEN_ONLY_TEXT = /[+=]/;
+const ERROR_CODE = /^ERR_[A-Z0-9_]+$/;
 
 function tokenOrPath(match: string): string {
   const segments = match.split(PATH_SEPARATOR);
@@ -29,9 +32,26 @@ function tokenOrPath(match: string): string {
   return path ? match : REDACTED;
 }
 
+function keptInRoot(match: string, root: string): boolean {
+  if (TOKEN_ONLY_TEXT.test(match)) return false;
+  if (!match.includes(PATH_SEPARATOR)) return false;
+  const resolved = resolve(root, match);
+  if (!resolved.startsWith(`${resolve(root)}${PATH_SEPARATOR}`)) return false;
+  if (existsSync(resolved)) return true;
+  const prefix = `${root}${PATH_SEPARATOR}`;
+  return (
+    match.startsWith(prefix) &&
+    match
+      .slice(prefix.length)
+      .split(PATH_SEPARATOR)
+      .every((segment) => segment.length < TOKEN_MIN_LENGTH)
+  );
+}
+
 export function redactText(
   text: string,
   secrets: readonly string[] = [],
+  root?: string,
 ): string {
   let result = text;
   for (const secret of secrets)
@@ -40,14 +60,19 @@ export function redactText(
   return result
     .replace(BEARER_PATTERN, REDACTED)
     .replace(JWT_PATTERN, REDACTED)
-    .replace(TOKEN_PATTERN, tokenOrPath);
+    .replace(TOKEN_PATTERN, (match) =>
+      ERROR_CODE.test(match) || (root && keptInRoot(match, root))
+        ? match
+        : tokenOrPath(match),
+    );
 }
 
 export function redactReason(
   text: string,
   secrets: readonly string[] = [],
+  root?: string,
 ): string {
-  return redactText(text, secrets).slice(0, REASON_MAX_LENGTH);
+  return redactText(text, secrets, root).slice(0, REASON_MAX_LENGTH);
 }
 
 export function headerSecrets(

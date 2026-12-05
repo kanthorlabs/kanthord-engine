@@ -629,6 +629,22 @@ for (const stop of [AFFECTED_INVALID, NO_PROGRESS]) {
   });
 }
 
+test("two base_failed releases that differ only in output_tail pause the node with repeated_stop", async (t) => {
+  const base = { command: "pnpm test", exit_code: 1, last_line: "boom" };
+  const stop = (outputTail: string): ReleaseStop => ({
+    reason: ExecutionStopReason.EnvironmentFailed,
+    code: EnvironmentFailure.BaseFailed,
+    detail: JSON.stringify({ ...base, output_tail: outputTail }),
+  });
+  const h = repeatHarness(t, stop("first run\nboom"));
+  await h.release(true, stop("second run\nboom"));
+  assert.deepEqual(h.failureCalls(), [
+    [h.row.node_id, NO_FAILURES, FIXTURE_NOW, { repeated: true }],
+  ]);
+  assert.equal(h.transition().to, PAUSED_STATE);
+  assert.equal(h.transition().rule, TransitionRule.RepeatedStop);
+});
+
 test("two stops with another detail follow the failure count", async (t) => {
   const h = repeatHarness(t, AFFECTED_INVALID);
   await h.release(true, { ...AFFECTED_INVALID, detail: "another detail" });

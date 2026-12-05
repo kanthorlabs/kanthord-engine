@@ -7,7 +7,7 @@ import {
   joined,
 } from "../../kernel/context.ts";
 import { CodedError } from "../../kernel/errors.ts";
-import { thrownReason } from "../../kernel/probe.ts";
+import { redactText, thrownReason } from "../../kernel/probe.ts";
 import { HttpStatus } from "../../kernel/http.ts";
 import {
   type ClientOptions,
@@ -21,17 +21,20 @@ import {
   ClaimState,
   ExecutionStopReason,
   type ReleaseStop,
-  STOP_DETAIL_MAX_LENGTH,
 } from "../../scheduler/contract.ts";
 import { createIdempotencyKey } from "../../kernel/identity.ts";
 import { SpanStatus } from "../../tracking/contract.ts";
 import { type FailureCause, unattributed } from "../../kernel/cause.ts";
-import { type GitStep, gitStepOf } from "./git-step.ts";
+import { GitStep, gitStepOf } from "./git-step.ts";
 import { GIT_COMMIT_FAILED } from "./stop-codes.ts";
-import { RepositoryErrorCode } from "../../repository/contract.ts";
+import {
+  GitExitError,
+  RepositoryErrorCode,
+} from "../../repository/contract.ts";
 import { RepositoryComponent } from "../../repository/index.ts";
 import type { ResourceFailureReason } from "../../kernel/health.ts";
 import { codedStopDetail, stopCauseOf } from "./stop-cause.ts";
+import { fittedDetail } from "./stop-detail.ts";
 
 type EvidenceBody = Omit<
   Parameters<MethodClients["mission"]["evidence.submit"]>[0]["body"],
@@ -52,6 +55,29 @@ function gitFailureCause(error: CodedError): unknown {
   while (cause instanceof CodedError && cause.cause instanceof Error)
     cause = cause.cause;
   return cause;
+}
+
+function gitExitCodeOf(error: unknown): number | null {
+  let cause = error;
+  for (
+    let depth = 0;
+    depth < MAX_CAUSE_DEPTH && cause instanceof Error;
+    depth++
+  ) {
+    if (cause instanceof GitExitError) return cause.exitCode;
+    cause = cause.cause;
+  }
+  return null;
+}
+
+function gitStageOf(
+  error: CodedError,
+  gitStep: GitStep | null,
+  operation: string | null,
+): string | null {
+  if (gitStep !== null) return gitStep;
+  if (error.code === GIT_COMMIT_FAILED) return GitStep.Commit;
+  return operation;
 }
 
 function gitFailureReasonOf(error: CodedError): ResourceFailureReason {
@@ -86,10 +112,10 @@ export type ExecutionEnd =
 export const EXECUTION_PROOF_FAILED =
   "gateway.invocation.execution_proof_failed";
 export const EXECUTION_NOT_RUNNING = "scheduler.execution.not_running";
+const MAX_CAUSE_DEPTH = 8;
 const NO_TELEMETRY_FAULTS = 0;
 const TELEMETRY_FLUSH_MS = 5000;
 const UNNAMED_WORKER = "unnamed";
-const NO_OVERFLOW = 0;
 const OUTPUT_TAIL_FIELD = "output_tail";
 const CHANGED_FILES_FIELD = "changed_tracked_files";
 const CHANGED_FILES_OMITTED_FIELD = "changed_tracked_files_omitted";
@@ -161,32 +187,29 @@ function detailWithDigests(
   detail: string | null,
   digests: Readonly<Record<string, string>>,
 ): string {
-  const facts: Record<string, unknown> = {
-    ...detailFactsOf(detail),
-    digests,
-  };
-  const overflow = JSON.stringify(facts).length - STOP_DETAIL_MAX_LENGTH;
-  const tail = facts[OUTPUT_TAIL_FIELD];
-  if (overflow > NO_OVERFLOW && z.string().safeParse(tail).success)
-    facts[OUTPUT_TAIL_FIELD] = String(tail).slice(overflow);
-  dropChangedFiles(facts);
-  return JSON.stringify(facts);
-}
-
-function dropChangedFiles(facts: Record<string, unknown>): void {
+  const facts = detailFactsOf(detail);
+  const tail = z.string().safeParse(facts[OUTPUT_TAIL_FIELD]);
   const files = z.array(z.string()).safeParse(facts[CHANGED_FILES_FIELD]);
-  if (!files.success) return;
+  if (!tail.success && !files.success)
+    return JSON.stringify({ ...facts, digests });
   const omitted = z.number().safeParse(facts[CHANGED_FILES_OMITTED_FIELD]);
-  const already = omitted.success ? omitted.data : NO_OVERFLOW;
-  let kept = files.data.length;
-  while (
-    kept > NO_OVERFLOW &&
-    JSON.stringify(facts).length > STOP_DETAIL_MAX_LENGTH
-  ) {
-    kept -= 1;
-    facts[CHANGED_FILES_FIELD] = files.data.slice(NO_OVERFLOW, kept);
-    facts[CHANGED_FILES_OMITTED_FIELD] = already + files.data.length - kept;
-  }
+  const detailParts = new Set([
+    ...(tail.success ? [OUTPUT_TAIL_FIELD] : []),
+    ...(files.success
+      ? [CHANGED_FILES_FIELD, CHANGED_FILES_OMITTED_FIELD]
+      : []),
+  ]);
+  return fittedDetail({
+    fields: {
+      ...Object.fromEntries(
+        Object.entries(facts).filter(([key]) => !detailParts.has(key)),
+      ),
+      digests,
+    },
+    tail: tail.success ? tail.data : "",
+    files: files.success ? files.data : undefined,
+    omitted: omitted.success ? omitted.data : undefined,
+  });
 }
 
 export class ExecutionRun {
@@ -296,6 +319,32 @@ export class ExecutionRun {
     return thrownReason(error, secrets);
   }
 
+  private async gitFailureDetail(
+    error: CodedError,
+    gitStep: GitStep | null,
+  ): Promise<string> {
+    const origin = RepositoryComponent.gitOriginOf(error);
+    const fields = {
+      git_step: gitStageOf(error, gitStep, origin.operation),
+      exit_code: gitExitCodeOf(error),
+    };
+    let secrets: readonly string[];
+    try {
+      secrets = await this.secrets();
+    } catch {
+      return JSON.stringify(fields);
+    }
+    const cause = gitFailureCause(error);
+    return fittedDetail({
+      fields,
+      tail: redactText(
+        cause instanceof Error ? cause.message : String(cause),
+        secrets,
+        origin.directory ?? undefined,
+      ),
+    });
+  }
+
   async stopOf(error: unknown): Promise<ExecutionStop> {
     if (error instanceof ExecutionStop)
       return this.halt(error.reason, error.code, error.detail);
@@ -306,7 +355,7 @@ export class ExecutionRun {
         EndReason.OperationFailed,
         error.code,
         gitFailed
-          ? await this.reasonOf(gitFailureCause(error))
+          ? await this.gitFailureDetail(error, gitStep)
           : codedStopDetail(
               error.code,
               "details" in error ? error.details : null,

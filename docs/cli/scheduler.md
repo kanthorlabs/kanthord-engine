@@ -522,11 +522,20 @@ No query fields are accepted. The required file supplies the following fields.
   not start. The stop detail holds the exit code, the signal, `timed_out` and
   the command.
 - A gate G commit that fails stops with `operation_failed` and the code
-  `worker.git.commit_failed`. The stop detail holds the redacted git stderr,
-  cut to 300 characters.
+  `worker.git.commit_failed`. The stop detail is a JSON object: `git_step`,
+  `exit_code` and `output_tail`. `git_step` is `commit` for this code.
+  `output_tail` is the redacted end of the git output. The detail holds no `output_tail` when the worker cannot read the
+  secret list.
 - A git operation of the repository connector that fails in an execution
   stops with `operation_failed` and the code `repository.connector.git_failed`.
-  The stop detail holds the redacted git cause, cut to 300 characters.
+  The stop detail is a JSON object: `git_step`, `exit_code` and `output_tail`.
+  `git_step` is the worker git step (`push`, `merge_base` or `fetch_base`),
+  else the name of the connector operation, for example `fetch base` or
+  `clone`. `output_tail` is the redacted end of the git
+  output, and a path inside the checkout of the failed operation stays readable. The detail holds no
+  `output_tail` when the worker cannot read the secret list.
+  `git_step` and `exit_code` are `null` when the worker cannot read them, for
+  example at a deadline end.
 - A worker runs the setup of the environment of each repository binding in
   each checkout and each clone: `updateContentCommand`, then
   `postCreateCommand`. A setup that changes a tracked file fails, and the
@@ -534,11 +543,22 @@ No query fields are accepted. The required file supplies the following fields.
   below, and its output and the stop detail name the paths. A setup failure on
   the node head reruns the setup on the base head. A failure on the base head
   stops with `environment_failed` and the code `setup_failed`. The stop detail
-  of `setup_failed` holds `output_tail`, the redacted end of the output of the
-  failed command, at most 1500 characters. The detail stays at most 2048
-  characters. To fit, the worker drops the last `changed_tracked_files` entries
-  and adds `changed_tracked_files_omitted` with their count, then cuts
-  `output_tail` from its start. A pass on the base head is a code failure of
+  of `setup_failed` is a JSON object: `exit_code`, `signal`, `timed_out`,
+  `command`, `output_tail` and, when the setup changed a tracked file,
+  `changed_tracked_files` and `changed_tracked_files_omitted`. `output_tail` is
+  the redacted end of the output of the failed command, at most 1500
+  characters. When the setup has no command result, the detail is a JSON
+  object with `commands`, the redacted setup commands joined with `; `, and an
+  empty `output_tail`. The detail stays at most 2048 characters. To fit, the
+  worker cuts each text field to 300 characters. It keeps the longest prefix of
+  `changed_tracked_files` that fits and adds `changed_tracked_files_omitted`
+  with the count of the other files. Then it keeps the longest end of
+  `output_tail` that fits, counted in JSON characters. When the fields alone
+  with the omitted count fit but the fields with an empty `output_tail` and an
+  empty file list do not fit, the detail holds no `output_tail` and no
+  `changed_tracked_files`, and `changed_tracked_files_omitted` holds the count
+  of all files. When even those fields do not fit, the worker cuts the longest
+  text field first until the detail fits. A pass on the base head is a code failure of
   the node unit.
   The node unit then gets the setup output as its first revision instruction,
   and the setup runs again before the next verification. The reviewer then
@@ -548,9 +568,9 @@ No query fields are accepted. The required file supplies the following fields.
   the budget is a budget end. 127 on both heads stops with `environment_failed`
   and the code `command_absent`. The stop detail holds the exit code and the
   command. The affected test run of an `implement` node stops with `affected_invalid` for an invalid declaration or an invalid report at both heads, and with `affected_timeout` when `time_limit_s` ends the command of the base run. `affected_timeout` is the base run only. A head run that `time_limit_s` ends is a failed affected verdict, not a stop: the failure text is `The affected tests reached their time limit of <time_limit_s> s at <commit>.` followed by the last 4 KiB of the output. The node unit gets that text as a revision instruction at the release gate, and the reviewer assesses `criterion_not_met` at the stage `affected` with that text. The execution does not end `environment_failed`.
-  A verification command that fails runs again on the base commit, after the setup of the base clone. The failure is the same way when the exit code, the timeout state and the last output line are equal, with each digit run read as `0`. A verification that fails the same way on the base commit stops with `environment_failed` and the code `base_failed`. The stop detail is a JSON object: `index`, `command`, `exit_code`, `timed_out` and `last_line`. The stop does not count toward `mission.consecutive_failure_limit`, and the environment proof stays as it is.
+  A verification command that fails runs again on the base commit, after the setup of the base clone. The failure is the same way when the exit code, the timeout state and the last output line are equal, with each digit run read as `0`. A verification that fails the same way on the base commit stops with `environment_failed` and the code `base_failed`. The stop detail is a JSON object: `index`, `command`, `exit_code`, `timed_out`, `last_line` and `output_tail`. `output_tail` is the redacted end of the output of the failed command, at most 1500 characters. The stop does not count toward `mission.consecutive_failure_limit`, and the environment proof stays as it is.
   A setup in a clone stops with `environment_failed` and the code `disk_low` before any setup command or verification runs, when the free disk of a checkout directory is below `footprint.disk_free_ratio` times its total bytes. The server sends the ratio as `disk_free_ratio` in the execution setup. The stop detail is a JSON object: `free_bytes`, `total_bytes`, `disk_free_ratio` and `directory`. A free disk equal to the limit passes. The cause is `infrastructure` with the subcategory `disk_low`, because a full disk is a host fault and not a code failure.
-  A plan verification command that reaches the command limit stops with `environment_failed` and the code `verification_timeout`, with no revision turn. The stop detail is a JSON object: `index` (the zero-based index of the command), `command`, `limit_ms` and `exit_code`. The stop counts as a failure, and the node pauses with `failure_limit` after `mission.consecutive_failure_limit` such stops.
+  A plan verification command that reaches the command limit stops with `environment_failed` and the code `verification_timeout`, with no revision turn. The stop detail is a JSON object: `index` (the zero-based index of the command), `command`, `limit_ms`, `exit_code` and `output_tail`. `output_tail` is the redacted end of the output of the command, at most 1500 characters. Each detail of `setup_failed`, `base_failed` and `verification_timeout` stays at most 2048 characters. The worker cuts `output_tail` to fit. The redaction keeps an `ERR_` code and a path inside the checkout. Two stops that differ only in `output_tail` count as a repeat for `repeated_stop`. The stop counts as a failure, and the node pauses with `failure_limit` after `mission.consecutive_failure_limit` such stops.
 - Mission checks the release predicate of a release with no `stop` in the
   release transaction, before the terminal write, under [the release admission](https://github.com/kanthorlabs/kanthord/blob/main/docs/brainstorm/mission-service.impl.md#the-release-admission).
   A release that fails it answers 409 `mission.release.obligation_unmet` with

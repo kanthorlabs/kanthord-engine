@@ -24,6 +24,8 @@ import {
   fetchAndCheckout,
   fetchBase,
   gitLsRemote,
+  type GitOrigin,
+  gitOriginOf,
   landedOn,
   listFilesAtCommit,
   probePush,
@@ -246,6 +248,10 @@ export class RepositoryComponent implements GitWriter {
 
   static gitFailureReasonOf(error: unknown): ResourceFailureReason {
     return gitFailureReason(error);
+  }
+
+  static gitOriginOf(error: unknown): GitOrigin {
+    return gitOriginOf(error);
   }
 
   sshHostKeysOf(tx: Transaction, platform: string, address: string): string {

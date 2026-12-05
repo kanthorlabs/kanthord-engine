@@ -31,7 +31,10 @@ import { EndReason, ExecutionStop } from "./execution-run.ts";
 import { VerificationContext } from "./method-telemetry.ts";
 import { VerificationMemo } from "./verification-memo.ts";
 import { REASON_MAX_LENGTH } from "../../kernel/probe.ts";
-import { EnvironmentFailure } from "../../scheduler/contract.ts";
+import {
+  EnvironmentFailure,
+  STOP_DETAIL_MAX_LENGTH,
+} from "../../scheduler/contract.ts";
 import { COMMAND_LIMIT_MS } from "./budget.ts";
 import {
   PROCESS_TREE_PIDS,
@@ -248,6 +251,9 @@ suite("verification commands", { concurrency: SUITE_CONCURRENCY }, () => {
 
   const FAILED_EXIT = 1;
   const NO_EXIT = -1;
+  const BOOM = "boom";
+  const LONG_OUTPUT_LINES = 500;
+  const LONG_TOKEN_LENGTH = 40;
   const SUCCESS_EXIT = 0;
   const baseResult = (
     exit_code: number | null,
@@ -457,6 +463,7 @@ suite("verification commands", { concurrency: SUITE_CONCURRENCY }, () => {
       limit_ms: COMMAND_LIMIT_MS,
       exit_code: null,
       command: "sleep 30",
+      output_tail: "",
     });
     assert.equal(infrastructureStop(run), null);
   });
@@ -470,7 +477,7 @@ suite("verification commands", { concurrency: SUITE_CONCURRENCY }, () => {
     );
     assert.ok(stop);
     const detail = stop.detail ?? "";
-    assert.ok(detail.length <= REASON_MAX_LENGTH);
+    assert.ok(detail.length <= STOP_DETAIL_MAX_LENGTH);
     assert.ok(!detail.includes(token));
     assert.match(detail, /"index":0/);
     assert.match(detail, /"exit_code":null/);
@@ -582,8 +589,67 @@ suite("verification commands", { concurrency: SUITE_CONCURRENCY }, () => {
       exit_code: FAILED_EXIT,
       timed_out: false,
       last_line: DOWNLOAD_FAILED,
+      output_tail: `${DOWNLOAD_FAILED}\n`,
     });
     assert.deepEqual(run.flaky, [false]);
+  });
+
+  async function baseFailedDetail(
+    t: TestContext,
+    command: string,
+    lastLine: string,
+  ): Promise<{ detail: string; parsed: Record<string, unknown> }> {
+    const { input } = countedInput(temporary(t), [command]);
+    const run = await runVerificationsWithOutput({
+      ...input,
+      baseline: async () => baseResult(FAILED_EXIT, lastLine),
+    });
+    const stop = environmentStop(run);
+    assert.ok(stop);
+    const detail = stop.detail ?? "";
+    assert.ok(detail.length <= STOP_DETAIL_MAX_LENGTH);
+    return { detail, parsed: JSON.parse(detail) };
+  }
+
+  test("a base failure detail holds the last line and the output tail", async (t) => {
+    const { parsed } = await baseFailedDetail(
+      t,
+      `echo ${BOOM}; exit ${FAILED_EXIT}`,
+      BOOM,
+    );
+    assert.equal(parsed.last_line, BOOM);
+    assert.ok(String(parsed.output_tail).includes(BOOM));
+  });
+
+  test("a base failure with a long output keeps the end of the output", async (t) => {
+    const { parsed } = await baseFailedDetail(
+      t,
+      `i=0; while [ $i -lt ${LONG_OUTPUT_LINES} ]; do printf 'abcdefghi\\n'; i=$((i+1)); done; echo END-OF-OUTPUT; exit ${FAILED_EXIT}`,
+      "END-OF-OUTPUT",
+    );
+    assert.ok(String(parsed.output_tail).trimEnd().endsWith("END-OF-OUTPUT"));
+  });
+
+  test("(security) a base failure detail holds no token text of the output", async (t) => {
+    const token = "A".repeat(LONG_TOKEN_LENGTH);
+    const { detail } = await baseFailedDetail(
+      t,
+      `echo "key ${token}"; exit ${FAILED_EXIT}`,
+      `key ${token}`,
+    );
+    assert.ok(!detail.includes(token));
+  });
+
+  test("a timeout stop detail holds the printed line in the output tail", async (t) => {
+    const { input } = countedInput(temporary(t), ["echo started; sleep 30"]);
+    const stop = environmentStop(
+      await runVerificationsWithOutput({ ...input, commandLimitMs: 500 }),
+    );
+    assert.ok(stop);
+    const detail = stop.detail ?? "";
+    assert.ok(detail.length <= STOP_DETAIL_MAX_LENGTH);
+    assert.equal(stop.code, EnvironmentFailure.VerificationTimeout);
+    assert.ok(String(JSON.parse(detail).output_tail).includes("started"));
   });
 
   test("a command that times out on the head and on the base is a base failure", async (t) => {

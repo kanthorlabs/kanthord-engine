@@ -29,14 +29,20 @@ import {
 } from "../../scheduler/contract.ts";
 import { GIT_COMMIT_FAILED } from "./stop-codes.ts";
 import { SetupEnd, type SetupFailure, setupStop } from "./environment-setup.ts";
-import { RepositoryErrorCode } from "../../repository/contract.ts";
+import {
+  GitExitError,
+  RepositoryErrorCode,
+} from "../../repository/contract.ts";
 import { GitStage, GitWriteError } from "../../repository/connector.ts";
+import { GitStep, markGitStep } from "./git-step.ts";
 import { stopAfter } from "../../kernel/stop-test-support.ts";
 
 const SETTLE_CALL_COUNT = 1;
 const CALLS = 2;
 const NO_CALLS = 0;
 const NO_FILES = 0;
+const ANSI_TAIL_LENGTH = 1500;
+const ANSI_PERIOD = 5;
 const VALUE = "value";
 const ERROR = "test.operation.failed";
 const CLAIM = {
@@ -596,6 +602,31 @@ test("an environment failure stop detail with an output tail stays within the de
   assert.ok(tail.endsWith(detail.output_tail));
 });
 
+test("an environment failure stop detail with digests and an ANSI tail keeps the longest raw tail that fits", async (t) => {
+  const run = fixture(async () => {}, undefined, DIGESTS);
+  stopAfter(t, () => run.dispose());
+  const tail = Array.from({ length: ANSI_TAIL_LENGTH }, (_, index) =>
+    index % ANSI_PERIOD === NO_FILES ? "\u001b" : "a",
+  ).join("");
+  const stop = await releasedStop(
+    run,
+    new ExecutionStop(
+      EndReason.EnvironmentFailed,
+      "setup_failed",
+      JSON.stringify({ exit_code: 3, output_tail: tail }),
+    ),
+  );
+  const detail = JSON.parse(stop.detail!);
+  assert.ok(stop.detail!.length <= STOP_DETAIL_MAX_LENGTH);
+  assert.deepEqual(detail.digests, DIGESTS);
+  assert.ok(tail.endsWith(detail.output_tail));
+  const longer = tail.slice(tail.length - detail.output_tail.length - 1);
+  assert.ok(
+    JSON.stringify({ ...detail, output_tail: longer }).length >
+      STOP_DETAIL_MAX_LENGTH,
+  );
+});
+
 test("an environment failure stop detail with many changed files stays within the detail limit after the digests join", async (t) => {
   const run = fixture(async () => {}, undefined, DIGESTS);
   stopAfter(t, () => run.dispose());
@@ -662,19 +693,25 @@ test("a budget-end release sends the cause with the timeout of the last noted ve
   );
 });
 
+const COMMIT_EXIT_CODE = 1;
+
 test("a git commit failure sends the redacted git stderr and its suspects", async (t) => {
   const run = fixture();
   stopAfter(t, () => run.dispose());
   const stop = await releasedStop(
     run,
     new CodedError(GIT_COMMIT_FAILED, "commit failed", {
-      cause: new Error(`hook rejected ${RUN_SECRET}`),
+      cause: new GitExitError(COMMIT_EXIT_CODE, `hook rejected ${RUN_SECRET}`),
     }),
   );
   assert.deepEqual(stop, {
     reason: EndReason.OperationFailed,
     code: GIT_COMMIT_FAILED,
-    detail: "Error: hook rejected [redacted]",
+    detail: JSON.stringify({
+      git_step: GitStep.Commit,
+      exit_code: COMMIT_EXIT_CODE,
+      output_tail: "git exited with 1: hook rejected [redacted]",
+    }),
     cause: unattributed([
       CauseCategory.WorkerAction,
       CauseCategory.Environment,
@@ -682,24 +719,113 @@ test("a git commit failure sends the redacted git stderr and its suspects", asyn
   });
 });
 
-test("regression: K112 a git_failed stop carries the redacted git cause in its detail", async (t) => {
+const GIT_EXIT_CODE = 128;
+const PROGRESS_LINE = "Receiving objects: 100% (12/12)\n";
+const PROGRESS_REPEATS = 200;
+
+function gitFailure(cause: Error, step: GitStep = GitStep.Push): GitWriteError {
+  const error = new GitWriteError(
+    GitStage.Push,
+    new Diagnostic(RepositoryErrorCode.GitFailed, "git failed.", { cause }),
+  );
+  markGitStep(error, step);
+  return error;
+}
+
+async function gitFailureDetail(
+  run: ExecutionRun,
+  error: Error,
+  step: GitStep = GitStep.Push,
+): Promise<Record<string, unknown>> {
+  const stop = await releasedStop(run, gitFailure(error, step));
+  assert.ok(stop.detail);
+  assert.ok(stop.detail.length <= STOP_DETAIL_MAX_LENGTH);
+  return JSON.parse(stop.detail);
+}
+
+test("a git_failed stop detail holds the git step, the exit code and the end of the git output", async (t) => {
+  const run = fixture();
+  stopAfter(t, () => run.dispose());
+  const detail = await gitFailureDetail(
+    run,
+    new GitExitError(GIT_EXIT_CODE, "fatal: remote error"),
+  );
+  assert.equal(detail.git_step, GitStep.Push);
+  assert.equal(detail.exit_code, GIT_EXIT_CODE);
+  assert.ok(String(detail.output_tail).endsWith("fatal: remote error"));
+});
+
+test("a git_failed stop detail keeps the error line after long progress output", async (t) => {
+  const run = fixture();
+  stopAfter(t, () => run.dispose());
+  const stderr = `${PROGRESS_LINE.repeat(PROGRESS_REPEATS)}fatal: the error line`;
+  assert.ok(stderr.length > STOP_DETAIL_MAX_LENGTH);
+  const detail = await gitFailureDetail(
+    run,
+    new GitExitError(GIT_EXIT_CODE, stderr),
+    GitStep.FetchBase,
+  );
+  assert.equal(detail.git_step, GitStep.FetchBase);
+  assert.ok(String(detail.output_tail).endsWith("fatal: the error line"));
+});
+
+test("regression: K219 H1 a git_failed stop holds the git step and the exit code and no output tail when the secrets read rejects", async (t) => {
+  const run = fixture(undefined, async () => {
+    throw new Error("store unreadable");
+  });
+  stopAfter(t, () => run.dispose());
+  const stopped = await run.stopOf(
+    gitFailure(new GitExitError(GIT_EXIT_CODE, "fatal: remote error")),
+  );
+  assert.equal(stopped.reason, EndReason.OperationFailed);
+  assert.equal(stopped.code, RepositoryErrorCode.GitFailed);
+  assert.ok(stopped.detail);
+  assert.deepEqual(JSON.parse(stopped.detail), {
+    git_step: GitStep.Push,
+    exit_code: GIT_EXIT_CODE,
+  });
+});
+
+test("a git_failed stop detail holds no known secret of the git output", async (t) => {
   const run = fixture();
   stopAfter(t, () => run.dispose());
   const stop = await releasedStop(
     run,
-    new GitWriteError(
-      GitStage.Push,
-      new Diagnostic(RepositoryErrorCode.GitFailed, "push: git failed.", {
-        cause: new Error(`push: rejected ${RUN_SECRET}`),
-      }),
+    gitFailure(new GitExitError(GIT_EXIT_CODE, `push: rejected ${RUN_SECRET}`)),
+  );
+  assert.ok(stop.detail);
+  assert.ok(!stop.detail.includes(RUN_SECRET));
+  assert.ok(String(JSON.parse(stop.detail).output_tail).includes("[redacted]"));
+});
+
+const FETCH_BASE_OPERATION = "fetch base";
+
+test("a connector git_failed stop detail holds the operation and keeps a path inside its directory", async (t) => {
+  const run = fixture();
+  stopAfter(t, () => run.dispose());
+  const directory = "/w/pool/0123456789abcdef0123456789abcdef";
+  const stop = await releasedStop(
+    run,
+    new Diagnostic(
+      RepositoryErrorCode.GitFailed,
+      `${FETCH_BASE_OPERATION}: git failed.`,
+      {
+        cause: new GitExitError(
+          GIT_EXIT_CODE,
+          `fatal: bad ${directory}/a/b.ts`,
+        ),
+        fields: [
+          ["operation", FETCH_BASE_OPERATION],
+          ["directory", directory],
+        ],
+      },
     ),
   );
-  assert.deepEqual(stop, {
-    reason: EndReason.OperationFailed,
-    code: RepositoryErrorCode.GitFailed,
-    detail: "Error: push: rejected [redacted]",
-    cause: unattributed([]),
-  });
+  assert.ok(stop.detail);
+  const detail = JSON.parse(stop.detail);
+  assert.equal(detail.git_step, FETCH_BASE_OPERATION);
+  assert.equal(detail.exit_code, GIT_EXIT_CODE);
+  assert.ok(String(detail.output_tail).includes(`${directory}/a/b.ts`));
 });
 
 test("a git failure whose stderr names an unreachable host sends a network cause", async (t) => {
