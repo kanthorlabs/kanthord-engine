@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import {
   appendFileSync,
@@ -63,6 +64,8 @@ const FAILING_SIGNER = "false";
 const SIGNER_FAILURE = "failed to sign the data";
 const REAL_CONTENT = "real";
 const NO_UNTRACKED_FILES = "";
+const WARM_ARGUMENT = "warm";
+const STREAMING_DEADLINE_MS = 2000;
 
 function writeRefusingHook(hooks: string, marker: string): void {
   mkdirSync(hooks, { recursive: true });
@@ -1083,4 +1086,20 @@ test("regression: a git call with no time left rejects with DeadlineExceeded and
     DeadlineExceeded,
   );
   assert.equal(existsSync(marker), false);
+});
+
+test("regression: a git call that writes output past its time left ends at the deadline with DeadlineExceeded", async (t) => {
+  const bin = temporary(t);
+  const git = join(bin, "git");
+  writeFileSync(
+    git,
+    `#!/bin/sh\n[ "$1" = "${WARM_ARGUMENT}" ] && exit 0\ntrap 'exit 130' INT\ni=0\nwhile [ $i -lt 100 ]; do echo x; sleep 0.1; i=$((i + 1)); done\n`,
+  );
+  chmodSync(git, EXECUTABLE_MODE);
+  execFileSync(git, [WARM_ARGUMENT]);
+  const recorded = { ...env, PATH: `${bin}:${env.PATH}` };
+  await assert.rejects(
+    headCommit(recorded, temporary(t), background, STREAMING_DEADLINE_MS),
+    DeadlineExceeded,
+  );
 });
