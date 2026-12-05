@@ -45,7 +45,7 @@ import { RepositoryComponent } from "../../repository/index.ts";
 import type { ExecutionSetup } from "../../worker/contract.ts";
 import { httpTransport } from "./transport.ts";
 import { testClaim } from "./test-support.ts";
-import { hostExecution } from "./execution.ts";
+import { hostExecution, loopStepOf } from "./execution.ts";
 import { pullLoop } from "./pull-loop.ts";
 import { Backoff, BACKOFF_INITIAL_MS } from "./api.ts";
 import { ChainLevel } from "../../agent/contract.ts";
@@ -65,6 +65,11 @@ useTestPiDirectory();
 const SECRET = Buffer.alloc(32, 7).toString("base64");
 const EXECUTION_NOT_RUNNING_CODE = "scheduler.execution.not_running";
 const EXECUTION_ENDED = "execution ended";
+const RELEASED = {
+  kind: ExecutionEndKind.Released,
+  reason: null,
+  code: null,
+};
 
 function revokedCodeOf(revocation: { signal: AbortSignal }): string | null {
   const reason: unknown = revocation.signal.reason;
@@ -180,7 +185,7 @@ test("host takes handover before setup and method, discards on every method end,
     claim.execution_id,
   );
   let stored: NativeExecutionInput["credentials"] | undefined;
-  assert.equal(
+  assert.deepEqual(
     await hostExecution(input, async (native) => {
       events.push("method");
       stored = native.credentials;
@@ -191,14 +196,14 @@ test("host takes handover before setup and method, discards on every method end,
       mkdirSync(join(scratch, "session", "home"), { recursive: true });
       return { kind: "released", furtherWork: false };
     }),
-    null,
+    RELEASED,
   );
   assert.deepEqual(events, ["handover", "setup", "method"]);
   assert.equal(existsSync(scratch), false);
   const logs: Record<string, unknown>[] = [];
   const locked = dirname(scratch);
   try {
-    assert.equal(
+    assert.deepEqual(
       await hostExecution(
         { ...input, log: (record) => void logs.push(record) },
         async () => {
@@ -207,7 +212,7 @@ test("host takes handover before setup and method, discards on every method end,
           return { kind: "released", furtherWork: false };
         },
       ),
-      null,
+      RELEASED,
     );
   } finally {
     chmodSync(locked, PRIVATE_DIRECTORY_MODE);
@@ -224,30 +229,32 @@ test("host takes handover before setup and method, discards on every method end,
     reason: EndReason.OperationFailed,
     code: "llm.provider.unavailable",
   };
-  assert.equal(
+  assert.deepEqual(
     await hostExecution(input, async () => ({
       kind: "released",
       furtherWork: true,
       stop,
     })),
-    null,
+    { kind: ExecutionEndKind.Released, reason: stop.reason, code: stop.code },
   );
-  assert.equal(
-    (
-      (await hostExecution(input, async () => ({
-        kind: "ended",
-        ...stop,
-      }))) as Diagnostic | null
-    )?.code,
-    stop.code,
+  assert.deepEqual(
+    await hostExecution(input, async () => ({
+      kind: "ended",
+      ...stop,
+    })),
+    { kind: ExecutionEndKind.Ended, ...stop },
   );
-  assert.equal(
+  assert.deepEqual(
     await hostExecution(input, async () => ({
       kind: "ended",
       reason: EndReason.Revoked,
       code: "scheduler.execution.not_running",
     })),
-    null,
+    {
+      kind: ExecutionEndKind.Ended,
+      reason: EndReason.Revoked,
+      code: EXECUTION_NOT_RUNNING_CODE,
+    },
   );
   assert.equal(
     await stored!.items[0]!.store.read(credential.provider_id),
@@ -318,7 +325,7 @@ test("host takes handover before setup and method, discards on every method end,
         },
       }));
       t.mock.method(api.mission, operation, async () => failure);
-      assert.equal(
+      assert.deepEqual(
         await hostExecution(input, async (native) => {
           let aborted = false;
           held = native.sshAccess;
@@ -343,7 +350,7 @@ test("host takes handover before setup and method, discards on every method end,
             cancellation[Symbol.dispose]();
           }
         }),
-        null,
+        RELEASED,
       );
       assert.equal(held?.size, NO_ENTRIES);
     }
@@ -362,7 +369,7 @@ test("host takes handover before setup and method, discards on every method end,
       };
     },
   );
-  assert.equal(
+  assert.deepEqual(
     await hostExecution(input, async (native) => {
       assert.deepEqual(
         await native
@@ -372,7 +379,7 @@ test("host takes handover before setup and method, discards on every method end,
       );
       return { kind: "released", furtherWork: false };
     }),
-    null,
+    RELEASED,
   );
   assert.deepEqual(linkUpdateRequests, [
     {
@@ -393,7 +400,7 @@ test("host takes handover before setup and method, discards on every method end,
         error: { code, message: "Ended", details: null },
       },
     }));
-    assert.equal(
+    assert.deepEqual(
       await hostExecution(input, async (native) => {
         await assert.rejects(
           native
@@ -405,7 +412,7 @@ test("host takes handover before setup and method, discards on every method end,
         assert.equal(revokedCodeOf(native.revocation), code);
         return { kind: "released", furtherWork: false };
       }),
-      null,
+      RELEASED,
     );
   }
   t.mock.method(api.worker, "execution.setup.get", async () => ({
@@ -420,11 +427,15 @@ test("host takes handover before setup and method, discards on every method end,
       },
     },
   }));
-  assert.equal(
+  assert.deepEqual(
     await hostExecution(input, async () => {
       assert.fail("Revoked claim ran");
     }),
-    null,
+    {
+      kind: ExecutionEndKind.Ended,
+      reason: EndReason.Revoked,
+      code: "gateway.invocation.execution_proof_failed",
+    },
   );
 });
 
@@ -550,7 +561,7 @@ test("host builds the SSH access of each repository from the handover and leaves
       return { kind: "released", furtherWork: false };
     },
   );
-  assert.equal(result, null);
+  assert.deepEqual(result, RELEASED);
   assert.equal(held?.size, NO_ENTRIES);
   const files = filesUnder(state);
   assert.ok(files.some((file) => file.endsWith(join(".git", "HEAD"))));
@@ -661,7 +672,7 @@ test("host builds a relay SSH access for a repository whose handover holds no SS
       return { kind: "released", furtherWork: false };
     },
   );
-  assert.equal(result, null);
+  assert.deepEqual(result, RELEASED);
   assert.deepEqual(signed, [
     {
       binding_id: RELAY_BINDING,
@@ -866,24 +877,26 @@ function refusedSetupHost(
     registration: REGISTRATION,
     backoff: entry.backoff ?? instantBackoff(t).backoff,
     shutdown,
-    host: (execution) =>
-      hostExecution(
-        {
-          api,
-          claim: execution,
-          clientSecret: SECRET,
-          context: shutdown,
-          workspaces: WorkspaceRoot.open(temporary(t)),
-          transport: new RepositoryComponent(),
-          modelRuntimeFactory: async () => {
-            throw new Error("Unexpected inference");
+    host: async (execution) =>
+      loopStepOf(
+        await hostExecution(
+          {
+            api,
+            claim: execution,
+            clientSecret: SECRET,
+            context: shutdown,
+            workspaces: WorkspaceRoot.open(temporary(t)),
+            transport: new RepositoryComponent(),
+            modelRuntimeFactory: async () => {
+              throw new Error("Unexpected inference");
+            },
+            toolSandbox: { credentialPlaces: [], addedPlaces: [] },
+            env: hostEnvironment(),
+            sessionRoot: SESSION_ROOT,
+            log: (record) => logs.push(record),
           },
-          toolSandbox: { credentialPlaces: [], addedPlaces: [] },
-          env: hostEnvironment(),
-          sessionRoot: SESSION_ROOT,
-          log: (record) => logs.push(record),
-        },
-        async () => assert.fail("Refused setup ran the method"),
+          async () => assert.fail("Refused setup ran the method"),
+        ),
       ),
     register: async () => REGISTRATION,
     pulling: () => {},
@@ -1138,9 +1151,88 @@ test("a stop context reaches the execution with the given stop and keeps the con
   );
   await entered.promise;
   stops.cancel(requested);
-  assert.equal(await hosted, null);
+  assert.deepEqual(await hosted, RELEASED);
   context.cancel();
   assert.deepEqual(seen, [{ reason: requested, contextOpen: true }]);
+});
+
+test("a claim whose stop signal aborts before the host starts takes no handover, opens no session and releases with worker_stopped in a new context with the claim deadline", async (t) => {
+  const api = httpTransport("http://127.0.0.1:1");
+  const claim = testClaim();
+  const handover = t.mock.method(api.worker, "handover", async () =>
+    assert.fail("Late claim took the handover"),
+  );
+  t.mock.method(api.tracking, "telemetryWrite", async () => ({
+    type: OperationResultType.Completed,
+    status: 200,
+    data: {},
+  }));
+  const releases: { body: unknown; deadline: number | null }[] = [];
+  t.mock.method(
+    api.scheduler,
+    "executionRelease",
+    async (
+      request: { body: unknown },
+      options: Parameters<typeof api.scheduler.executionRelease>[1],
+    ) => {
+      assert.equal(options!.context!.signal.aborted, false);
+      releases.push({
+        body: request.body,
+        deadline: options!.context!.deadline,
+      });
+      return {
+        type: OperationResultType.Completed,
+        status: 200,
+        data: { execution_id: claim.execution_id, ended_at: Date.now() },
+      };
+    },
+  );
+  const stop = new CancellationContext();
+  stop.cancel();
+  const records: Record<string, unknown>[] = [];
+  const outcome = await hostExecution(
+    {
+      api,
+      claim,
+      clientSecret: SECRET,
+      context: background,
+      stop,
+      workspaces: WorkspaceRoot.open(temporary(t)),
+      transport: new RepositoryComponent(),
+      modelRuntimeFactory: async () => {
+        throw new Error("Unexpected inference");
+      },
+      toolSandbox: { credentialPlaces: [], addedPlaces: [] },
+      env: hostEnvironment(),
+      log: (record) => records.push(record),
+    },
+    async () => assert.fail("Late claim opened a session"),
+  );
+  assert.deepEqual(outcome, {
+    kind: ExecutionEndKind.Released,
+    reason: EndReason.WorkerStopped,
+    code: null,
+  });
+  assert.equal(handover.mock.callCount(), NO_ENTRIES);
+  assert.equal(releases.length, ONE_ENTRY);
+  assert.deepEqual(releasedStop(releases[0]!.body), {
+    further_work: true,
+    reason: EndReason.WorkerStopped,
+    code: null,
+  });
+  assert.equal(releases[0]!.deadline, claim.expired_at);
+  assert.deepEqual(
+    records
+      .filter((record) => record.msg === EXECUTION_ENDED)
+      .map(({ kind, reason, code }) => ({ kind, reason, code })),
+    [
+      {
+        kind: ExecutionEndKind.Released,
+        reason: EndReason.WorkerStopped,
+        code: null,
+      },
+    ],
+  );
 });
 
 test("an execution-end answer of an agent tool call ends the execution as revoked with no release", async (t) => {
@@ -1215,7 +1307,7 @@ test("an execution-end answer of an agent tool call ends the execution as revoke
     fauxAssistantMessage("unexpected"),
   ]);
   const records: Record<string, unknown>[] = [];
-  assert.equal(
+  assert.deepEqual(
     await hostExecution({
       api,
       claim,
@@ -1228,7 +1320,11 @@ test("an execution-end answer of an agent tool call ends the execution as revoke
       env: hostEnvironment(),
       log: (record) => records.push(record),
     }),
-    null,
+    {
+      kind: ExecutionEndKind.Ended,
+      reason: EndReason.Revoked,
+      code: EXECUTION_NOT_RUNNING_CODE,
+    },
   );
   assert.deepEqual(
     records.filter((record) => record.msg === EXECUTION_ENDED),

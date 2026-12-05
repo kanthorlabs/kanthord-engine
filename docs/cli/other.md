@@ -905,8 +905,11 @@ exits `1`. A restart with the same client identity inside the heartbeat window
 resumes the same registration, and its first pull returns the same claim.
 
 `SIGINT` and `SIGTERM` stop further startup and further work pulls. A stop
-aborts the outstanding work pull. A claim that commits during that abort has no
-worker until its lease expires, and settlement then declares it lost. The
+aborts the outstanding work pull. When the answer of that pull still brings a
+claim, the application takes no handover and releases the execution with
+`worker_stopped`. A claim that commits during that abort and whose answer does
+not reach the application has no worker until its lease expires, and settlement
+then declares it lost. The
 application deregisters only a registration whose runtime identity it knows. It
 exits `0` after a successful deregistration or after the `404` that ends its
 registration, and exits `1` on any other deregistration or cleanup failure,

@@ -11,7 +11,13 @@ import {
 } from "../../scheduler/contract.ts";
 import { Backoff, BACKOFF_INITIAL_MS } from "./api.ts";
 import { httpTransport } from "./transport.ts";
-import { GATE_POLL_MS, pullLoop, SETUP_UNAVAILABLE } from "./pull-loop.ts";
+import {
+  GATE_POLL_MS,
+  pullLoop,
+  pullWork,
+  SETUP_UNAVAILABLE,
+  WorkAnswerKind,
+} from "./pull-loop.ts";
 import { testClaim } from "./test-support.ts";
 
 const REGISTRATION = {
@@ -122,13 +128,10 @@ test("pull loop backs off no work and uncertainty with fresh keys and stops slee
     pulling: () => {},
     claimed: () => assert.fail("Unexpected claim"),
   });
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let round = 0; round < SETTLE_ROUNDS; round++) await turn();
   assert.equal(keys.length, ONCE);
   t.mock.timers.tick(1000);
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let round = 0; round < SETTLE_ROUNDS; round++) await turn();
   const twice = 2;
   assert.equal(keys.length, twice);
   assert.equal(new Set(keys).size, twice);
@@ -346,4 +349,85 @@ test("a closed gate sends no claim, and an open gate sends the claim", async (t)
   t.mock.timers.tick(GATE_POLL_MS);
   assert.equal(await running, null);
   assert.equal(pulls, ONCE);
+});
+
+test("one work pull sends the registration and answers the kind of each answer", async (t) => {
+  const api = httpTransport("http://127.0.0.1:1");
+  const execution = testClaim();
+  const failure = (status: number, code: string) => ({
+    type: OperationResultType.Failure,
+    status,
+    error: {
+      request_id: "request_01ARZ3NDEKTSV4RRFFQ69G5FAA",
+      error: { code, message: "test refusal", details: null },
+    },
+  });
+  const refusal = "gateway.authentication.unauthorized";
+  const cases = [
+    {
+      result: {
+        type: OperationResultType.Completed,
+        status: 200,
+        data: { kind: "claimed", execution },
+      },
+      answer: { kind: WorkAnswerKind.Claimed, execution },
+    },
+    {
+      result: {
+        type: OperationResultType.Completed,
+        status: 200,
+        data: { kind: "no-work" },
+      },
+      answer: { kind: WorkAnswerKind.NoWork },
+    },
+    {
+      result: failure(403, "gateway.registration.required"),
+      answer: { kind: WorkAnswerKind.RegistrationRequired },
+    },
+    {
+      result: { type: OperationResultType.Indeterminate },
+      answer: { kind: WorkAnswerKind.Retry },
+    },
+    {
+      result: failure(500, "system.operation.unknown"),
+      answer: { kind: WorkAnswerKind.Retry },
+    },
+    {
+      result: failure(401, "gateway.jwt.connection_superseded"),
+      answer: { kind: WorkAnswerKind.Retry },
+    },
+  ];
+  const context = new CancellationContext();
+  for (const { result, answer } of cases) {
+    const sent: unknown[] = [];
+    t.mock.method(
+      api.scheduler,
+      "workPull",
+      async (
+        request: { body: unknown },
+        options: Parameters<typeof api.scheduler.workPull>[1],
+      ) => {
+        sent.push(request.body, options!.context);
+        return result;
+      },
+    );
+    assert.deepEqual(
+      await pullWork({ api, registration: REGISTRATION, context }),
+      answer,
+    );
+    assert.deepEqual(sent, [
+      {
+        resource_identity: REGISTRATION.resource_identity,
+        runtime_identity: REGISTRATION.runtime_identity,
+      },
+      context,
+    ]);
+  }
+  t.mock.method(api.scheduler, "workPull", async () => failure(403, refusal));
+  const refused = await pullWork({ api, registration: REGISTRATION, context });
+  assert.equal(refused.kind, WorkAnswerKind.Refused);
+  assert.equal(
+    refused.kind === WorkAnswerKind.Refused && refused.refusal.code,
+    refusal,
+  );
 });

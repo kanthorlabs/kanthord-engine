@@ -998,6 +998,78 @@ test("a stop whose release fails answers worker.stop.execution_live with the exe
   assert.deepEqual(live.events, ["push", "release"]);
 });
 
+function lateClaimUnit(t: TestContext) {
+  const events: string[] = [];
+  const releases: unknown[] = [];
+  let pulls = 0;
+  const { transport, deregistrations } = scripted({
+    pull: async (context) => {
+      pulls++;
+      await cancelled(context);
+      return completed({ kind: WorkPullKind.Claimed, execution: testClaim() });
+    },
+    handover: async () => assert.fail("Late claim took the handover"),
+    deregister: () => {
+      events.push("deregister");
+      return completed({
+        runtime_identity: REGISTRATION.runtime_identity,
+        registered: false,
+      });
+    },
+  });
+  Object.assign(transport.scheduler, {
+    executionRelease: async (input: { body: unknown }) => {
+      events.push("release");
+      releases.push(input.body);
+      return completed({});
+    },
+  });
+  Object.assign(transport.tracking, {
+    telemetryWrite: async () => completed({}),
+  });
+  const unit = unitOf(t, transport);
+  const running = unit.run();
+  return {
+    unit,
+    running,
+    events,
+    releases,
+    deregistrations,
+    pulled: async () => {
+      while (!pulls) await delay(1, undefined, { signal: t.signal });
+    },
+  };
+}
+
+test("a claim that arrives with the pull that a stop aborts takes no handover, releases with worker_stopped and then deregisters", async (t) => {
+  const late = lateClaimUnit(t);
+  await late.pulled();
+  assert.equal(await late.unit.stop(), null);
+  assert.equal(await late.running, null);
+  assert.deepEqual(late.events, ["release", "deregister"]);
+  assert.deepEqual(
+    late.releases.map((release) => {
+      const { further_work, stop } = release as {
+        further_work: boolean;
+        stop: { reason: string; code: string | null };
+      };
+      return { further_work, reason: stop.reason, code: stop.code };
+    }),
+    [{ further_work: true, reason: WORKER_STOPPED, code: null }],
+  );
+});
+
+test("abandon sends no release for a claim that arrives with the pull that it aborts and keeps every registration", async (t) => {
+  const late = lateClaimUnit(t);
+  await late.pulled();
+  const error = await late.unit.abandon();
+  assert.ok(error instanceof Diagnostic);
+  assert.equal(error.code, LIVE_STOP);
+  await late.running;
+  assert.deepEqual(late.events, []);
+  assert.deepEqual(late.deregistrations, []);
+});
+
 test("the tool sandbox of a worker host holds its configuration directory as a credential place and its data and state directories and the server places as added places", () => {
   const env = {
     XDG_CONFIG_HOME: "/host/config",
