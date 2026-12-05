@@ -36,7 +36,7 @@ import {
 import { GitStep, withinGit } from "./method-telemetry.ts";
 import type { NativeAgent } from "./native-agent-session.ts";
 import { readSetupRecord } from "./setup-record.ts";
-import { openFailureOf } from "./agent-open.ts";
+import { openBudgetEnded, openFailureOf } from "./agent-open.ts";
 import { mergedBranchesOf, repositoryOf } from "./setup-repository.ts";
 import type { HostInput } from "./chain-host.ts";
 import { PoolClass, prepareTree } from "./tree-pool.ts";
@@ -338,6 +338,11 @@ export interface AgentHost {
 export function agentOpenPort(host: AgentHost): AgentPort {
   return {
     async open(request) {
+      if (
+        !host.run.operationContext.signal.aborted &&
+        openBudgetEnded(host.budget)
+      )
+        return { kind: PortResultKind.BudgetEnd };
       try {
         return ok(await host.open(request));
       } catch (error) {

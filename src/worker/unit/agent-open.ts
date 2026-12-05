@@ -8,6 +8,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { CancellationContext, type Context } from "../../kernel/context.ts";
 import { SpanStatus } from "../../tracking/contract.ts";
+import { REASON_MAX_LENGTH } from "../../kernel/probe.ts";
 import type { AgentSetup, ExecutionSetup } from "../contract.ts";
 import {
   type AgentEvent,
@@ -17,12 +18,12 @@ import {
   type AgentRun,
   getProfile,
   type KnownSecrets,
+  openAgent,
   SessionKind,
   type SessionRecord,
   type StartRefusal,
   type ToolSandbox,
 } from "../../agent/agent-contract.ts";
-import { openAgent } from "../../agent/agent-contract.ts";
 import { withDeadline } from "../../agent/agent-session.ts";
 import {
   type Profile,
@@ -270,6 +271,11 @@ export interface OpenFailureHost {
   budget: ExecutionBudget;
 }
 
+export function openBudgetEnded(budget: ExecutionBudget): boolean {
+  if (Date.now() >= budget.wallDeadline()) budget.wallDeadlineReached();
+  return budget.exhausted();
+}
+
 export async function openFailureOf(
   host: OpenFailureHost,
   error: unknown,
@@ -277,11 +283,10 @@ export async function openFailureOf(
   const { run, budget } = host;
   if (!(error instanceof AgentOpenError) || run.operationContext.signal.aborted)
     return run.failureOf(error);
-  if (Date.now() >= budget.wallDeadline()) budget.wallDeadlineReached();
-  if (budget.exhausted()) return { kind: PortResultKind.BudgetEnd };
+  if (openBudgetEnded(budget)) return { kind: PortResultKind.BudgetEnd };
   return run.failureOf(
     new ExecutionStop(EndReason.OperationFailed, error.code, {
-      detail: error.message,
+      detail: error.message.slice(0, REASON_MAX_LENGTH) || null,
     }),
   );
 }

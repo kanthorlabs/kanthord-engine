@@ -48,7 +48,13 @@ import { executionEvidence } from "./capabilities/execution-evidence.ts";
 import { linkUpdates } from "./capabilities/link-updates.ts";
 import { EndReason, ExecutionStop } from "./execution-stop.ts";
 import { type PortFailure, PortResultKind } from "./foundry-ports.ts";
+import { REASON_MAX_LENGTH } from "../../kernel/probe.ts";
+import { STOP_DETAIL_MAX_LENGTH } from "../../scheduler/contract.ts";
 import { executionSessionDirectory } from "./session-directory.ts";
+import { agentOpenPort } from "./worker-ports.ts";
+import type { ExecutionRun } from "./execution-run.ts";
+import { type NativeTrace, openNativeAgent } from "./native-agent.ts";
+import type { AgentOpenRequest } from "./foundry-ports.ts";
 import {
   anthropicAgent,
   anthropicSetup,
@@ -74,6 +80,8 @@ const TOOL_RESULT = "toolResult";
 const NEVER_SENT = "never sent";
 const DONE = "done";
 const SWE = "swe@1";
+const RE = "re@1";
+const NO_CONNECTS = 0;
 const ONE_CALL = 1;
 const TWO_TURNS = 2;
 const WALL_MS = 60000;
@@ -664,4 +672,85 @@ test("L6-U12: an error that is not an AgentOpenError maps to the stop that run.f
   const failure = await openFailureOf(host, error);
   assert.equal(failure.kind, PortResultKind.Failed);
   assert.deepEqual(failures, [error]);
+});
+
+async function wallEndedOpen(t: TestContext, review: boolean, stopped = false) {
+  const { setup, workspace } = await setupOf(t, {
+    agentName: review ? RE : SWE,
+  });
+  const sessionRoot = temporary(t);
+  let connects = 0;
+  const budget = new ExecutionBudget({
+    created_at: Date.now(),
+    expired_at: Date.now() + WALL_MS,
+    resource_budget: setup.resource_budget,
+  });
+  const sessions = agentOpen<NativeTrace>({
+    capabilities: {
+      [WorkerTool.EvidenceUpload]: executionEvidence(() => unusedHostTools),
+      [WorkerTool.LinkUpdateList]: linkUpdates(() => unusedHostTools),
+    },
+    modelRuntimeFactory: async () => {
+      connects += 1;
+      throw new Error("the open connected a model");
+    },
+    knownSecrets: async () => [],
+    trace: () => null,
+    sessionRoot,
+    budget,
+    env: hostEnvironment(),
+    toolSandbox: NO_TOOL_SANDBOX,
+    scratchDirectory: join(temporary(t), "scratch"),
+  });
+  const { host, failures } = failureHost(budget, stopped);
+  const port = agentOpenPort({
+    run: host.run as unknown as ExecutionRun,
+    budget,
+    open: (request) =>
+      openNativeAgent({ sessions, request, budget, context: background }),
+  });
+  t.mock.timers.enable({ apis: ["Date"], now: budget.wallDeadline() + 1 });
+  assert.equal(budget.exhausted(), false);
+  const request = {
+    claim: setup,
+    setup,
+    checkouts: [{ binding_id: "binding", name: "app", directory: workspace }],
+    reviewWorkspace: review ? { key: workspace, directory: workspace } : null,
+  } as unknown as AgentOpenRequest;
+  const result = await port.open(request, new CancellationContext(background));
+  return {
+    result,
+    failures,
+    connects: () => connects,
+    budget,
+    directory: join(sessionRoot, setup.execution_id),
+  };
+}
+
+for (const review of [false, true])
+  test(`L6 budget end of each open: ${review ? "a review" : "an implement"} open at a passed wall deadline gives the budget end, makes no session directory and connects no model`, async (t) => {
+    const h = await wallEndedOpen(t, review);
+    assert.deepEqual(h.result, { kind: PortResultKind.BudgetEnd });
+    assert.equal(h.connects(), NO_CONNECTS);
+    assert.equal(existsSync(h.directory), false);
+    assert.equal(h.budget.exhausted(), true);
+  });
+
+test("L6-U12: an AgentOpenError with a long message maps to operation_failed with the message cut to 300 characters, and an empty message gives no detail", async () => {
+  for (const [message, detail] of [
+    ["x".repeat(STOP_DETAIL_MAX_LENGTH + 1), "x".repeat(REASON_MAX_LENGTH)],
+    ["", null],
+  ] as const) {
+    const { host, failures } = failureHost(budgetOf(false));
+    await openFailureOf(host, new AgentOpenError("agent.open_failed", message));
+    const [stop] = failures;
+    assert.ok(stop instanceof ExecutionStop);
+    assert.equal(stop.detail, detail);
+  }
+});
+
+test("L6 budget end of each open: an open with the stop signal aborted maps to the stop that run.failureOf gives, also at a passed wall deadline", async (t) => {
+  const h = await wallEndedOpen(t, false, true);
+  assert.equal(h.result.kind, PortResultKind.Failed);
+  assert.equal(h.failures.length, ONE_CALL);
 });
