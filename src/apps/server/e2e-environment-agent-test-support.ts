@@ -54,7 +54,7 @@ const FIRST_REVISION = 1;
 const POLL_MS = 200;
 const STOP_GRACE_MS = 10000;
 const NO_REQUESTS = 0;
-const LLM_CREDENTIAL = "llm";
+export const LLM_CREDENTIAL = "llm";
 const AGENT_PROVIDER = "default";
 const OPENAI_COMPATIBLE = "openai-compatible";
 const INSTANCE = "env-agent-general";
@@ -81,10 +81,24 @@ export interface EnvironmentItem {
   binding_id: string;
 }
 
-export interface StubServerOptions {
+export interface StubGatewayOptions {
   stub: LlmStub;
   sshd: TestSshd;
+}
+
+export interface StubServerOptions extends StubGatewayOptions {
   placement: InstancePlacement;
+}
+
+export interface StubGateway {
+  endpoint: string;
+  configPath: string;
+  stateDirectory: string;
+  serverOutput(): string;
+  serverLines(): Record<string, unknown>[];
+  cli(args: string[]): Promise<CliResult>;
+  success(args: string[]): Promise<string>;
+  cliOutputs: string[];
 }
 
 export interface StubServer {
@@ -273,7 +287,11 @@ export async function untilStarted(
   }
 }
 
-function jsonFile(directory: string, name: string, body: unknown): string {
+export function jsonFile(
+  directory: string,
+  name: string,
+  body: unknown,
+): string {
   const path = join(directory, name);
   writeFileSync(path, JSON.stringify(body), { mode: SECRET_FILE_MODE });
   return path;
@@ -311,12 +329,12 @@ function enablement(): unknown {
   };
 }
 
-export async function startStubServer(
+export async function startStubGateway(
   t: TestContext,
   root: string,
-  options: StubServerOptions,
-): Promise<StubServer> {
-  const { stub, sshd, placement } = options;
+  options: StubGatewayOptions,
+): Promise<StubGateway> {
+  const { stub, sshd } = options;
   assert.ok(existsSync(join(root, "bin", "ssh-keyscan")));
   assert.ok(
     existsSync(DIST_MAIN),
@@ -417,6 +435,29 @@ export async function startStubServer(
       "--file",
       jsonFile(files, `${agent}.json`, enablement()),
     ]);
+  return {
+    endpoint: `http://${LOOPBACK}:${port}`,
+    configPath,
+    stateDirectory: join(root, "state", "kanthord"),
+    serverOutput: () => `${output.stdout}${output.stderr}`,
+    serverLines: () =>
+      output.stderr
+        .split("\n")
+        .filter((line) => line.startsWith("{"))
+        .map((line) => JSON.parse(line) as Record<string, unknown>),
+    cli,
+    success,
+    cliOutputs,
+  };
+}
+
+export async function startStubServer(
+  t: TestContext,
+  root: string,
+  options: StubServerOptions,
+): Promise<StubServer> {
+  const { success, ...gateway } = await startStubGateway(t, root, options);
+  const files = join(root, "files");
   await success([
     "worker",
     "instance",
@@ -425,7 +466,7 @@ export async function startStubServer(
     "--worker",
     "coder@1",
     "--placement",
-    placement,
+    options.placement,
   ]);
   const project = JSON.parse(
     await success(["project", "create", "--name", "environment-agent"]),
@@ -443,19 +484,14 @@ export async function startStubServer(
       }),
     ]),
   ) as { bindings: Record<string, { id: string }> };
-  const stateDirectory = join(root, "state", "kanthord");
   return {
-    stateDirectory,
+    stateDirectory: gateway.stateDirectory,
     projectId: project.id,
     repositoryBindingId: applied.bindings[REPOSITORY_BINDING]!.id,
-    serverOutput: () => `${output.stdout}${output.stderr}`,
-    serverLines: () =>
-      output.stderr
-        .split("\n")
-        .filter((line) => line.startsWith("{"))
-        .map((line) => JSON.parse(line) as Record<string, unknown>),
-    cli,
-    cliOutputs,
+    serverOutput: gateway.serverOutput,
+    serverLines: gateway.serverLines,
+    cli: gateway.cli,
+    cliOutputs: gateway.cliOutputs,
   };
 }
 
