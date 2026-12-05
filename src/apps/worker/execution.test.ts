@@ -46,7 +46,7 @@ import type { ExecutionSetup } from "../../worker/contract.ts";
 import { httpTransport } from "./transport.ts";
 import { testClaim } from "./test-support.ts";
 import { hostExecution, loopStepOf } from "./execution.ts";
-import { pullLoop } from "./pull-loop.ts";
+import { pullLoop, SETUP_UNAVAILABLE } from "./pull-loop.ts";
 import { Backoff, BACKOFF_INITIAL_MS } from "./api.ts";
 import { ChainLevel } from "../../agent/contract.ts";
 import { SHIPPED_TEMPLATES } from "../../agent/prompt-templates.ts";
@@ -1027,6 +1027,35 @@ test("a gateway answer of the setup ends only the execution and the pull loop ta
   }
 });
 
+test("a gateway answer of the handover returns setup_unavailable with the code of the refusal", async (t) => {
+  for (const answer of GATEWAY_ANSWERS) {
+    const api = httpTransport("http://127.0.0.1:1");
+    t.mock.method(api.worker, "handover", async () => failureAnswer(answer));
+    const outcome = await hostExecution(
+      {
+        api,
+        claim: testClaim(),
+        clientSecret: SECRET,
+        context: background,
+        workspaces: WorkspaceRoot.open(temporary(t)),
+        transport: new RepositoryComponent(),
+        modelRuntimeFactory: async () => {
+          throw new Error("Unexpected inference");
+        },
+        toolSandbox: { credentialPlaces: [], addedPlaces: [] },
+        env: hostEnvironment(),
+        log: () => {},
+      },
+      async () => assert.fail("Unavailable setup ran the method"),
+    );
+    assert.deepEqual(
+      outcome,
+      { kind: SETUP_UNAVAILABLE, code: answer.code },
+      answer.code,
+    );
+  }
+});
+
 test("a handover that the handover key does not open releases a stop with worker.handover.decryption_failed and the pull loop takes the next work", async (t) => {
   const claim = testClaim();
   const host = refusedSetupHost(t, GATEWAY_ANSWERS[0]!, undefined, {
@@ -1246,18 +1275,13 @@ test("a claim whose stop signal aborts before the host starts takes no handover,
     code: null,
   });
   assert.equal(releases[0]!.deadline, claim.expired_at);
-  assert.deepEqual(
-    records
-      .filter((record) => record.msg === EXECUTION_ENDED)
-      .map(({ kind, reason, code }) => ({ kind, reason, code })),
-    [
-      {
-        kind: ExecutionEndKind.Released,
-        reason: EndReason.WorkerStopped,
-        code: null,
-      },
-    ],
-  );
+  assert.deepEqual(endedRecords(records), [
+    {
+      kind: ExecutionEndKind.Released,
+      reason: EndReason.WorkerStopped,
+      code: null,
+    },
+  ]);
 });
 
 test("an execution-end answer of an agent tool call ends the execution as revoked with no release", async (t) => {

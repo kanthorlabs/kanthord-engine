@@ -23,11 +23,20 @@ import { piProviderId, Platform } from "../../llm/platforms.ts";
 import { LoginSessionMode } from "../../llm/sessions.ts";
 import { generateX25519KeyPair } from "../../kernel/hpke.ts";
 import { machineConfigurationValue } from "../../worker/contract.ts";
-import { runWorker, Worker, type WorkerOptions } from "./index.ts";
+import {
+  EndReason,
+  RunEnd,
+  RunExit,
+  runWorker,
+  Worker,
+  type WorkerOptions,
+} from "./index.ts";
 import { MACHINE_CONFIG_VARIABLE, writeMachineFile } from "./machine-config.ts";
+import { WorkerUnit } from "./unit.ts";
 import {
   FAKE_INSTANCE_NAME,
   FAKE_MACHINE,
+  FAKE_WORKER,
   fakeInstanceServer,
   FakePath,
   testClaim,
@@ -37,6 +46,11 @@ const INSTANCE_READY = "Worker instance ready";
 const REGISTRATION_READY = "Worker application ready";
 const MSG_KEY = '"msg":';
 const MISMATCH_VERSION = "0.0.0-mismatch";
+const NOT_FOUND = -1;
+
+interface HostAgainUnit {
+  hostAgain: (...args: unknown[]) => Promise<unknown>;
+}
 const MISMATCH_CODE = "worker.version.mismatch";
 const UNAVAILABLE_CODE = "worker.version.unavailable";
 const SUPERSEDED_CODE = "worker.instance.superseded";
@@ -842,4 +856,414 @@ test("an invalid machine configuration sends no claim and logs its code once", a
   assert.equal(f.pulls(), NO_PULLS);
   assert.equal(f.closes(MACHINE_CONFIG_INVALID), SINGLE);
   await f.stop();
+});
+
+const BINDING_COUNT_CODE = "cli.run.worker.binding_count";
+const RELEASE_PATH = "/api/scheduler/execution/";
+const REVOKED_CREDENTIAL = "credential.revision.revoked";
+const PROOF_FAILED_CODE = "gateway.invocation.execution_proof_failed";
+const REFUSED_PULL_CODE = "scheduler.registration.ended";
+const DEREGISTRATION_FAILED_CODE = "worker.registration.failed";
+const GATE_WAIT_MS = 300;
+const DRAIN_WAIT_MS = 60000;
+const NO_BINDINGS = 0;
+const NO_DURATION_MS = 0;
+const FORCED_EXIT_BOUND_MS = 1000;
+const NO_WORK_ANSWER = {
+  status: HttpStatus.OK,
+  body: { kind: WorkPullKind.NoWork },
+};
+const CLAIM_ANSWER = {
+  status: HttpStatus.OK,
+  body: { kind: WorkPullKind.Claimed, execution: testClaim() },
+};
+
+function refusal(status: number, code: string) {
+  return {
+    status,
+    body: {
+      error: { code, message: "test refusal", details: null },
+      request_id: "request_01ARZ3NDEKTSV4RRFFQ69G5FAA",
+    },
+  };
+}
+
+function releaseAnswer() {
+  return {
+    status: HttpStatus.OK,
+    body: { execution_id: testClaim().execution_id, ended_at: Date.now() },
+  };
+}
+
+function oneClaim(
+  f: Awaited<ReturnType<typeof fixture>>,
+  waitMs = 0,
+  extra: Partial<WorkerOptions> = {},
+) {
+  return new Worker(f.options({ oneClaim: { waitMs }, ...extra }));
+}
+
+function endOf(result: Awaited<ReturnType<Worker["runOnce"]>>) {
+  assert.ok(result);
+  const { failure, duration_ms, ...rest } = result;
+  assert.ok(duration_ms >= NO_DURATION_MS);
+  return {
+    ...rest,
+    failure: failure instanceof Diagnostic ? failure.code : failure,
+  };
+}
+
+test("run worker refuses a serving binding count other than 1 before the registration and the pull", async (t) => {
+  for (const count of [NO_BINDINGS, TWO_BINDINGS]) {
+    const f = await fixture(t, count);
+    await assert.rejects(
+      oneClaim(f).runOnce(),
+      (error: unknown) =>
+        error instanceof Diagnostic &&
+        error.code === BINDING_COUNT_CODE &&
+        error.details === count,
+    );
+    assert.equal(f.server.requestsTo(FakePath.Connect).length, SINGLE);
+    assert.deepEqual(f.server.requestsTo(FakePath.Register), []);
+    assert.deepEqual(f.server.requestsTo(FakePath.Pull), []);
+  }
+});
+
+test("run worker counts no draining entry, waits for the first heartbeat answer, sends one pull and ends no_work with exit 6", async (t) => {
+  const f = await fixture(t, TWO_BINDINGS);
+  const [serving, draining] = f.server.state.bindings;
+  draining!.state = "draining";
+  const answer = Promise.withResolvers<void>();
+  let held = false;
+  f.server.state.intercept = async (request) => {
+    if (request.path === FakePath.InstanceHeartbeat && !held) {
+      held = true;
+      await answer.promise;
+      return undefined;
+    }
+    return request.path === FakePath.Pull ? NO_WORK_ANSWER : undefined;
+  };
+  const running = oneClaim(f).runOnce();
+  await until(() => held, t.signal);
+  await delay(HELD_MS);
+  assert.deepEqual(f.server.requestsTo(FakePath.Pull), []);
+  answer.resolve();
+  assert.deepEqual(endOf(await running), {
+    end: RunEnd.NoWork,
+    instance: FAKE_INSTANCE_NAME,
+    worker: FAKE_WORKER,
+    execution_id: null,
+    reason: null,
+    code: null,
+    deregistered: true,
+    failure: null,
+    exit: RunExit.Idle,
+  });
+  const registers = f.server.requestsTo(FakePath.Register);
+  assert.equal(registers.length, SINGLE);
+  assert.ok(registers[0]!.bearer!.startsWith(`client-${serving!.client_id}-`));
+  assert.equal(f.server.requestsTo(FakePath.Pull).length, SINGLE);
+  assert.equal(f.server.state.deregistered.length, SINGLE);
+});
+
+test("run worker with a closed claim gate sends no pull and ends gate_closed with exit 7", async (t) => {
+  const f = await fixture(t, SINGLE);
+  f.server.state.machine = FAKE_MACHINE;
+  const result = endOf(await oneClaim(f, GATE_WAIT_MS).runOnce());
+  assert.equal(result.end, RunEnd.GateClosed);
+  assert.equal(result.exit, RunExit.GateClosed);
+  assert.equal(result.deregistered, true);
+  assert.deepEqual(f.server.requestsTo(FakePath.Pull), []);
+});
+
+test("run worker ends binding_drained with exit 6 when its binding drains before a claim", async (t) => {
+  const f = await fixture(t, SINGLE);
+  let pulls = 0;
+  f.server.state.intercept = async (request) => {
+    if (request.path !== FakePath.Pull) return undefined;
+    if (++pulls === SINGLE) {
+      const connects = f.server.requestsTo(FakePath.Connect).length;
+      f.server.state.bindings[0]!.state = "draining";
+      f.server.state.bindingVersion++;
+      await until(
+        () => f.server.requestsTo(FakePath.Connect).length > connects,
+        t.signal,
+      );
+    }
+    return NO_WORK_ANSWER;
+  };
+  const result = endOf(
+    await oneClaim(f, DRAIN_WAIT_MS, {
+      heartbeatIntervalMs: FAST_HEARTBEAT_MS,
+    }).runOnce(),
+  );
+  assert.equal(result.end, RunEnd.BindingDrained);
+  assert.equal(result.exit, RunExit.Idle);
+  assert.equal(result.deregistered, true);
+});
+
+test("run worker keeps its registration and ends superseded with exit 3 when a later process takes the connection", async (t) => {
+  const f = await fixture(t, SINGLE);
+  const running = oneClaim(f, 0, {
+    heartbeatIntervalMs: FAST_HEARTBEAT_MS,
+  }).runOnce();
+  await until(() => f.server.requestsTo(FakePath.Pull).length, t.signal);
+  f.server.state.current = { id: "connection_other", name: CONNECTION_B };
+  const result = endOf(await running);
+  assert.equal(result.end, RunEnd.Superseded);
+  assert.equal(result.exit, RunExit.Superseded);
+  assert.equal(result.deregistered, false);
+  assert.deepEqual(f.server.requestsTo(FakePath.Deregister), []);
+});
+
+test("run worker deregisters and ends version_mismatch with exit 5 when the server version changes", async (t) => {
+  const f = await fixture(t, SINGLE);
+  const running = oneClaim(f, 0, {
+    heartbeatIntervalMs: FAST_HEARTBEAT_MS,
+  }).runOnce();
+  await until(() => f.server.requestsTo(FakePath.Pull).length, t.signal);
+  f.server.state.version = MISMATCH_VERSION;
+  const result = endOf(await running);
+  assert.equal(result.end, RunEnd.VersionMismatch);
+  assert.equal(result.exit, RunExit.Failed);
+  assert.equal(result.deregistered, true);
+  assert.equal(f.server.state.deregistered.length, SINGLE);
+});
+
+test("run worker releases a live execution before it deregisters when the server version changes", async (t) => {
+  const f = await fixture(t, SINGLE);
+  const handover = Promise.withResolvers<void>();
+  f.server.state.intercept = async (request) => {
+    if (request.path === FakePath.Pull) return CLAIM_ANSWER;
+    if (request.path === FakePath.Handover) {
+      await handover.promise;
+      return refusal(HttpStatus.Conflict, REVOKED_CREDENTIAL);
+    }
+    if (request.path.startsWith(RELEASE_PATH)) return releaseAnswer();
+    return undefined;
+  };
+  const running = oneClaim(f, 0, {
+    heartbeatIntervalMs: FAST_HEARTBEAT_MS,
+  }).runOnce();
+  try {
+    await until(() => f.server.requestsTo(FakePath.Handover).length, t.signal);
+    const beats = f.server.requestsTo(FakePath.InstanceHeartbeat).length;
+    f.server.state.version = MISMATCH_VERSION;
+    await until(
+      () => f.server.requestsTo(FakePath.InstanceHeartbeat).length > beats,
+      t.signal,
+    );
+  } finally {
+    handover.resolve();
+  }
+  const result = endOf(await running);
+  const paths = f.server.state.requests.map((request) => request.path);
+  const released = paths.findIndex((path) => path.startsWith(RELEASE_PATH));
+  const deregistered = paths.findIndex((path) =>
+    path.startsWith(FakePath.Deregister),
+  );
+  assert.equal(result.end, RunEnd.VersionMismatch);
+  assert.notEqual(released, NOT_FOUND);
+  assert.ok(deregistered > released);
+});
+
+test("run worker releases a kept claim before it deregisters when the server version changes during the setup retry", async (t) => {
+  const f = await fixture(t, SINGLE);
+  f.server.state.intercept = (request) => {
+    if (request.path === FakePath.Pull) return CLAIM_ANSWER;
+    if (request.path === FakePath.Handover) return WORK_UNAVAILABLE;
+    if (request.path.startsWith(RELEASE_PATH)) return releaseAnswer();
+    return undefined;
+  };
+  const unit = WorkerUnit.prototype as unknown as HostAgainUnit;
+  const hostAgain = unit.hostAgain;
+  t.mock.method(
+    unit,
+    "hostAgain",
+    async function (this: unknown, ...args: unknown[]) {
+      await delay(HELD_MS);
+      return hostAgain.apply(this, args);
+    },
+  );
+  const running = oneClaim(f, 0, {
+    heartbeatIntervalMs: FAST_HEARTBEAT_MS,
+  }).runOnce();
+  await until(() => f.server.requestsTo(FakePath.Handover).length, t.signal);
+  f.server.state.version = MISMATCH_VERSION;
+  const result = endOf(await running);
+  const paths = f.server.state.requests.map((request) => request.path);
+  const released = paths.findIndex((path) => path.startsWith(RELEASE_PATH));
+  const deregistered = paths.findIndex((path) =>
+    path.startsWith(FakePath.Deregister),
+  );
+  assert.equal(result.end, RunEnd.VersionMismatch);
+  assert.notEqual(released, NOT_FOUND);
+  assert.ok(deregistered > released);
+});
+
+test("run worker keeps its registration and ends failed with exit 5 and the code of a refused pull", async (t) => {
+  const f = await fixture(t, SINGLE);
+  f.server.state.intercept = (request) =>
+    request.path === FakePath.Pull
+      ? refusal(HttpStatus.Conflict, REFUSED_PULL_CODE)
+      : undefined;
+  const result = endOf(await oneClaim(f).runOnce());
+  assert.equal(result.end, RunEnd.Failed);
+  assert.equal(result.code, REFUSED_PULL_CODE);
+  assert.equal(result.exit, RunExit.Failed);
+  assert.equal(result.deregistered, false);
+  assert.deepEqual(f.server.requestsTo(FakePath.Deregister), []);
+});
+
+test("a failed deregistration keeps the end, sets deregistered to false and exits 5 with the code of the failure", async (t) => {
+  const f = await fixture(t, SINGLE);
+  f.server.state.intercept = (request) => {
+    if (request.path === FakePath.Pull) return NO_WORK_ANSWER;
+    if (request.path.startsWith(FakePath.Deregister))
+      return refusal(
+        HttpStatus.InternalServerError,
+        DEREGISTRATION_FAILED_CODE,
+      );
+    return undefined;
+  };
+  const result = endOf(await oneClaim(f).runOnce());
+  assert.equal(result.end, RunEnd.NoWork);
+  assert.equal(result.deregistered, false);
+  assert.equal(result.failure, DEREGISTRATION_FAILED_CODE);
+  assert.equal(result.exit, RunExit.Failed);
+});
+
+test("run worker ends released with exit 0 after a refused handover releases a stop, and revoked with exit 0 after a handover that ends the execution", async (t) => {
+  const cases = [
+    {
+      handover: refusal(HttpStatus.Conflict, REVOKED_CREDENTIAL),
+      end: RunEnd.Released,
+      reason: EndReason.OperationFailed,
+      code: REVOKED_CREDENTIAL,
+    },
+    {
+      handover: PROOF_FAILED,
+      end: RunEnd.Revoked,
+      reason: EndReason.Revoked,
+      code: PROOF_FAILED_CODE,
+    },
+  ];
+  for (const item of cases) {
+    const f = await fixture(t, SINGLE);
+    f.server.state.intercept = (request) => {
+      if (request.path === FakePath.Pull) return CLAIM_ANSWER;
+      if (request.path === FakePath.Handover) return item.handover;
+      if (request.path.startsWith(RELEASE_PATH)) return releaseAnswer();
+      return undefined;
+    };
+    assert.deepEqual(endOf(await oneClaim(f).runOnce()), {
+      end: item.end,
+      instance: FAKE_INSTANCE_NAME,
+      worker: FAKE_WORKER,
+      execution_id: testClaim().execution_id,
+      reason: item.reason,
+      code: item.code,
+      deregistered: true,
+      failure: null,
+      exit: RunExit.Done,
+    });
+    assert.equal(f.server.state.deregistered.length, SINGLE);
+  }
+});
+
+test("a signal after the registration aborts the pull, deregisters and ends stopped with exit 2", async (t) => {
+  const f = await fixture(t, SINGLE);
+  const running = oneClaim(f).runOnce();
+  await until(() => f.server.requestsTo(FakePath.Pull).length, t.signal);
+  process.emit("SIGTERM");
+  const result = endOf(await running);
+  assert.equal(result.end, RunEnd.Stopped);
+  assert.equal(result.execution_id, null);
+  assert.equal(result.exit, RunExit.Stopped);
+  assert.equal(result.deregistered, true);
+  assert.equal(f.server.state.deregistered.length, SINGLE);
+});
+
+test("a signal before the registration writes no result and registers nothing", async (t) => {
+  const f = await fixture(t, SINGLE);
+  const gate = Promise.withResolvers<void>();
+  let held = false;
+  f.server.state.intercept = async (request) => {
+    if (request.path !== FakePath.Connect || held) return undefined;
+    held = true;
+    await gate.promise;
+    return undefined;
+  };
+  const running = oneClaim(f).runOnce();
+  await until(() => held, t.signal);
+  process.emit("SIGTERM");
+  gate.resolve();
+  assert.equal(await running, null);
+  assert.deepEqual(f.server.requestsTo(FakePath.Register), []);
+});
+
+test("a second signal during the wait for the release abandons the live execution, keeps the registration and then exits 2", async (t) => {
+  const f = await fixture(t, SINGLE);
+  const handover = Promise.withResolvers<void>();
+  f.server.state.intercept = async (request) => {
+    if (request.path === FakePath.Pull) return CLAIM_ANSWER;
+    if (request.path === FakePath.Handover) {
+      await handover.promise;
+      return PROOF_FAILED;
+    }
+    return undefined;
+  };
+  const exits: unknown[] = [];
+  t.mock.method(process, "exit", (code?: number | string | null) => {
+    exits.push(code);
+    return undefined as never;
+  });
+  const running = oneClaim(f).runOnce();
+  try {
+    await until(() => f.server.requestsTo(FakePath.Handover).length, t.signal);
+    process.emit("SIGTERM");
+    assert.deepEqual(exits, []);
+    process.emit("SIGTERM");
+    assert.deepEqual(exits, []);
+    await until(() => exits.length, t.signal);
+    assert.equal(exits[0], RunExit.Stopped);
+  } finally {
+    handover.resolve();
+    await running;
+    t.mock.restoreAll();
+  }
+  assert.deepEqual(f.server.requestsTo(FakePath.Deregister), []);
+});
+
+test("a second signal exits 2 after 1 second when the abandon does not settle", async (t) => {
+  const f = await fixture(t, SINGLE);
+  const handover = Promise.withResolvers<void>();
+  f.server.state.intercept = async (request) => {
+    if (request.path === FakePath.Pull) return CLAIM_ANSWER;
+    if (request.path === FakePath.Handover) {
+      await handover.promise;
+      return PROOF_FAILED;
+    }
+    return undefined;
+  };
+  const exits: unknown[] = [];
+  t.mock.method(process, "exit", (code?: number | string | null) => {
+    exits.push(code);
+    return undefined as never;
+  });
+  t.mock.method(WorkerUnit.prototype, "abandon", () => new Promise(() => {}));
+  const running = oneClaim(f).runOnce();
+  try {
+    await until(() => f.server.requestsTo(FakePath.Handover).length, t.signal);
+    process.emit("SIGTERM");
+    process.emit("SIGTERM");
+    const signalled = performance.now();
+    await until(() => exits.length, t.signal);
+    assert.ok(performance.now() - signalled >= FORCED_EXIT_BOUND_MS - POLL_MS);
+    assert.deepEqual(exits, [RunExit.Stopped]);
+  } finally {
+    t.mock.restoreAll();
+    handover.resolve();
+    await running;
+  }
 });

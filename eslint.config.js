@@ -318,6 +318,9 @@ const noInlineObjectTypeFiles = [
   "src/worker/unit/capabilities/link-updates.ts",
   "src/tracking/service.ts",
   "src/apps/worker/pull-loop.ts",
+  "src/apps/worker/one-claim.ts",
+  "src/apps/worker/index.ts",
+  "src/apps/cli/run-worker.ts",
 ];
 
 export const kanthordPlugin = {

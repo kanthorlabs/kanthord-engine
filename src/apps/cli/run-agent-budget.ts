@@ -28,7 +28,7 @@ export interface BudgetResultFields {
   display: string;
 }
 
-function parseDuration(value: string): number | null {
+export function parseDuration(value: string): number | null {
   const match = DURATION_PATTERN.exec(value);
   if (!match) return null;
   const amount = Number(match[1]);

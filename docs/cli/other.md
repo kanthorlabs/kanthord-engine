@@ -182,7 +182,8 @@ A `serve worker` process that another process supersedes exits `3` with
 `run agent` uses exit `0` for a completed run, `2` for a stopped run (signal),
 `4` for a budget-end run, `5` for a terminal failure and `75` for a retryable
 failure. A refusal and the end `refused` exit `1`. See
-[run.md](run.md#exit-codes).
+[run.md](run.md#exit-codes). `run worker` exits with the code of its end:
+`0`, `2`, `3`, `5`, `6` or `7`. See [run.md](run.md#ends).
 Commander help exits `0`; parsing failures exit nonzero. A caught CLI or domain
 failure writes a diagnostic to stderr. Line 1 of a diagnostic is
 `<code>: <message>`, with the code at the start of the line. The message holds

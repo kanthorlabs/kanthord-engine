@@ -1,4 +1,4 @@
-import { addAbortListener } from "node:events";
+import { addAbortListener, once } from "node:events";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test, type TestContext } from "node:test";
@@ -13,6 +13,7 @@ import { HttpStatus } from "../../kernel/http.ts";
 import { WorkPullKind } from "../../scheduler/contract.ts";
 import { installPiTools } from "../../agent/pi-tools.ts";
 import { hostToolSandbox, WorkerUnit } from "./unit.ts";
+import { RunEnd } from "./one-claim.ts";
 import type { WorkerTransport } from "./transport.ts";
 import { testClaim } from "./test-support.ts";
 import { existsSync, mkdirSync, readFileSync, utimesSync } from "node:fs";
@@ -35,6 +36,7 @@ import {
   sealEnvelope,
 } from "../../kernel/handover.ts";
 import { Diagnostic } from "../../kernel/errors.ts";
+import type { FauxResponseFactory } from "@earendil-works/pi-ai";
 import {
   fauxAssistantMessage,
   fauxToolCall,
@@ -55,6 +57,7 @@ const START_REFUSED = "agent.start_refused";
 const OVERLAP_REASON = "tool_sandbox: an open place overlaps a denied place";
 const NO_REQUESTS = 0;
 const SETTLE_WAIT_MS = 50;
+const ABANDON_WAIT_MS = 10000;
 const PENDING = "pending";
 const TOOL_DEADLINE_MS = 60000;
 const PS_FOUND = 0;
@@ -560,10 +563,23 @@ const RELEASE_FAILED = {
   },
 };
 
+const ONE_CLAIM = {
+  waitMs: 0,
+  answered: Promise.resolve(),
+  drained: () => false,
+};
+
+async function runOneClaim(unit: WorkerUnit) {
+  assert.equal(await unit.start(), null);
+  return unit.runOneClaim(ONE_CLAIM);
+}
+
 async function liveStopUnit(
   t: TestContext,
   options: {
     evaluation: boolean;
+    oneClaim?: boolean;
+    heldRelease?: boolean;
     release?: unknown;
     earlyOrder?: StopOrderEntry["reason"];
     serverPlaces?: (env: NodeJS.ProcessEnv) => ToolSandbox;
@@ -593,9 +609,13 @@ async function liveStopUnit(
   };
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
-  const blocked = async () => {
+  const blocked: FauxResponseFactory = async (_context, streamOptions) => {
     entered.resolve();
-    await resume.promise;
+    const signal = options.heldRelease ? streamOptions?.signal : undefined;
+    const aborted = signal
+      ? once(signal, "abort").then(() => undefined)
+      : new Promise<void>(() => {});
+    await Promise.race([resume.promise, aborted]);
     return fauxAssistantMessage("stopped");
   };
   const provider = scriptedProvider(
@@ -668,10 +688,17 @@ async function liveStopUnit(
         return completed({ kind: WorkPullKind.Claimed, execution: claim });
       },
       claimGet: async () => completed({ claim_state: "running" }),
-      executionRelease: async (input: { body: unknown }) => {
+      executionRelease: async (
+        input: { body: unknown },
+        call: { context?: Context },
+      ) => {
         events.push("release");
         releases.push(input.body);
         released.resolve();
+        if (options.heldRelease) {
+          await once(call.context!.signal, "abort");
+          return cancelled(call.context);
+        }
         return options.release ?? completed({});
       },
     },
@@ -756,7 +783,9 @@ async function liveStopUnit(
         reason: options.earlyOrder,
       },
     ]);
-  const running = unit.run();
+  const running: Promise<unknown> = options.oneClaim
+    ? runOneClaim(unit)
+    : unit.run();
   t.after(async () => {
     resume.resolve();
     await unit.abandon();
@@ -998,7 +1027,12 @@ test("a stop whose release fails answers worker.stop.execution_live with the exe
   assert.deepEqual(live.events, ["push", "release"]);
 });
 
-function lateClaimUnit(t: TestContext) {
+interface LateClaimOptions {
+  oneClaim?: boolean;
+  release?: unknown;
+}
+
+function lateClaimUnit(t: TestContext, options: LateClaimOptions = {}) {
   const events: string[] = [];
   const releases: unknown[] = [];
   let pulls = 0;
@@ -1021,14 +1055,16 @@ function lateClaimUnit(t: TestContext) {
     executionRelease: async (input: { body: unknown }) => {
       events.push("release");
       releases.push(input.body);
-      return completed({});
+      return options.release ?? completed({});
     },
   });
   Object.assign(transport.tracking, {
     telemetryWrite: async () => completed({}),
   });
   const unit = unitOf(t, transport);
-  const running = unit.run();
+  const running: Promise<unknown> = options.oneClaim
+    ? runOneClaim(unit)
+    : unit.run();
   return {
     unit,
     running,
@@ -1068,6 +1104,165 @@ test("abandon sends no release for a claim that arrives with the pull that it ab
   await late.running;
   assert.deepEqual(late.events, []);
   assert.deepEqual(late.deregistrations, []);
+});
+
+function releasedStops(releases: unknown[]) {
+  return releases.map((release) => {
+    const { further_work, stop } = release as {
+      further_work: boolean;
+      stop: { reason: string; code: string | null };
+    };
+    return { further_work, reason: stop.reason, code: stop.code };
+  });
+}
+
+test("a one-claim run passes the stop to the host, releases a claim that arrives with the aborted pull with worker_stopped and ends stopped", async (t) => {
+  const late = lateClaimUnit(t, { oneClaim: true });
+  t.after(() => late.unit.abandon());
+  await late.pulled();
+  await late.unit.quiesce();
+  assert.deepEqual(await late.running, {
+    end: RunEnd.Stopped,
+    execution_id: testClaim().execution_id,
+    reason: null,
+    code: null,
+  });
+  assert.deepEqual(late.events, ["release"]);
+  assert.deepEqual(releasedStops(late.releases), [
+    { further_work: true, reason: WORKER_STOPPED, code: null },
+  ]);
+  assert.equal(await late.unit.stop(), null);
+  assert.deepEqual(late.events, ["release", "deregister"]);
+});
+
+test("a one-claim run whose late-claim release fails during a stop ends failed with worker.stop.execution_live", async (t) => {
+  const late = lateClaimUnit(t, { oneClaim: true, release: RELEASE_FAILED });
+  t.after(() => late.unit.abandon());
+  await late.pulled();
+  await late.unit.quiesce();
+  assert.deepEqual(await late.running, {
+    end: RunEnd.Failed,
+    execution_id: testClaim().execution_id,
+    reason: null,
+    code: LIVE_STOP,
+  });
+  assert.deepEqual(late.events, ["release"]);
+});
+
+test("a stop during a live one-claim execution pushes the checkpoint, releases with worker_stopped and ends stopped", async (t) => {
+  const live = await liveStopUnit(t, { evaluation: false, oneClaim: true });
+  const quiescing = live.unit.quiesce();
+  live.resume();
+  await quiescing;
+  assert.deepEqual(await live.running, {
+    end: RunEnd.Stopped,
+    execution_id: live.claim.execution_id,
+    reason: null,
+    code: null,
+  });
+  assert.deepEqual(live.events, ["push", "release"]);
+  assert.deepEqual(releasedStops(live.releases), [
+    { further_work: true, reason: WORKER_STOPPED, code: null },
+  ]);
+  assert.equal(await live.unit.stop(), null);
+  assert.deepEqual(live.events, ["push", "release", "deregister"]);
+});
+
+test("a stop whose release of a live one-claim execution fails ends failed with worker.stop.execution_live", async (t) => {
+  const live = await liveStopUnit(t, {
+    evaluation: false,
+    oneClaim: true,
+    release: RELEASE_FAILED,
+  });
+  const quiescing = live.unit.quiesce();
+  live.resume();
+  await quiescing;
+  assert.deepEqual(await live.running, {
+    end: RunEnd.Failed,
+    execution_id: live.claim.execution_id,
+    reason: null,
+    code: LIVE_STOP,
+  });
+  assert.deepEqual(live.events, ["push", "release"]);
+});
+
+test("a stop during the backoff after setup_unavailable hosts the kept claim again, which takes no handover and releases with worker_stopped", async (t) => {
+  const events: string[] = [];
+  const releases: unknown[] = [];
+  let handovers = 0;
+  const { transport } = scripted({
+    pull: async () =>
+      completed({ kind: WorkPullKind.Claimed, execution: testClaim() }),
+    handover: async () => {
+      handovers++;
+      events.push("handover");
+      return deregisterFailure(
+        HttpStatus.GatewayTimeout,
+        "gateway.invocation.timeout",
+      );
+    },
+  });
+  Object.assign(transport.scheduler, {
+    executionRelease: async (input: { body: unknown }) => {
+      events.push("release");
+      releases.push(input.body);
+      return completed({});
+    },
+  });
+  Object.assign(transport.tracking, {
+    telemetryWrite: async () => completed({}),
+  });
+  const unit = unitOf(t, transport);
+  t.after(() => unit.abandon());
+  const running = runOneClaim(unit);
+  while (!handovers) await delay(1, undefined, { signal: t.signal });
+  await delay(SETTLE_WAIT_MS);
+  await unit.quiesce();
+  assert.deepEqual(await running, {
+    end: RunEnd.Stopped,
+    execution_id: testClaim().execution_id,
+    reason: null,
+    code: null,
+  });
+  assert.deepEqual(events, ["handover", "release"]);
+  assert.deepEqual(releasedStops(releases), [
+    { further_work: true, reason: WORKER_STOPPED, code: null },
+  ]);
+});
+
+test("abandon during a live one-claim execution sends no worker_stopped stop", async (t) => {
+  const live = await liveStopUnit(t, { evaluation: false, oneClaim: true });
+  const quiesce = live.unit.quiesce.bind(live.unit);
+  const held = Promise.withResolvers<void>();
+  t.mock.method(live.unit, "quiesce", async () => {
+    const error = await quiesce();
+    await held.promise;
+    return error;
+  });
+  const abandoning = live.unit.abandon();
+  live.resume();
+  await live.released;
+  held.resolve();
+  await abandoning;
+  await live.running;
+  assert.equal(live.releases.length, SINGLE_RELEASE);
+  assert.equal((live.releases[0] as { stop: unknown }).stop, null);
+});
+
+test("abandon during a stop that waits for the release of a live execution cancels the execution and keeps the registration", async (t) => {
+  const live = await liveStopUnit(t, { evaluation: false, heldRelease: true });
+  const stopping = live.unit.stop();
+  await live.released;
+  const abandoning = live.unit.abandon();
+  const settled = await Promise.race([
+    abandoning.then(() => true),
+    delay(ABANDON_WAIT_MS).then(() => false),
+  ]);
+  assert.equal(settled, true);
+  live.resume();
+  await stopping;
+  await live.running;
+  assert.ok(!live.events.includes("deregister"));
 });
 
 test("the tool sandbox of a worker host holds its configuration directory as a credential place and its data and state directories and the server places as added places", () => {

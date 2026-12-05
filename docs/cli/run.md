@@ -1,12 +1,13 @@
 # Run Commands
 
-This specification for `kanthord run` contains **1 command leaf: 1 implemented**.
+This specification for `kanthord run` contains **2 command leaves: 2 implemented**.
 Start with [the CLI specification index](./README.md) and
 [shared CLI conventions](./other.md).
 
 ## Command inventory
 
 1. `kanthord run agent <agent-name> [--model <value>] [--workspace <path>] [--session <path>] [--prompt <value>]... [--system-prompt <value>]... [--auth <path>] [--budget <value>]... [--output <path|stdout>]` — implemented; local agent run, no route.
+2. `kanthord run worker [--instance <name>] [--endpoint <url>] [--wait <duration>]` — implemented; claims one execution of one worker instance, hosts it and exits.
 
 ## Try it
 
@@ -460,3 +461,191 @@ result. No `cli.run.agent.open_failed` line and no
 The run ignores a signal while it removes the run directory and writes the
 result, so the result line is whole. The run kills each tool child process and
 removes the run directory before each of these exits.
+
+## `run worker`
+
+**Implemented:** `run worker` claims at most one execution of one worker
+instance, hosts it and exits. It keeps the instance key, machine key,
+handover, claim gate and supersede rules of
+[`serve worker`](other.md#serve-worker). It calls public API operations over
+HTTP only. It opens no database, reads no server configuration and reads no
+`cli.yaml`.
+
+```text
+kanthord run worker [--instance <name>] [--endpoint <url>] [--wait <duration>]
+```
+
+Run `run worker` with an instance that no other process runs. A run of the
+worker evaluation uses a new instance for each case.
+
+### Options
+
+| Option              | Rule                                                                                                                      |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `--instance <name>` | The rule of `serve worker`: the name selects the instance file, or it equals the `name` of `KANTHORD_WORKER_CONFIG`.      |
+| `--endpoint <url>`  | The rule of `serve worker`: the option, then `KANTHORD_ENDPOINT`, then the `endpoint` of the instance configuration.      |
+| `--wait <duration>` | The time to look for a claim. `0`, or a duration of the form of the wall budget, up to `24h`. Default `0`: one work pull. |
+
+- The run refuses `--token` with `cli.run.worker.token` before each other check
+  and before a request.
+- The run refuses `--config` with `cli.run.worker.config`.
+- An invalid `--wait` value gives `cli.run.worker.option_invalid` with the
+  `option` row. A single-value option given twice gives `cli.option.duplicate`.
+- One work pull waits up to 90 seconds on the server when no work comes. So a
+  `--wait` value below 90 seconds gives one pull when no work comes.
+
+### Credentials
+
+- The instance key is the only start credential and the only credential
+  toward the server. The source rules, the file checks and the codes are those
+  of `serve worker`.
+- The run reads the machine key at each use and caches none.
+- The LLM credential of each agent session comes only from the handover of the
+  execution. The run reads no `--auth` file and declares no `--auth` option.
+- The result line and each stderr line hold no instance key, machine key,
+  client secret, worker token or handed-over credential value.
+- The agent processes get no `KANTHORD_WORKER_CONFIG`,
+  `KANTHORD_MACHINE_CONFIG`, `KANTHORD_TOKEN` or `KANTHORD_ENDPOINT`.
+
+### Run order
+
+1. Parse the command line. Refuse `--token` and `--config`. Check `--wait`.
+2. Run steps 1 to 5 of the startup of `serve worker`.
+3. Open the connection with `worker.instance.connect`. Count the binding
+   entries with the state `serving`. A `draining` entry does not count. When
+   the count is not 1, refuse with `cli.run.worker.binding_count` and the count
+   in the `details` row. The run registers nothing and sends no claim.
+4. Register the one binding. Log `Worker application ready`.
+5. Start the instance heartbeat, the work read, the copy checks, the token
+   renewal and the registration heartbeat of `serve worker`. The run measures
+   no footprint and runs no footprint order.
+6. Wait for the first answer of the instance heartbeat. It sets the claim gate.
+   With no answer in 60 seconds, end `failed` with
+   `cli.run.worker.heartbeat_unavailable`.
+7. Read the clock once. The wait deadline is that instant plus `--wait`.
+8. Read the claim gate every 250 ms while it is closed. When it stays closed
+   until the wait deadline, end `gate_closed`.
+9. For a pull after the first, when the wait deadline passed, end `no_work`.
+   Else send one work pull.
+10. Host a claim with the rules of `serve worker`.
+11. Stop the loops, deregister when [Ends](#ends) says so, write the result and
+    exit.
+
+- The run sends the first pull also when the wait deadline passed. A retry pull
+  is no new pull, and the deadline does not stop it.
+- The run never aborts a work pull at the wait deadline.
+- During a retry, the 300-second limits of [Pull answers and host ends](#pull-answers-and-host-ends)
+  end a closed claim gate, not the wait deadline. After a registration again
+  with no retry clock, the wait deadline ends a closed claim gate.
+- A refusal or a failure at steps 1 to 4 writes no result and exits `1`.
+- A connection opens at step 3 before the binding check. So a refused run still
+  supersedes a live process of the instance.
+- A later binding change adds no binding. When the hosted binding becomes
+  `draining` or leaves the connection before a claim, the run ends
+  `binding_drained`.
+
+### Pull answers and host ends
+
+| Answer or outcome                                                                     | Action                                                                             |
+| ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| A claim                                                                               | Host the execution                                                                 |
+| No work                                                                               | Before the wait deadline: wait with the backoff and pull again. Else end `no_work` |
+| `gateway.registration.required`                                                       | Register again. The next pull is a retry pull                                      |
+| An indeterminate answer, a status of 500 or more, `gateway.jwt.connection_superseded` | Wait with the backoff and pull again, also after the deadline                      |
+| Another refusal, or an answer that fails its schema                                   | End `failed` with the code of the refusal                                          |
+| The record `execution ended` with `released` or `closed`                              | End `released` or `closed`                                                         |
+| The record with `ended` and the reason `revoked`                                      | End `revoked`                                                                      |
+| The record with `ended` and another reason                                            | End `ended`                                                                        |
+| A `gateway.` refusal of the handover or the setup                                     | Wait with the backoff and pull again. The pull gives the claim                     |
+| A thrown diagnostic with no record                                                    | End `failed` with the code of the diagnostic                                       |
+
+- The retry of indeterminate answers stops after 300 seconds with no other
+  answer. The run then ends `failed` with `cli.run.worker.server_unavailable`.
+- The retry of a `gateway.` refusal of the handover or the setup stops after 300
+  seconds. The run then ends `failed` with the code of the last refusal.
+- When a retry pull after such a refusal answers no work, the run ends
+  `revoked` with the first execution and a `null` `reason` and `code`.
+- When a retry pull commits another execution, the run hosts that execution as
+  its claim.
+
+### Ends
+
+| End                | Cause                                                                                                                                                                   | Deregister | Exit |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- | ---- |
+| `released`         | The release of the execution, with or without a `stop`                                                                                                                  | Yes        | `0`  |
+| `closed`           | The closure of the execution                                                                                                                                            | Yes        | `0`  |
+| `revoked`          | The server revoked the claim                                                                                                                                            | Yes        | `0`  |
+| `stopped`          | SIGINT or SIGTERM after step 4 sends the registration                                                                                                                   | Yes        | `2`  |
+| `version_mismatch` | `worker.version.mismatch`. A live execution gets the release `worker_stopped`                                                                                           | Yes        | `5`  |
+| `superseded`       | A later process took the connection                                                                                                                                     | No         | `3`  |
+| `ended`            | The execution ended with no release and no closure                                                                                                                      | No         | `5`  |
+| `failed`           | A failure after step 4: a pull answer, a host outcome, a failed release, `worker.instance.secret_changed`, `404 worker.instance.not_found`, a failed registration again | No         | `5`  |
+| `no_work`          | No claim before the wait deadline                                                                                                                                       | Yes        | `6`  |
+| `binding_drained`  | The hosted binding became `draining` or left the connection before a claim                                                                                              | Yes        | `6`  |
+| `gate_closed`      | The claim gate stayed closed until the wait deadline                                                                                                                    | Yes        | `7`  |
+
+- Each end writes the result. A refusal or a failure at steps 1 to 4, a signal
+  before step 4 sends the registration, a second signal and a Commander syntax
+  error exit `1` or `2` with no result.
+- `superseded`, `ended` and `failed` keep the registration. A later process of
+  the instance resumes the registration and its claim inside the registration
+  window.
+- A failed deregistration keeps the end and sets `deregistered` to `false`. The
+  exit code then becomes `5`, and stderr holds the code of the failure.
+- `run worker` gives no class.
+
+### Result
+
+The run writes one JSON line to stdout at the end. The operational log stays on
+stderr as JSON lines.
+
+| Field          | Value                                                                                                         |
+| -------------- | ------------------------------------------------------------------------------------------------------------- |
+| `end`          | One end of [Ends](#ends)                                                                                      |
+| `instance`     | The instance name                                                                                             |
+| `worker`       | The worker name of the binding, for example `coder@1`                                                         |
+| `execution_id` | The claimed execution, or `null` when no claim came                                                           |
+| `reason`       | The `reason` of the record `execution ended` for `ended`, `revoked` and `released` with a `stop`; else `null` |
+| `code`         | The code of the record `execution ended`, or the code of `failed`; else `null`                                |
+| `deregistered` | `true` after a successful deregistration; else `false`                                                        |
+| `duration_ms`  | The time from the registration answer of step 4 to the result                                                 |
+
+The result holds no agent content and no secret. The server keeps the session
+entries of the execution.
+
+### Shutdown
+
+1. A SIGINT or SIGTERM before step 4 sends the registration exits `2` with no
+   result and no registration.
+2. A signal while step 4 waits for the registration answer takes effect after
+   the answer. The run then ends `stopped`.
+3. The first signal after the registration answer stops further pulls and
+   aborts the outstanding pull.
+4. A live execution gets the coder checkpoint push and the release
+   `worker_stopped`. A review ends with no assessment.
+5. A claim that arrives with the aborted pull takes no handover and gets the
+   release `worker_stopped`. A claim that waits for a retry after a `gateway.`
+   refusal of the handover or the setup gets the same release.
+6. The run then ends `stopped`. A failed release ends `failed` with
+   `worker.stop.execution_live`.
+7. A second signal stops the wait for the release. The run abandons the live
+   execution: it stops each tool process and removes the scratch directory. It
+   then exits `2` with no result and keeps the registration, at the latest
+   after 1 second. The server settles the claim as lost when the lease ends.
+8. The 10-second watchdog of `serve worker` applies when no execution is live.
+   `SIGHUP` reopens nothing.
+
+### Diagnostic codes
+
+The codes of `serve worker` stay: `worker.start.*`, `worker.instance.*`,
+`worker.machine.*`, `worker.version.*`, `worker.handover.*` and
+`worker.stop.*`.
+
+| Code                                   | Condition                                                         | Rows      |
+| -------------------------------------- | ----------------------------------------------------------------- | --------- |
+| `cli.run.worker.token`                 | `--token` is on the command line                                  | `option`  |
+| `cli.run.worker.config`                | `--config` is on the command line                                 | `option`  |
+| `cli.run.worker.option_invalid`        | A `--wait` value fails its rule                                   | `option`  |
+| `cli.run.worker.binding_count`         | The connection answer lists no `serving` entry or more than one   | `details` |
+| `cli.run.worker.heartbeat_unavailable` | No answer of the instance heartbeat in 60 seconds                 | none      |
+| `cli.run.worker.server_unavailable`    | Only indeterminate or server-failure pull answers for 300 seconds | none      |

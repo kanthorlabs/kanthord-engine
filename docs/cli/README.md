@@ -29,7 +29,7 @@ non-flag conventions and commands outside these groups live in `other.md`.
 | `tracking`                      | [Tracking Service](tracking.md)                   | Trace, span and telemetry text reads; worker telemetry writes.                                          |
 | `footprint`                     | [Footprint Service](footprint.md)                 | Storage statistics, cleanup candidates, human-confirmed cleanups and alerts.                            |
 | `gateway`                       | [Gateway Service](gateway.md)                     | Identity verification and local OpenAPI generation.                                                     |
-| `run`                           | [Run commands](run.md)                            | Local agent runs with no server.                                                                        |
+| `run`                           | [Run commands](run.md)                            | Local agent runs with no server, and one-claim worker runs.                                             |
 | `config`, `serve`, `auth`, help | [Other commands and shared conventions](other.md) | Configuration files, application startup, local token issuance, client options, and input/output rules. |
 
 The Project inventory has 14 implemented leaves. The LLM inventory has 14 implemented leaves.

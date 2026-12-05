@@ -67,6 +67,8 @@ import {
 } from "./machine-config.ts";
 import { SessionReads } from "./session-reads.ts";
 import { CopyChecks } from "./copy-checks.ts";
+import type { Registration } from "./registration.ts";
+import { type ClaimEnd, END_RULES, RunEnd, RunExit } from "./one-claim.ts";
 
 const WORKER_STOP_WATCHDOG_MS = 10000;
 const WORKER_STOP_EXIT_FAILURE = 1;
@@ -77,6 +79,10 @@ const SECRET_CHANGED_CODE = "worker.instance.secret_changed";
 const VERSION_MISMATCH_CODE = "worker.version.mismatch";
 const TEMPORARY_DIRECTORY = "tmp";
 const PRIVATE_DIRECTORY_MODE = 0o700;
+const BINDING_COUNT_CODE = "cli.run.worker.binding_count";
+const SINGLE_BINDING = 1;
+const SINGLE_SIGNAL = 1;
+const FORCED_EXIT_BOUND_MS = 1000;
 
 function ignoreHangup(): void {}
 
@@ -102,6 +108,20 @@ export interface WorkerOptions {
   addressLookup?: AddressLookup;
   oauthProviders?: () => readonly Provider[];
   llmProviders?: Readonly<Partial<Record<string, LlmProvider>>>;
+  oneClaim?: OneClaimRun;
+}
+
+export interface OneClaimRun {
+  waitMs: number;
+}
+
+export interface OneClaimResult extends ClaimEnd {
+  instance: string;
+  worker: string;
+  deregistered: boolean;
+  duration_ms: number;
+  failure: Error | null;
+  exit: number;
 }
 
 interface Hosted {
@@ -135,6 +155,25 @@ function superseded(connectionName: unknown): Diagnostic {
   );
 }
 
+function servingEntryOf(connection: Connection): ConnectionEntry {
+  const serving = connection.bindings.filter(
+    (entry) => entry.state === BindingEntryState.Serving,
+  );
+  if (serving.length !== SINGLE_BINDING)
+    throw new Diagnostic(
+      BINDING_COUNT_CODE,
+      "run worker: the instance needs exactly one serving binding.",
+      { details: serving.length },
+    );
+  return serving[0]!;
+}
+
+function reasonEndOf(reason: Diagnostic): RunEnd {
+  if (reason.code === INSTANCE_SUPERSEDED_CODE) return RunEnd.Superseded;
+  if (reason.code === VERSION_MISMATCH_CODE) return RunEnd.VersionMismatch;
+  return RunEnd.Failed;
+}
+
 function connectionNameOf(error: Diagnostic): unknown {
   if (!(error instanceof ExchangeFailure)) return null;
   return (error.details as Record<string, unknown> | null)?.connection_name;
@@ -145,6 +184,9 @@ export class Worker implements Service {
   private readonly shutdown = new CancellationContext();
   private readonly ended = Promise.withResolvers<Diagnostic | null>();
   private endReason?: Diagnostic;
+  private readonly answered = Promise.withResolvers<void>();
+  private drained = false;
+  private instanceName = "";
   private readonly hosted = new Map<string, Hosted>();
   private unit?: WorkerUnit;
   private exchange?: InstanceExchange;
@@ -185,6 +227,7 @@ export class Worker implements Service {
         { instance: this.options.instance },
         env,
       );
+      this.instanceName = configuration.name;
       const endpoint =
         this.options.endpoint ??
         env.KANTHORD_ENDPOINT ??
@@ -244,9 +287,10 @@ export class Worker implements Service {
       });
       this.connection = await this.exchange.connect(this.connectionName);
       this.shutdown.signal.throwIfAborted();
-      const bindings = this.connection.bindings.map((entry) =>
-        this.host(entry),
-      );
+      const entries = this.options.oneClaim
+        ? [servingEntryOf(this.connection)]
+        : this.connection.bindings;
+      const bindings = entries.map((entry) => this.host(entry));
       this.unit = new WorkerUnit({
         bindings,
         directories,
@@ -258,7 +302,9 @@ export class Worker implements Service {
         refused: (binding) => this.bindingRefused(binding),
         copy_keys: copyKeys,
         claim_gate: () => this.claimOpen,
-        footprint: { residue_root: temporary, worker_placement: true },
+        footprint: this.options.oneClaim
+          ? undefined
+          : { residue_root: temporary, worker_placement: true },
       });
       const error = await this.unit.start();
       if (error) throw error;
@@ -345,6 +391,98 @@ export class Worker implements Service {
     ]);
     if (outcome.ended) return await this.end(outcome.ended, running);
     return (await this.exchangeVerdict(outcome.result)) ?? outcome.result;
+  }
+
+  async runOnce(): Promise<OneClaimResult | null> {
+    let signals = 0;
+    const stop = () => {
+      signals += 1;
+      if (signals > SINGLE_SIGNAL) return this.forceStop();
+      void this.quiesce();
+    };
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
+    process.on("SIGHUP", ignoreHangup);
+    try {
+      const error = await this.start();
+      const stopping = this.shutdown.signal.aborted;
+      const registration = this.unit?.registered();
+      if (registration && (stopping || !error))
+        return await this.claimOnce(registration);
+      await this.stop();
+      if (error && !stopping) throw error;
+      return null;
+    } finally {
+      clearTimeout(this.heartbeatTimer);
+      clearTimeout(this.renewalTimer);
+      this.logins?.stop();
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+      process.off("SIGHUP", ignoreHangup);
+    }
+  }
+
+  private async claimOnce(registration: Registration): Promise<OneClaimResult> {
+    const registered = performance.now();
+    this.startExchangeLoops();
+    const looping = this.unit!.runOneClaim({
+      waitMs: this.options.oneClaim!.waitMs,
+      answered: this.answered.promise,
+      drained: () => this.drained,
+    });
+    const reason = await Promise.race([
+      looping.then(() => null),
+      this.ended.promise,
+    ]);
+    const end = reason ? reasonEndOf(reason) : (await looping).end;
+    const rule = END_RULES[end];
+    const failure = await this.endClaim(rule.deregister, reason, looping);
+    const claimed = await looping;
+    return {
+      ...(reason
+        ? {
+            end,
+            execution_id: claimed.execution_id,
+            reason: null,
+            code: end === RunEnd.Failed ? reason.code : null,
+          }
+        : claimed),
+      instance: this.instanceName,
+      worker: registration.worker_name,
+      deregistered: rule.deregister && failure === null,
+      duration_ms: Math.round(performance.now() - registered),
+      failure: rule.deregister ? failure : null,
+      exit: rule.deregister && failure ? RunExit.Failed : rule.exit,
+    };
+  }
+
+  private async endClaim(
+    deregister: boolean,
+    reason: Diagnostic | null,
+    looping: Promise<ClaimEnd>,
+  ): Promise<Error | null> {
+    if (!deregister) return this.abandon();
+    if (reason) {
+      await this.quiesce();
+      await looping;
+    }
+    return this.stop();
+  }
+
+  private forceStop(): void {
+    const exit = () => process.exit(RunExit.Stopped);
+    const bound = setTimeout(exit, FORCED_EXIT_BOUND_MS);
+    bound.unref();
+    void Promise.resolve(this.unit?.abandon()).finally(() => {
+      clearTimeout(bound);
+      exit();
+    });
+  }
+
+  private async abandon(): Promise<null> {
+    await this.unit!.abandon();
+    await this.stop();
+    return null;
   }
 
   async healthcheck(): Promise<Healthcheck> {
@@ -475,6 +613,7 @@ export class Worker implements Service {
       if (answer.server_version !== packageVersion())
         return this.finish(versionMismatch(answer.server_version));
       this.applyMachine(answer.machine);
+      this.answered.resolve();
       this.copyChecks!.observe(answer.credential_version);
       if (answer.binding_version !== this.connection.binding_version)
         await this.reconnect();
@@ -595,10 +734,7 @@ export class Worker implements Service {
     for (const entry of connection.bindings) {
       const hosted = this.hosted.get(entry.client_id);
       if (!hosted) {
-        const binding = this.host(entry);
-        if (entry.state === BindingEntryState.Draining)
-          this.removeHosted(this.hosted.get(entry.client_id)!);
-        else void this.added(binding);
+        this.hostListed(entry);
         continue;
       }
       hosted.entry = entry;
@@ -606,6 +742,14 @@ export class Worker implements Service {
     }
     for (const hosted of this.hosted.values())
       if (!listed.has(hosted.entry.client_id)) this.removeHosted(hosted);
+  }
+
+  private hostListed(entry: ConnectionEntry): void {
+    if (this.options.oneClaim) return;
+    const binding = this.host(entry);
+    if (entry.state === BindingEntryState.Draining)
+      this.removeHosted(this.hosted.get(entry.client_id)!);
+    else void this.added(binding);
   }
 
   private bindingRefused(binding: UnitBinding): void {
@@ -636,6 +780,10 @@ export class Worker implements Service {
   }
 
   private removeHosted(hosted: Hosted): void {
+    if (this.options.oneClaim) {
+      this.drained = true;
+      return;
+    }
     if (hosted.removing) return;
     hosted.removing = this.unit!.remove(hosted.binding).then((error) => {
       if (error)
@@ -664,6 +812,14 @@ export class Worker implements Service {
 export function runWorker(options: WorkerOptions = {}): Promise<Error | null> {
   return new Worker(options).run();
 }
+
+export function runWorkerOnce(
+  options: WorkerOptions,
+): Promise<OneClaimResult | null> {
+  return new Worker(options).runOnce();
+}
+
+export { END_RULES, RunEnd, RunExit } from "./one-claim.ts";
 
 export {
   instanceCredentialAccess,
