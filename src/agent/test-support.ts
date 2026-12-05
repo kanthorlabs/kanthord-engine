@@ -33,6 +33,8 @@ import { PI_DIRECTORY_NAME, usePiDirectory } from "./pi.ts";
 import { installPiTools } from "./pi-tools.ts";
 
 const STREAM_DONE = "done";
+const STREAM_ERROR = "error";
+
 let testPiRoot: string | null = null;
 
 export function useTestPiDirectory(): void {
@@ -44,7 +46,6 @@ export function useTestPiDirectory(): void {
   usePiDirectory(directory);
   process.once("exit", () => rmSync(root, { recursive: true, force: true }));
 }
-const STREAM_ERROR = "error";
 
 function withListPrice(
   model: Model<Api>,
