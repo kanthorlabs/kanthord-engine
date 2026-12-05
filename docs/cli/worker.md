@@ -451,21 +451,6 @@ rootful, on every platform. The check reads `version.Version` of `podman info`,
 the version of the Podman service. On macOS that is the Podman machine. A
 pre-release of 5.7.0, for example `5.7.0-dev`, is below 5.7.0.
 
-**Tool sandbox in a container.** The tool sandbox of an agent session in a
-`container` instance runs `/usr/bin/bwrap` inside the container. The image of
-the instance must hold `/usr/bin/bwrap`, for example from the Debian package
-`bubblewrap`. This applies to the environment image of a binding and to the
-image `<worker.container_image>:<version>`. The KanthorD layer of an
-environment image adds no `bwrap`.
-
-On rootless Podman, the container runs with `--security-opt=unmask=/proc/*`.
-Podman masks paths of `/proc` with mounts, and the kernel then refuses the new
-`/proc` that `bwrap` mounts. The container keeps `--cap-drop=ALL`,
-`no-new-privileges`, the read-only root file system, the default seccomp
-profile of the runtime and the masks of `/sys`. On Docker and on rootful
-Podman, the container gets no such argument, and the start probe of the tool
-sandbox fails with `tool_sandbox: the sandbox probe failed`.
-
 The server reuses the newest runtime answer for 10 s.
 `runtime_failed` has two kinds. A runtime that does not answer is transient: a
 stopped Podman machine, Docker `ServerErrors`, a nonzero `info` exit, or a Podman
@@ -477,6 +462,29 @@ backoff in both cases. The other reasons stay until a human changes the host.
 [`project binding apply`](./project.md#binding-resource-and-complete-set-edits)
 refuses a new `container` binding for the three stable reasons only.
 The answer has no error code of its own.
+
+**Tool sandbox in a container.** The tool sandbox of an agent session in a
+`container` instance runs `/usr/bin/bwrap` inside the container. The image of
+the instance must hold `/usr/bin/bwrap`, for example from the Debian package
+`bubblewrap`. This applies to the environment image of a binding and to the
+image `<worker.container_image>:<version>`. The KanthorD layer of an
+environment image adds no `bwrap`.
+
+On rootless Podman, the container runs with `--security-opt=unmask=/proc/*`.
+Podman masks paths of `/proc` with mounts, and the kernel then refuses the new
+`/proc` that `bwrap` mounts. The container keeps `--cap-drop=ALL`,
+`no-new-privileges`, the read-only root file system, the default seccomp
+profile of the runtime and the masks of `/sys`.
+The container loses the masks and the read-only mounts of `/proc`. On Podman
+6.1, a process in the container then sees
+`/proc/acpi`, `/proc/kcore`, `/proc/keys`, `/proc/timer_list`,
+`/proc/interrupts`, `/proc/asound`, `/proc/bus`, `/proc/fs`, `/proc/irq`,
+`/proc/sys` and `/proc/sysrq-trigger`, and `/proc/sys` is not read-only. The
+file permissions of the kernel still apply to uid 10001, which holds no
+capability.
+On Docker and on rootful Podman, the container gets no such argument, and the
+start probe of the tool sandbox fails with
+`tool_sandbox: the sandbox probe failed`.
 
 ## Registration inspection and lifecycle
 
