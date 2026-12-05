@@ -317,6 +317,7 @@ export async function startStubServer(
   options: StubServerOptions,
 ): Promise<StubServer> {
   const { stub, sshd, placement } = options;
+  assert.ok(existsSync(join(root, "bin", "ssh-keyscan")));
   assert.ok(
     existsSync(DIST_MAIN),
     "dist/main.js is absent; run pnpm run build",
