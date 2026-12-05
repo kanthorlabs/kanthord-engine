@@ -316,6 +316,7 @@ const noInlineObjectTypeFiles = [
   "src/worker/unit/turn-gate.ts",
   "src/worker/unit/capabilities/execution-evidence.ts",
   "src/worker/unit/capabilities/link-updates.ts",
+  "src/tracking/service.ts",
 ];
 
 export const kanthordPlugin = {

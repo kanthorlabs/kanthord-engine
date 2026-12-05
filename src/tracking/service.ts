@@ -759,7 +759,7 @@ export class TrackingService implements Service, ExecutionTelemetry {
     caller: CallerContext,
   ): Promise<SessionEntry> {
     assert.ok(caller.identity);
-    const { trace, entry } = caller.commit((tx) => {
+    const { trace, entry } = this.dependencies.store.transaction((tx) => {
       const found = readTrace(tx, params.trace_id);
       if (!found) traceNotFound();
       const stored = readSessionEntry(
