@@ -47,6 +47,10 @@ const REGISTRATION_READY = "Worker application ready";
 const MSG_KEY = '"msg":';
 const MISMATCH_VERSION = "0.0.0-mismatch";
 const NOT_FOUND = -1;
+
+interface HostAgainUnit {
+  hostAgain: (...args: unknown[]) => Promise<unknown>;
+}
 const MISMATCH_CODE = "worker.version.mismatch";
 const UNAVAILABLE_CODE = "worker.version.unavailable";
 const SUPERSEDED_CODE = "worker.instance.superseded";
@@ -1052,6 +1056,40 @@ test("run worker releases a live execution before it deregisters when the server
   } finally {
     handover.resolve();
   }
+  const result = endOf(await running);
+  const paths = f.server.state.requests.map((request) => request.path);
+  const released = paths.findIndex((path) => path.startsWith(RELEASE_PATH));
+  const deregistered = paths.findIndex((path) =>
+    path.startsWith(FakePath.Deregister),
+  );
+  assert.equal(result.end, RunEnd.VersionMismatch);
+  assert.notEqual(released, NOT_FOUND);
+  assert.ok(deregistered > released);
+});
+
+test("run worker releases a kept claim before it deregisters when the server version changes during the setup retry", async (t) => {
+  const f = await fixture(t, SINGLE);
+  f.server.state.intercept = (request) => {
+    if (request.path === FakePath.Pull) return CLAIM_ANSWER;
+    if (request.path === FakePath.Handover) return WORK_UNAVAILABLE;
+    if (request.path.startsWith(RELEASE_PATH)) return releaseAnswer();
+    return undefined;
+  };
+  const unit = WorkerUnit.prototype as unknown as HostAgainUnit;
+  const hostAgain = unit.hostAgain;
+  t.mock.method(
+    unit,
+    "hostAgain",
+    async function (this: unknown, ...args: unknown[]) {
+      await delay(HELD_MS);
+      return hostAgain.apply(this, args);
+    },
+  );
+  const running = oneClaim(f, 0, {
+    heartbeatIntervalMs: FAST_HEARTBEAT_MS,
+  }).runOnce();
+  await until(() => f.server.requestsTo(FakePath.Handover).length, t.signal);
+  f.server.state.version = MISMATCH_VERSION;
   const result = endOf(await running);
   const paths = f.server.state.requests.map((request) => request.path);
   const released = paths.findIndex((path) => path.startsWith(RELEASE_PATH));

@@ -579,7 +579,7 @@ async function liveStopUnit(
   options: {
     evaluation: boolean;
     oneClaim?: boolean;
-    abortable?: boolean;
+    heldRelease?: boolean;
     release?: unknown;
     earlyOrder?: StopOrderEntry["reason"];
     serverPlaces?: (env: NodeJS.ProcessEnv) => ToolSandbox;
@@ -611,7 +611,7 @@ async function liveStopUnit(
   const resume = Promise.withResolvers<void>();
   const blocked: FauxResponseFactory = async (_context, streamOptions) => {
     entered.resolve();
-    const signal = options.abortable ? streamOptions?.signal : undefined;
+    const signal = options.heldRelease ? streamOptions?.signal : undefined;
     const aborted = signal
       ? once(signal, "abort").then(() => undefined)
       : new Promise<void>(() => {});
@@ -688,10 +688,17 @@ async function liveStopUnit(
         return completed({ kind: WorkPullKind.Claimed, execution: claim });
       },
       claimGet: async () => completed({ claim_state: "running" }),
-      executionRelease: async (input: { body: unknown }) => {
+      executionRelease: async (
+        input: { body: unknown },
+        call: { context?: Context },
+      ) => {
         events.push("release");
         releases.push(input.body);
         released.resolve();
+        if (options.heldRelease) {
+          await once(call.context!.signal, "abort");
+          return cancelled(call.context);
+        }
         return options.release ?? completed({});
       },
     },
@@ -1243,17 +1250,18 @@ test("abandon during a live one-claim execution sends no worker_stopped stop", a
 });
 
 test("abandon during a stop that waits for the release of a live execution cancels the execution and keeps the registration", async (t) => {
-  const live = await liveStopUnit(t, { evaluation: false, abortable: true });
+  const live = await liveStopUnit(t, { evaluation: false, heldRelease: true });
   const stopping = live.unit.stop();
+  await live.released;
   const abandoning = live.unit.abandon();
   const settled = await Promise.race([
     abandoning.then(() => true),
     delay(ABANDON_WAIT_MS).then(() => false),
   ]);
+  assert.equal(settled, true);
   live.resume();
   await stopping;
   await live.running;
-  assert.equal(settled, true);
   assert.ok(!live.events.includes("deregister"));
 });
 
