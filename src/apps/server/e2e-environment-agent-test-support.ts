@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import {
   type ChildProcessWithoutNullStreams,
   execFile,
-  execFileSync,
   spawn,
 } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -24,12 +23,16 @@ import { GATEWAY_STARTED_MESSAGE } from "../../gateway/index.ts";
 import { writePrivate } from "../../kernel/files.ts";
 import { stopAfter, temporary } from "../../kernel/test-support.ts";
 import { ENVIRONMENT_IMAGE_PREFIX } from "../../project/environment-state.ts";
-import {
-  createBareRepository,
-  type TestSshd,
-} from "../../repository/sshd-test-support.ts";
+import { InstancePlacement } from "../../worker/contract.ts";
+import type { TestSshd } from "../../repository/sshd-test-support.ts";
 import type { LlmStub } from "../cli/e2e-llm-stub-test-support.ts";
 import { PODMAN_MIN_VERSION } from "./container-runtime.ts";
+import {
+  repositoryBinding,
+  repositoryFixture,
+  trustRepository,
+  writeExecutable,
+} from "./e2e-repository-fixture-test-support.ts";
 
 const ENGINE_ROOT = new URL("../../../", import.meta.url).pathname;
 export const BIN_PATH = join(ENGINE_ROOT, "bin", "kanthord.mjs");
@@ -41,21 +44,16 @@ export const PROBE_NAME_PREFIX = "kanthord-probe-";
 export const RUN_SESSION_PREFIX = "run-env_session";
 export const STUB_MODEL = "stub-1";
 
-const PLATFORM_HOST = "gitlab.com";
-const REPOSITORY_PATH = "owner/repo.git";
-const ADDRESS = `git@${PLATFORM_HOST}:${REPOSITORY_PATH}`;
 export const LOOPBACK = "127.0.0.1";
 const SUCCESS_EXIT = 0;
 export const PRIVATE_MODE = 0o700;
 const SECRET_FILE_MODE = 0o600;
-const EXECUTABLE_MODE = 0o755;
 const MASTER_KEY_BYTES = 32;
 const FIRST_VERSION = 1;
 const FIRST_REVISION = 1;
 const POLL_MS = 200;
 const STOP_GRACE_MS = 10000;
 const NO_REQUESTS = 0;
-const SSH_KEY = "repo-ssh";
 const LLM_CREDENTIAL = "llm";
 const AGENT_PROVIDER = "default";
 const OPENAI_COMPATIBLE = "openai-compatible";
@@ -83,14 +81,24 @@ export interface EnvironmentItem {
   binding_id: string;
 }
 
-export interface AgentServer {
+export interface StubServerOptions {
+  stub: LlmStub;
+  sshd: TestSshd;
+  placement: InstancePlacement;
+}
+
+export interface StubServer {
   stateDirectory: string;
-  podmanLog: string;
   projectId: string;
+  repositoryBindingId: string;
   serverOutput(): string;
   serverLines(): Record<string, unknown>[];
   cli(args: string[]): Promise<CliResult>;
   cliOutputs: string[];
+}
+
+export interface AgentServer extends StubServer {
+  podmanLog: string;
 }
 
 export function freePort(): Promise<number> {
@@ -102,54 +110,6 @@ export function freePort(): Promise<number> {
       server.close(() => resolve(port));
     });
   });
-}
-
-function writeExecutable(path: string, script: string, text: string): void {
-  writeFileSync(script, text);
-  writeFileSync(
-    path,
-    `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`,
-    {
-      mode: EXECUTABLE_MODE,
-    },
-  );
-}
-
-function writeFakeSsh(directory: string, sshd: TestSshd, bare: string): void {
-  const systemSsh = execFileSync("which", ["ssh"]).toString().trim();
-  assert.ok(existsSync(systemSsh));
-  writeExecutable(
-    join(directory, "bin", "ssh"),
-    join(directory, "ssh.mjs"),
-    `import { spawn } from "node:child_process";
-const input = process.argv.slice(2);
-const output = [];
-for (let index = 0; index < input.length; index++) {
-  const value = input[index];
-  if (value === "-o" && input[index + 1].startsWith("Port=")) {
-    output.push("-o", "Port=${sshd.port}");
-    index++;
-  } else if (value === ${JSON.stringify(`git@${PLATFORM_HOST}`)}) {
-    output.push("-o", "HostKeyAlias=${PLATFORM_HOST}", ${JSON.stringify(`${sshd.user}@${LOOPBACK}`)});
-  } else {
-    output.push(value.replace(${JSON.stringify(`'${REPOSITORY_PATH}'`)}, ${JSON.stringify(`'${bare}'`)}));
-  }
-}
-const child = spawn(${JSON.stringify(systemSsh)}, output, { stdio: "inherit" });
-for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => child.kill(signal));
-child.on("exit", (code) => process.exit(code ?? 1));
-`,
-  );
-}
-
-function writeFakeKeyscan(directory: string, sshd: TestSshd): void {
-  const [, type, key] = sshd.known_hosts.trim().split(" ");
-  writeExecutable(
-    join(directory, "bin", "ssh-keyscan"),
-    join(directory, "ssh-keyscan.mjs"),
-    `process.stdout.write(${JSON.stringify(`# ${PLATFORM_HOST}:22 SSH-2.0-OpenSSH\n${PLATFORM_HOST} ${type} ${key}\n`)});
-`,
-  );
 }
 
 function writeFakePodman(directory: string, log: string): void {
@@ -319,19 +279,9 @@ function jsonFile(directory: string, name: string, body: unknown): string {
   return path;
 }
 
-function bindings(environment: unknown) {
+function bindings() {
   return {
-    [REPOSITORY_BINDING]: {
-      kind: "repository",
-      config: {
-        available: true,
-        platform: "gitlab",
-        address: ADDRESS,
-        ssh_credential: SSH_KEY,
-        strategy: { base_branch: "main" },
-        ...(environment === undefined ? {} : { environment }),
-      },
-    },
+    [REPOSITORY_BINDING]: repositoryBinding(),
     [WORKER_BINDING]: {
       kind: "worker",
       config: {
@@ -361,21 +311,21 @@ function enablement(): unknown {
   };
 }
 
-export async function startAgentServer(
+export async function startStubServer(
   t: TestContext,
-  stub: LlmStub,
-  sshd: TestSshd,
-): Promise<AgentServer> {
+  root: string,
+  options: StubServerOptions,
+): Promise<StubServer> {
+  const { stub, sshd, placement } = options;
+  assert.ok(existsSync(join(root, "bin", "ssh-keyscan")));
   assert.ok(
     existsSync(DIST_MAIN),
     "dist/main.js is absent; run pnpm run build",
   );
   const slot = serveSlot(t);
-  const root = temporary(t);
   const files = join(root, "files");
   const client = join(root, "client");
   for (const directory of [
-    "bin",
     "files",
     "client",
     "config/kanthord",
@@ -385,12 +335,6 @@ export async function startAgentServer(
     "home",
   ])
     mkdirSync(join(root, directory), { recursive: true, mode: PRIVATE_MODE });
-  const bare = await createBareRepository(t);
-  await addPackageFile(t, bare);
-  const podmanLog = join(root, "podman.log");
-  writeFakeSsh(root, sshd, bare);
-  writeFakeKeyscan(root, sshd);
-  writeFakePodman(root, podmanLog);
   const port = await freePort();
   const configPath = join(root, "kanthord.yaml");
   serverConfigFile(configPath, port);
@@ -440,21 +384,7 @@ export async function startAgentServer(
     "--endpoint",
     `http://${LOOPBACK}:${port}`,
   ]);
-  const created = JSON.parse(
-    await success(["repository", "credential", "ssh-key-create", SSH_KEY]),
-  ) as { revisions: { metadata: { public_key: string } }[] };
-  await sshd.authorize(created.revisions[0]!.metadata.public_key);
-  const scanned = JSON.parse(
-    await success(["repository", "host-key", "scan", PLATFORM_HOST]),
-  ) as { fingerprint: string };
-  await success([
-    "repository",
-    "host-key",
-    "pin",
-    PLATFORM_HOST,
-    "--fingerprint",
-    scanned.fingerprint,
-  ]);
+  await trustRepository(sshd, success);
   await success([
     "llm",
     "credential",
@@ -495,27 +425,29 @@ export async function startAgentServer(
     "--worker",
     "coder@1",
     "--placement",
-    "container",
+    placement,
   ]);
   const project = JSON.parse(
     await success(["project", "create", "--name", "environment-agent"]),
   ) as { id: string };
-  await success([
-    "project",
-    "binding",
-    "apply",
-    project.id,
-    "--file",
-    jsonFile(files, "bindings.json", {
-      version: FIRST_VERSION,
-      bindings: bindings(undefined),
-    }),
-  ]);
+  const applied = JSON.parse(
+    await success([
+      "project",
+      "binding",
+      "apply",
+      project.id,
+      "--file",
+      jsonFile(files, "bindings.json", {
+        version: FIRST_VERSION,
+        bindings: bindings(),
+      }),
+    ]),
+  ) as { bindings: Record<string, { id: string }> };
   const stateDirectory = join(root, "state", "kanthord");
   return {
     stateDirectory,
-    podmanLog,
     projectId: project.id,
+    repositoryBindingId: applied.bindings[REPOSITORY_BINDING]!.id,
     serverOutput: () => `${output.stdout}${output.stderr}`,
     serverLines: () =>
       output.stderr
@@ -525,6 +457,24 @@ export async function startAgentServer(
     cli,
     cliOutputs,
   };
+}
+
+export async function startAgentServer(
+  t: TestContext,
+  stub: LlmStub,
+  sshd: TestSshd,
+): Promise<AgentServer> {
+  const root = temporary(t);
+  const bare = await repositoryFixture(t, sshd, root);
+  await addPackageFile(t, bare);
+  const podmanLog = join(root, "podman.log");
+  writeFakePodman(root, podmanLog);
+  const server = await startStubServer(t, root, {
+    stub,
+    sshd,
+    placement: InstancePlacement.Container,
+  });
+  return { ...server, podmanLog };
 }
 
 export async function settledSession(
