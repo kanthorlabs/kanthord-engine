@@ -28,6 +28,7 @@ const ONE_LISTENER = 1;
 const CALL_ID = "call";
 const CLIENT_ID = "client_identity_a";
 const SECOND_CLIENT_ID = "client_identity_b";
+const THIRD_CLIENT_ID = "client_identity_c";
 const ENTRIES = [
   {
     client_id: CLIENT_ID,
@@ -249,7 +250,7 @@ test("the bridge routes a port frame to the port of its client_id and drops the 
   side.readable.write(
     encodeFrame({
       kind: FrameKind.Port,
-      client_id: "client_identity_c",
+      client_id: THIRD_CLIENT_ID,
       message: call,
     }),
   );
@@ -279,17 +280,17 @@ test("regression: a bridge attach after close adds no listener, and close remove
   side.attached.attach(SECOND_CLIENT_ID, before.port1);
   assert.equal(before.port1.listenerCount("message"), ONE_LISTENER);
   assert.equal(before.port1.listenerCount("close"), ONE_LISTENER);
-  side.attached.attach(CALL_ID, closing.port1);
+  side.attached.attach(THIRD_CLIENT_ID, closing.port1);
   const closed = once(closing.port1, "close");
   closing.port1.close();
   await closed;
-  assert.equal(side.attached.has(CALL_ID), false);
+  assert.equal(side.attached.has(THIRD_CLIENT_ID), false);
   assert.equal(closing.port1.listenerCount("message"), NO_LISTENER);
   side.attached.close();
-  side.attached.attach(CALL_ID, after.port1);
+  side.attached.attach(THIRD_CLIENT_ID, after.port1);
   for (const port of [before.port1, after.port1]) {
     assert.equal(port.listenerCount("message"), NO_LISTENER);
     assert.equal(port.listenerCount("close"), NO_LISTENER);
   }
-  assert.equal(side.attached.has(CALL_ID), false);
+  assert.equal(side.attached.has(THIRD_CLIENT_ID), false);
 });
