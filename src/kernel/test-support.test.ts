@@ -12,7 +12,8 @@ test("regression: ENOTEMPTY in the l3 gate cleanup (F11), a temporary directory 
     run.directory = temporary(inner);
     stopAfter(inner, () => {
       run.presentAtStop = existsSync(run.directory);
-      mkdirSync(join(run.directory, WRITER_DIRECTORY), { recursive: true });
+      if (run.presentAtStop)
+        mkdirSync(join(run.directory, WRITER_DIRECTORY), { recursive: true });
     });
   });
   assert.equal(run.presentAtStop, true);
