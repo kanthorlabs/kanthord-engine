@@ -161,11 +161,7 @@ const failNonzeroExit: NonNullable<SimpleGitOptions["errors"]> = (
 export async function stageWork(call: GitCall): Promise<string[]> {
   assert.ok(call.directory);
   const end = performance.now() + call.deadlineMs;
-  const remaining = () => {
-    const duration = end - performance.now();
-    assert.ok(duration > EXPIRED, "Commit deadline reached");
-    return duration;
-  };
+  const remaining = () => timeLeft(end, performance.now());
   const { env, directory, context } = call;
   await run(env, directory, ["add", "--all"], context, remaining());
   const { staged, converted } = await stagedChanges(
@@ -405,7 +401,7 @@ export async function discardChanges(
     directory,
     ["clean", "-ffd"],
     context,
-    Math.max(1, end - performance.now()),
+    end - performance.now(),
   );
 }
 export async function headCommit(
@@ -1393,7 +1389,7 @@ export async function trackedRoots(
         call.directory,
         ["--literal-pathspecs", "ls-files", "-z", "--", root],
         call.context,
-        Math.max(1, end - performance.now()),
+        end - performance.now(),
       )
     )
       tracked.push(root);
@@ -1572,7 +1568,7 @@ export async function writeConfigTemplate(
 ): Promise<GitState> {
   assert.ok(address && !address.startsWith("-"));
   const end = performance.now() + call.deadlineMs;
-  const remaining = () => Math.max(1, end - performance.now());
+  const remaining = () => end - performance.now();
   const config = join(call.directory, GIT_DIRECTORY, "config");
   const entries = await configEntries(
     { ...call, deadlineMs: remaining() },
@@ -1597,7 +1593,7 @@ export async function normaliseGitState(
 ): Promise<GitState> {
   assert.ok(address && !address.startsWith("-"));
   const end = performance.now() + call.deadlineMs;
-  const remaining = () => Math.max(1, end - performance.now());
+  const remaining = () => end - performance.now();
   const git = (args: string[]) =>
     run(call.env, call.directory, args, call.context, remaining());
   const gitDirectory = join(call.directory, GIT_DIRECTORY);
@@ -1636,13 +1632,7 @@ export async function scrubTree(
   assert.match(commit, COMMIT_PATTERN);
   const end = performance.now() + call.deadlineMs;
   const git = (args: string[]) =>
-    run(
-      call.env,
-      call.directory,
-      args,
-      call.context,
-      Math.max(1, end - performance.now()),
-    );
+    run(call.env, call.directory, args, call.context, end - performance.now());
   const exclude = join(call.directory, GIT_DIRECTORY, "info", "exclude");
   ensureDirectory(dirname(exclude));
   rmSync(exclude, { force: true });
@@ -1700,7 +1690,7 @@ export async function matchCheckoutRefs(
   assert.ok(source && !source.startsWith("-"));
   assert.ok(address && !address.startsWith("-"));
   const end = performance.now() + call.deadlineMs;
-  const remaining = () => Math.max(1, end - performance.now());
+  const remaining = () => end - performance.now();
   const git = (args: string[]) =>
     run(call.env, call.directory, args, call.context, remaining());
   await git([
@@ -1731,7 +1721,7 @@ export async function matchOriginHead(
 ): Promise<void> {
   assert.ok(source && !source.startsWith("-"));
   const end = performance.now() + call.deadlineMs;
-  const remaining = () => Math.max(1, end - performance.now());
+  const remaining = () => end - performance.now();
   const target = await symbolicRefOf(
     { ...call, directory: source, deadlineMs: remaining() },
     ORIGIN_HEAD,
@@ -1758,7 +1748,7 @@ async function setOriginHead(
   target: string | null,
 ): Promise<void> {
   const end = performance.now() + call.deadlineMs;
-  const remaining = () => Math.max(1, end - performance.now());
+  const remaining = () => end - performance.now();
   const exists =
     target !== null &&
     (await refCommit({ ...call, deadlineMs: remaining() }, target)) !== null;
@@ -1776,13 +1766,7 @@ async function setOriginHead(
 export async function removeBranches(call: GitCall): Promise<void> {
   const end = performance.now() + call.deadlineMs;
   const git = (args: string[]) =>
-    run(
-      call.env,
-      call.directory,
-      args,
-      call.context,
-      Math.max(1, end - performance.now()),
-    );
+    run(call.env, call.directory, args, call.context, end - performance.now());
   const branches = (
     await git(["for-each-ref", "--format=%(refname:lstrip=2)", BRANCH_PREFIX])
   )
@@ -1807,7 +1791,7 @@ export async function attachBranchAtHead(
   branch: string,
 ): Promise<void> {
   const end = performance.now() + call.deadlineMs;
-  const remaining = () => Math.max(1, end - performance.now());
+  const remaining = () => end - performance.now();
   const ref = `refs/heads/${branch}`;
   const commitOf = async (name: string) => {
     const { matched, output } = await runMatch(
