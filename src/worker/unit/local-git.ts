@@ -1630,7 +1630,9 @@ export async function normaliseGitState(
   await removeForeignRefs(git, keepRefs);
   rmSync(join(gitDirectory, "index"), { force: true });
   await git(["reset", "--mixed", "-q", "HEAD"]);
-  await git(["-c", PREPARE_GC_AUTO, "gc", "--auto"]);
+  await git(["-c", PREPARE_GC_AUTO, "gc", "--auto"]).catch((error: unknown) => {
+    if (call.context.signal.aborted || deadlineEnded(error)) throw error;
+  });
   return GitState.Ready;
 }
 

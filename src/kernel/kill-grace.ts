@@ -14,7 +14,11 @@ interface ChildProcessMessage {
 export function killAfterGrace(child: ChildProcess, signal: AbortSignal): void {
   let timer: NodeJS.Timeout | undefined;
   const force = () => {
-    if (child.exitCode === null && child.signalCode === null)
+    if (
+      child.pid !== undefined &&
+      child.exitCode === null &&
+      child.signalCode === null
+    )
       child.kill(FORCED_SIGNAL);
   };
   const arm = () => {

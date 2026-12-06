@@ -13,6 +13,7 @@ import {
   readPrivate,
   writePrivate,
 } from "../../kernel/files.ts";
+import { KILL_GRACE_MS } from "../../kernel/kill-grace.ts";
 import type {
   ContainerRuntime,
   RuntimeStoreInfo,
@@ -86,7 +87,6 @@ import type {
 
 export const STATUS_LIFETIME_MS = 10000;
 export const PING_INTERVAL_MS = 5000;
-export const CLIENT_KILL_DELAY_MS = 2000;
 const FAILED_CODE = 1;
 const SIGNAL_CODE_BASE = 128;
 const RUNTIME_ERROR_CODE = 125;
@@ -258,7 +258,7 @@ class ContainerInstance implements SlotInstance {
     const timer = setTimeout(() => {
       if (client.exitCode === null && client.signalCode === null)
         client.kill("SIGKILL");
-    }, CLIENT_KILL_DELAY_MS);
+    }, KILL_GRACE_MS);
     timer.unref();
   }
 

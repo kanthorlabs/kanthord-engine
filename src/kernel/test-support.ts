@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import {
   cpSync,
@@ -199,9 +199,10 @@ export function writeStubbornProcess(
   };
   writeFileSync(
     path,
-    `#!/bin/sh\ntrap 'touch "${markers.interrupted}"' INT TERM\necho $$ > "${markers.ready}.next"\nmv "${markers.ready}.next" "${markers.ready}"\ni=0\nwhile [ $i -lt ${STUBBORN_STEPS} ]; do sleep 0.1 </dev/null >/dev/null 2>&1; i=$((i + 1)); done\ntouch "${markers.finished}"\n`,
+    `#!/bin/sh\n[ -n "$STUBBORN_WARM" ] && exit 0\ntrap 'touch "${markers.interrupted}"' INT TERM\necho $$ > "${markers.ready}.next"\nmv "${markers.ready}.next" "${markers.ready}"\ni=0\nwhile [ $i -lt ${STUBBORN_STEPS} ]; do sleep 0.1 </dev/null >/dev/null 2>&1; i=$((i + 1)); done\ntouch "${markers.finished}"\n`,
     { mode: EXECUTABLE_MODE },
   );
+  execFileSync(path, { env: { ...process.env, STUBBORN_WARM: "1" } });
   stopAfter(t, () => {
     if (existsSync(markers.ready)) killIfPresent(stubbornPid(markers));
   });

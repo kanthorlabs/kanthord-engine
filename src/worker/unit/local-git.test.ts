@@ -833,6 +833,7 @@ test("a pushurl and an insteadOf rule are gone", async (t) => {
 const SAMPLED_OBJECT_DIRECTORY = "17";
 const COMMIT_SAMPLED_OBJECTS = 3;
 const PREPARE_SAMPLED_OBJECTS = 28;
+const CORRUPT_OBJECT = "0".repeat(38);
 const NO_AUTO_MAINTENANCE = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
 
 function writeSampledBlobs(directory: string, count: number): string[] {
@@ -854,22 +855,31 @@ function sampledLooseObjects(directory: string): string[] {
   return existsSync(sampled) ? readdirSync(sampled) : [];
 }
 
+function packFiles(directory: string): string[] {
+  return readdirSync(join(directory, ".git", "objects", "pack")).filter(
+    (name) => name.endsWith(".pack"),
+  );
+}
+
 test("regression: a worker git commit starts no auto maintenance when the repository config sets gc.auto to 1", async (t) => {
   const directory = temporary(t);
   await simpleGit(directory).init();
   appendFileSync(
     join(directory, ".git", "config"),
-    "[gc]\n\tauto = 1\n[maintenance]\n\tautoDetach = false\n",
+    '[gc]\n\tauto = 1\n[maintenance]\n\tautoDetach = false\n[maintenance "loose-objects"]\n\tenabled = true\n\tauto = 1\n',
   );
   writeSampledBlobs(directory, COMMIT_SAMPLED_OBJECTS);
   assert.ok(
     await commitWork(env, directory, "sampled", background, GIT_DEADLINE_MS),
   );
   assert.equal(sampledLooseObjects(directory).length, COMMIT_SAMPLED_OBJECTS);
+  assert.deepEqual(packFiles(directory), []);
   assert.deepEqual(lockFiles(directory), []);
 });
 
-test("regression: the prepare of a free tree packs the loose objects that the worker git calls leave", async (t) => {
+async function sampledPoolFixture(
+  t: Parameters<typeof temporary>[0],
+): Promise<PoolFixture> {
   const at = await poolFixture(t);
   const paths = writeSampledBlobs(at.tree, PREPARE_SAMPLED_OBJECTS);
   await hostGit(at.tree, ["add", "--", ...paths]);
@@ -881,10 +891,30 @@ test("regression: the prepare of a free tree packs the loose objects that the wo
     "sampled",
   ]);
   assert.equal(sampledLooseObjects(at.tree).length, PREPARE_SAMPLED_OBJECTS);
+  return at;
+}
+
+test("regression: the prepare of a free tree packs the loose objects that the worker git calls leave", async (t) => {
+  const at = await sampledPoolFixture(t);
   const directory = take(at);
   assert.equal(await normalise(at, directory), READY);
   assert.deepEqual(sampledLooseObjects(directory), []);
   assert.deepEqual(lockFiles(directory), []);
+});
+
+test("regression: the prepare of a free tree whose gc fails on a corrupt unreachable loose object keeps the tree ready", async (t) => {
+  const at = await sampledPoolFixture(t);
+  const head = await headCommit(env, at.tree, background, GIT_DEADLINE_MS);
+  writeFileSync(
+    join(at.tree, ".git", "objects", SAMPLED_OBJECT_DIRECTORY, CORRUPT_OBJECT),
+    "corrupt",
+  );
+  const directory = take(at);
+  assert.equal(await normalise(at, directory), READY);
+  assert.equal(
+    await headCommit(env, directory, background, GIT_DEADLINE_MS),
+    head,
+  );
 });
 
 test("the hooks directory is empty, and gc.autoDetach and maintenance.autoDetach read false", async (t) => {

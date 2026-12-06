@@ -1234,15 +1234,24 @@ export function runtimeCommand(
           afterExit(child, () => resolve(answer));
         },
       );
-      killAfterGrace(child, stopSignal(timeoutMs, signal));
+      killAfterGrace(child, stopSignal(child, timeoutMs, signal));
     });
 }
 
-function stopSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
-  const signals = signal === undefined ? [] : [signal];
-  if (timeoutMs > NO_TIME_LIMIT_MS)
-    signals.push(AbortSignal.timeout(timeoutMs));
-  return AbortSignal.any(signals);
+function stopSignal(
+  child: ChildProcess,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): AbortSignal {
+  const limit = new AbortController();
+  if (timeoutMs > NO_TIME_LIMIT_MS) {
+    const timer = setTimeout(() => limit.abort(), timeoutMs);
+    child.once("exit", () => clearTimeout(timer));
+    child.once("close", () => clearTimeout(timer));
+  }
+  return signal === undefined
+    ? limit.signal
+    : AbortSignal.any([signal, limit.signal]);
 }
 
 function afterExit(child: ChildProcess, settle: () => void): void {
