@@ -106,8 +106,11 @@ class SlotProcess {
   }
 
   async firstFrame(): Promise<void> {
-    while (!this.stdout.includes("\n"))
+    while (!this.stdout.includes("\n")) {
+      if (this.closed)
+        assert.fail(`The slot exited before its first frame: ${this.stderr}`);
       await new Promise<void>((resolve) => this.waiting.push(resolve));
+    }
   }
 
   async ready(): Promise<number> {
@@ -231,6 +234,12 @@ test("serve slot exits 1 with worker.slot.frame_invalid on an invalid line, a fi
     assert.equal(exit.code, SLOT_FAILURE, lines.join(""));
     assert.match(exit.stderr, /worker\.slot\.frame_invalid/, lines.join(""));
   }
+});
+
+test("regression: firstFrame ends when the slot exits before a first frame (#757 S4)", async (t) => {
+  const instance = slot(t, {});
+  instance.child.stdin.write("not a frame\n");
+  await assert.rejects(instance.firstFrame(), assert.AssertionError);
 });
 
 test("a thread write to stdout never reaches the frame descriptor, and serve slot exits with the thread code", async (t) => {
