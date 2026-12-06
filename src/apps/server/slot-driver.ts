@@ -42,9 +42,12 @@ export interface SlotInstance {
 export interface SlotDriver {
   readonly placement: PoolPlacement;
   check(): Promise<PlacementStatus>;
-  prepare(): Promise<void>;
+  prepare(signal: AbortSignal): Promise<void>;
   removeVolume(instanceName: string): Promise<void>;
-  sweepVolumes(archived: ReadonlySet<string>): Promise<void>;
+  sweepVolumes(
+    archived: ReadonlySet<string>,
+    signal: AbortSignal,
+  ): Promise<void>;
   launch(launch: SlotLaunch): SlotInstance;
   imageOf?(instanceName: string): string | null;
   runtimeUsage?(): Promise<RuntimeUsage | null>;

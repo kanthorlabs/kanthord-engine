@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,6 +9,7 @@ import { HttpStatus } from "../../kernel/http.ts";
 import {
   alwaysAvailable,
   BindingEntryState,
+  ContainerRuntime,
   InstancePlacement,
   PlacementIssue,
   type PlacementStatus,
@@ -19,7 +20,11 @@ import { httpClient } from "../../gateway/client.ts";
 import { createIdentity } from "../../kernel/identity.ts";
 import { OperationResultType } from "../../kernel/operation.ts";
 import { until } from "./cli-test-support.ts";
-import { humanCaller } from "./test-support.ts";
+import {
+  RUNTIME_CHECK_TIMEOUT_MS,
+  systemRuntimeHost,
+} from "./container-runtime.ts";
+import { gatewayFixture, humanCaller } from "./test-support.ts";
 import { launchEnvironment, threadEnvironment } from "./thread-driver.ts";
 import { POOL_BACKOFF_INITIAL_MS } from "./worker-pool.ts";
 import {
@@ -42,6 +47,11 @@ const TOMBSTONE_SETTLE_MS = 1100;
 const READY_MESSAGE = "Worker application ready";
 const FAILED_MESSAGE = "worker.pool.instance_failed";
 const INSTANCE_REQUIRED_CODE = "gateway.jwt.instance_required";
+const EXECUTABLE_MODE = 0o700;
+const HELD_RUNTIME_SECONDS = 60;
+const NO_SUCH_PROCESS = "ESRCH";
+const PROCESS_PROBE = 0;
+const LINE_END = "\n";
 
 async function serverPool(t: TestContext, count: number) {
   requirePiTools();
@@ -511,3 +521,33 @@ test(
     });
   },
 );
+
+test("regression: the pool stop ends the runtime check of the pool prepare before it returns (E07.7 EACCES)", async (t) => {
+  const bin = temporary(t);
+  const pidFile = join(bin, "runtime.pid");
+  writeFileSync(
+    join(bin, ContainerRuntime.Podman),
+    `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep ${HELD_RUNTIME_SECONDS}\n`,
+    { mode: EXECUTABLE_MODE },
+  );
+  const fixture = await gatewayFixture(t, {
+    containerRuntimeHost: systemRuntimeHost({
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+    }),
+  });
+  fixture.worker.startPool();
+  const pid = Number(
+    await until(
+      () => (existsSync(pidFile) ? readFileSync(pidFile, "utf8") : ""),
+      (text) => text.endsWith(LINE_END),
+      t.signal,
+    ),
+  );
+  const started = performance.now();
+  await fixture.worker.stopPool();
+  assert.ok(performance.now() - started < RUNTIME_CHECK_TIMEOUT_MS);
+  assert.throws(() => process.kill(pid, PROCESS_PROBE), {
+    code: NO_SUCH_PROCESS,
+  });
+});

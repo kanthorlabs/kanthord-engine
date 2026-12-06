@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { type ChildProcess, execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
@@ -1002,11 +1002,13 @@ function podmanRefusal(info: Record<string, unknown>): string | null {
 async function attempt(
   host: RuntimeHost,
   runtime: ContainerRuntime,
+  signal?: AbortSignal,
 ): Promise<RuntimeAttempt> {
   const answer = await host.run(
     runtime,
     infoArguments(),
     RUNTIME_CHECK_TIMEOUT_MS,
+    signal,
   );
   const failure =
     boundedDetail(answer.stderr) ?? `${runtime} info exits ${answer.code}`;
@@ -1166,7 +1168,10 @@ function answered(
   };
 }
 
-export async function detectRuntime(host: RuntimeHost): Promise<RuntimeCheck> {
+export async function detectRuntime(
+  host: RuntimeHost,
+  signal?: AbortSignal,
+): Promise<RuntimeCheck> {
   if (
     SERVER_IN_CONTAINER_MARKERS.some((path) => host.exists(path)) ||
     host.environment[KUBERNETES_VARIABLE] !== undefined
@@ -1183,7 +1188,7 @@ export async function detectRuntime(host: RuntimeHost): Promise<RuntimeCheck> {
     };
   let firstFailure: string | null = null;
   for (const runtime of runtimes) {
-    const result = await attempt(host, runtime);
+    const result = await attempt(host, runtime, signal);
     if (result.info) return answered(host, runtime, result.info);
     firstFailure ??= result.detail;
   }
@@ -1215,19 +1220,30 @@ export function runtimeCommand(
 ): RuntimeHost["run"] {
   return (runtime, args, timeoutMs, signal) =>
     new Promise((resolve) => {
-      execFile(
+      const child = execFile(
         runtime,
         args,
         { env: environment, timeout: timeoutMs, encoding: "utf8", signal },
         (error, stdout, stderr) => {
-          resolve({
+          const answer = {
             code: error ? exitCode(error) : SUCCESS_CODE,
             stdout,
             stderr,
-          });
+          };
+          afterExit(child, () => resolve(answer));
         },
       );
     });
+}
+
+function afterExit(child: ChildProcess, settle: () => void): void {
+  if (
+    child.pid === undefined ||
+    child.exitCode !== null ||
+    child.signalCode !== null
+  )
+    settle();
+  else child.once("exit", settle);
 }
 
 export function systemRuntimeHost(environment: NodeJS.ProcessEnv): RuntimeHost {

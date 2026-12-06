@@ -83,6 +83,8 @@ export class WorkerPool implements PoolHost {
   private readonly options: WorkerPoolOptions;
   private readonly hosted = new Map<string, Hosted>();
   private stopping = false;
+  private readonly cleanup = new AbortController();
+  private readonly cleanups = new Set<Promise<void>>();
 
   constructor(options: WorkerPoolOptions) {
     this.options = options;
@@ -145,16 +147,26 @@ export class WorkerPool implements PoolHost {
 
   prepare(): void {
     for (const driver of this.options.drivers.values())
-      driver.prepare().catch(() => {});
+      this.tracked(driver.prepare(this.cleanup.signal).catch(() => {}));
   }
 
   async sweep(archived: ReadonlySet<string>): Promise<void> {
-    await Promise.all([
-      this.guarded(null, () => this.sweepRoots(archived)),
-      ...Array.from(this.options.drivers.values(), (driver) =>
-        this.guarded(null, () => driver.sweepVolumes(archived)),
-      ),
-    ]);
+    await this.tracked(
+      Promise.all([
+        this.guarded(null, () => this.sweepRoots(archived)),
+        ...Array.from(this.options.drivers.values(), (driver) =>
+          this.guarded(null, () =>
+            driver.sweepVolumes(archived, this.cleanup.signal),
+          ),
+        ),
+      ]).then(() => {}),
+    );
+  }
+
+  private tracked(task: Promise<void>): Promise<void> {
+    this.cleanups.add(task);
+    void task.then(() => this.cleanups.delete(task));
+    return task;
   }
 
   start(instance: PoolInstance, entries: readonly PoolEntry[]): void {
@@ -252,9 +264,22 @@ export class WorkerPool implements PoolHost {
 
   async stop(): Promise<void> {
     this.stopping = true;
-    await Promise.all(
-      Array.from(this.hosted.values(), (hosted) => this.halt(hosted)),
-    );
+    this.cleanup.abort();
+    await Promise.all([
+      ...Array.from(this.hosted.values(), (hosted) => this.halt(hosted)),
+      this.cleanupsEnded(),
+    ]);
+  }
+
+  private async cleanupsEnded(): Promise<void> {
+    let deadline: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.all(this.cleanups),
+      new Promise((resolve) => {
+        deadline = setTimeout(resolve, POOL_STOP_DEADLINE_MS);
+      }),
+    ]);
+    clearTimeout(deadline);
   }
 
   private started(): number {

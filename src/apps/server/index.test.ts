@@ -1436,9 +1436,9 @@ test(
     const wrap = (driver: SlotDriver): SlotDriver => ({
       placement: driver.placement,
       check: () => driver.check(),
-      prepare: () => driver.prepare(),
+      prepare: (signal) => driver.prepare(signal),
       removeVolume: (instanceName) => driver.removeVolume(instanceName),
-      sweepVolumes: (archived) => driver.sweepVolumes(archived),
+      sweepVolumes: (archived, signal) => driver.sweepVolumes(archived, signal),
       launch: (launch) => {
         assert.ok(holder.fake);
         starts.push(launch.instance.name);

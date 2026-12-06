@@ -550,7 +550,7 @@ export class ContainerDriver implements SlotDriver {
     return this.gate.shared(run);
   }
 
-  private detected(): Promise<RuntimeCheck> {
+  private detected(signal?: AbortSignal): Promise<RuntimeCheck> {
     const latest = this.latest;
     if (
       latest &&
@@ -559,7 +559,7 @@ export class ContainerDriver implements SlotDriver {
     )
       return latest.answer;
     const entry: StatusEntry = {
-      answer: detectRuntime(this.host),
+      answer: detectRuntime(this.host, signal),
       settledAt: null,
     };
     this.latest = entry;
@@ -569,8 +569,8 @@ export class ContainerDriver implements SlotDriver {
     return entry.answer;
   }
 
-  prepare(): Promise<void> {
-    this.prepared ??= this.removeOwned().then(
+  prepare(signal?: AbortSignal): Promise<void> {
+    this.prepared ??= this.removeOwned(signal).then(
       (answered) => {
         if (!answered) this.prepared = null;
       },
@@ -593,8 +593,12 @@ export class ContainerDriver implements SlotDriver {
     return status.container_runtime;
   }
 
-  command(runtime: ContainerRuntime, args: readonly string[]) {
-    return this.host.run(runtime, args, RUNTIME_CHECK_TIMEOUT_MS);
+  command(
+    runtime: ContainerRuntime,
+    args: readonly string[],
+    signal?: AbortSignal,
+  ) {
+    return this.host.run(runtime, args, RUNTIME_CHECK_TIMEOUT_MS, signal);
   }
 
   async runtimeUsage(): Promise<RuntimeUsage | null> {
@@ -625,9 +629,13 @@ export class ContainerDriver implements SlotDriver {
     throw commandFailure(`image rm ${reference}`, answer.stderr);
   }
 
-  async removeContainer(runtime: ContainerRuntime, name: string) {
+  async removeContainer(
+    runtime: ContainerRuntime,
+    name: string,
+    signal?: AbortSignal,
+  ) {
     const failed = await containerRemovalFailure(
-      (args) => this.command(runtime, args),
+      (args) => this.command(runtime, args, signal),
       name,
     );
     if (failed !== null) throw commandFailure(`rm ${name}`, failed.stderr);
@@ -795,34 +803,42 @@ export class ContainerDriver implements SlotDriver {
     await this.removeVolumeOf(runtime, instanceName);
   }
 
-  async sweepVolumes(archived: ReadonlySet<string>): Promise<void> {
-    const runtime = await this.answeringRuntime();
+  async sweepVolumes(
+    archived: ReadonlySet<string>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const runtime = await this.answeringRuntime(signal);
     if (runtime === null) return;
     const answer = await this.command(
       runtime,
       ownedVolumeArguments(this.owner),
+      signal,
     );
     if (answer.code !== SUCCESS_CODE)
       throw commandFailure("volume ls", answer.stderr);
     for (const name of linesOf(answer.stdout)) {
       const instanceName = slotInstanceName(name);
       if (instanceName !== null && archived.has(instanceName))
-        await this.removeVolumeOf(runtime, instanceName);
+        await this.removeVolumeOf(runtime, instanceName, signal);
     }
   }
 
-  private async answeringRuntime(): Promise<ContainerRuntime | null> {
-    const status = await this.check();
+  private async answeringRuntime(
+    signal?: AbortSignal,
+  ): Promise<ContainerRuntime | null> {
+    const { status } = await this.detected(signal);
     return status.available ? status.container_runtime : null;
   }
 
   private async removeVolumeOf(
     runtime: ContainerRuntime,
     instanceName: string,
+    signal?: AbortSignal,
   ) {
     const answer = await this.command(
       runtime,
       removeVolumeArguments(instanceName),
+      signal,
     );
     if (!absentVolume(answer))
       throw commandFailure(
@@ -831,13 +847,17 @@ export class ContainerDriver implements SlotDriver {
       );
   }
 
-  private async removeOwned(): Promise<boolean> {
-    const runtime = await this.answeringRuntime();
+  private async removeOwned(signal?: AbortSignal): Promise<boolean> {
+    const runtime = await this.answeringRuntime(signal);
     if (runtime === null) return false;
-    const answer = await this.command(runtime, ownedArguments(this.owner));
+    const answer = await this.command(
+      runtime,
+      ownedArguments(this.owner),
+      signal,
+    );
     if (answer.code !== SUCCESS_CODE) throw commandFailure("ps", answer.stderr);
     for (const name of linesOf(answer.stdout))
-      await this.removeContainer(runtime, name);
+      await this.removeContainer(runtime, name, signal);
     return true;
   }
 }
