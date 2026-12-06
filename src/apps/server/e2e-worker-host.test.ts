@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { aborted } from "node:util";
 import { simpleGit } from "simple-git";
 import {
   hostEnvironment,
@@ -99,8 +100,20 @@ const TURN_STEP = "unit.turn";
 const tool = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
   fauxAssistantMessage(fauxToolCall(name, args), { stopReason: "toolUse" });
 
-const fixture = async (t: TestContext) =>
-  hostFixture(t, await startTestSshd(t));
+const fixture = async (t: TestContext) => {
+  const workerStops: (() => Promise<unknown>)[] = [];
+  stopAfter(t, () => Promise.all(workerStops.map((stop) => stop())));
+  const setup = await hostFixture(t, await startTestSshd(t));
+  return {
+    ...setup,
+    stopFirst: (stop: () => Promise<unknown>) => workerStops.push(stop),
+  };
+};
+
+const stopHost = async (host: Awaited<ReturnType<typeof inProcessWorker>>) => {
+  await host.worker.stop();
+  await host.running;
+};
 
 async function assertSpanTree(
   setup: Awaited<ReturnType<typeof fixture>>,
@@ -188,11 +201,11 @@ test(
   "E09.11–16 worker hosts offline execution, object upload and live failure boundaries",
   { timeout: JOURNEY_TIMEOUT },
   async (t) => {
-    const executionSetup = await fixture(t);
     await t.test(
       "E09.11–14 execution publishes evidence and node branch",
       { timeout: JOURNEY_TIMEOUT },
       async (t) => {
+        const executionSetup = await fixture(t);
         const provider = scriptedProvider([
           tool("bash", { command: "printf hello > hello.txt" }),
           tool(UPLOAD, { path: "hello.txt" }),
@@ -215,6 +228,7 @@ test(
           modelRuntimeFactory: scriptedModelRuntime(provider),
           repositoryTransport: executionSetup.transport,
         });
+        executionSetup.stopFirst(() => stopHost(host));
         const record = await finished(executionSetup, t.signal);
         assert.ok(executionSetup.handed.length);
         for (const ssh of executionSetup.handed) {
@@ -307,18 +321,19 @@ test(
         assert.equal(await host.running, null);
       },
     );
-    const stopSetup = await fixture(t);
+    t.signal.throwIfAborted();
     await t.test(
       "E09.15 SIGTERM releases a live execution with worker_stopped after a checkpoint push",
       { timeout: JOURNEY_TIMEOUT },
       async (t) => {
+        const stopSetup = await fixture(t);
         const entered = Promise.withResolvers<void>();
         const resume = Promise.withResolvers<void>();
         const provider = scriptedProvider([
           tool("bash", { command: `printf ${HELLO} > ${STOPPED_FILE}` }),
           async () => {
             entered.resolve();
-            await resume.promise;
+            await Promise.race([resume.promise, aborted(t.signal, t)]);
             return fauxAssistantMessage("stopped");
           },
         ]);
@@ -328,6 +343,7 @@ test(
           modelRuntimeFactory: scriptedModelRuntime(provider),
           repositoryTransport: stopSetup.transport,
         });
+        stopSetup.stopFirst(() => stopHost(host));
         await entered.promise;
         process.emit("SIGTERM");
         resume.resolve();
@@ -370,18 +386,19 @@ test(
         );
       },
     );
-    const archiveSetup = await fixture(t);
+    t.signal.throwIfAborted();
     await t.test(
       "E09.15a a forced archive of a connected instance lets the coder push its checkpoint before the instance ends",
       { timeout: JOURNEY_TIMEOUT },
       async (t) => {
+        const archiveSetup = await fixture(t);
         const entered = Promise.withResolvers<void>();
         const resume = Promise.withResolvers<void>();
         const provider = scriptedProvider([
           tool("bash", { command: `printf ${HELLO} > ${STOPPED_FILE}` }),
           async () => {
             entered.resolve();
-            await resume.promise;
+            await Promise.race([resume.promise, aborted(t.signal, t)]);
             return fauxAssistantMessage("stopped");
           },
         ]);
@@ -444,7 +461,8 @@ test(
           log: () => {},
         });
         const running = worker.run();
-        stopAfter(t, async () => {
+        archiveSetup.stopFirst(async () => {
+          resume.resolve();
           await worker.stop();
           await running;
         });
@@ -510,18 +528,19 @@ test(
         );
       },
     );
-    const pauseSetup = await fixture(t);
+    t.signal.throwIfAborted();
     await t.test(
       "E09.15b a pause of a connected execution lets the coder push its checkpoint and leaves the node Paused",
       { timeout: JOURNEY_TIMEOUT },
       async (t) => {
+        const pauseSetup = await fixture(t);
         const entered = Promise.withResolvers<void>();
         const resume = Promise.withResolvers<void>();
         const provider = scriptedProvider([
           tool("bash", { command: `printf ${HELLO} > ${STOPPED_FILE}` }),
           async () => {
             entered.resolve();
-            await resume.promise;
+            await Promise.race([resume.promise, aborted(t.signal, t)]);
             return fauxAssistantMessage("stopped");
           },
         ]);
@@ -581,7 +600,8 @@ test(
           log: () => {},
         });
         const running = worker.run();
-        stopAfter(t, async () => {
+        pauseSetup.stopFirst(async () => {
+          resume.resolve();
           await worker.stop();
           await running;
         });
@@ -659,18 +679,19 @@ test(
         );
       },
     );
-    const discardSetup = await fixture(t);
+    t.signal.throwIfAborted();
     await t.test(
       "E09.15c a discard of a connected execution lets the coder push its checkpoint before the node reaches Discarded",
       { timeout: JOURNEY_TIMEOUT },
       async (t) => {
+        const discardSetup = await fixture(t);
         const entered = Promise.withResolvers<void>();
         const resume = Promise.withResolvers<void>();
         const provider = scriptedProvider([
           tool("bash", { command: `printf ${HELLO} > ${STOPPED_FILE}` }),
           async () => {
             entered.resolve();
-            await resume.promise;
+            await Promise.race([resume.promise, aborted(t.signal, t)]);
             return fauxAssistantMessage("stopped");
           },
         ]);
@@ -730,7 +751,8 @@ test(
           log: () => {},
         });
         const running = worker.run();
-        stopAfter(t, async () => {
+        discardSetup.stopFirst(async () => {
+          resume.resolve();
           await worker.stop();
           await running;
         });
@@ -813,12 +835,13 @@ test(
         );
       },
     );
-    const handoverSetup = await fixture(t);
-    const other = await handoverSetup.machine("general-b");
+    t.signal.throwIfAborted();
     await t.test(
       "E09.16 wrong secret releases a stop with the decryption code and the worker keeps pulling",
       { timeout: JOURNEY_TIMEOUT },
       async (t) => {
+        const handoverSetup = await fixture(t);
+        const other = await handoverSetup.machine("general-b");
         const provider = scriptedProvider([]);
         const host = await inProcessWorker(t, {
           endpoint: handoverSetup.fixture.endpoint,
@@ -827,13 +850,14 @@ test(
           modelRuntimeFactory: scriptedModelRuntime(provider),
           repositoryTransport: handoverSetup.transport,
         });
+        handoverSetup.stopFirst(() => stopHost(host));
         while (
           !host.logs.some(
             (record) =>
               record.msg === ENDED && record.code === DECRYPTION_FAILED,
           )
         )
-          await delay(POLL_INTERVAL_MS);
+          await delay(POLL_INTERVAL_MS, undefined, { signal: t.signal });
         assert.equal(await host.worker.stop(), null);
         assert.equal(await host.running, null);
         assert.deepEqual(provider.calls, []);
@@ -985,8 +1009,13 @@ function landGate() {
       firstLanded.resolve();
     }
   };
+  const release = () => {
+    secondLand.resolve();
+    firstLanded.resolve();
+  };
   return {
     hold,
+    release,
     failure: () => failure,
     landCount: () => lands,
   };
@@ -1015,6 +1044,11 @@ test(
   { timeout: RACE_TIMEOUT },
   async (t) => {
     const gate = landGate();
+    const hosts: Awaited<ReturnType<typeof inProcessWorker>>[] = [];
+    stopAfter(t, () => {
+      gate.release();
+      return Promise.all(hosts.map(stopHost));
+    });
     const remote = await raceRemote(t, gate);
     const setup = await workerAcceptance(t, true, {
       fakeSlots: true,
@@ -1059,27 +1093,31 @@ test(
         "general",
         index,
       );
-      await inProcessWorker(t, {
-        endpoint: setup.fixture.endpoint,
-        ...auth,
-        modelRuntimeFactory: scriptedModelRuntime(racingCoder()),
-        repositoryTransport: remote.transport,
-      });
+      hosts.push(
+        await inProcessWorker(t, {
+          endpoint: setup.fixture.endpoint,
+          ...auth,
+          modelRuntimeFactory: scriptedModelRuntime(racingCoder()),
+          repositoryTransport: remote.transport,
+        }),
+      );
     }
     const approval = async () =>
       fauxAssistantMessage(
         `kanthord-judgement: ${JSON.stringify({ rationale: "judged", result: "success" })}`,
       );
-    await inProcessWorker(t, {
-      endpoint: setup.fixture.endpoint,
-      ...(await setup.fixture.slotClient(setup.project_id, "reviewer", 0)),
-      modelRuntimeFactory: scriptedModelRuntime(
-        scriptedProvider(
-          Array.from({ length: RACE_SCRIPT_STEPS }, () => approval),
+    hosts.push(
+      await inProcessWorker(t, {
+        endpoint: setup.fixture.endpoint,
+        ...(await setup.fixture.slotClient(setup.project_id, "reviewer", 0)),
+        modelRuntimeFactory: scriptedModelRuntime(
+          scriptedProvider(
+            Array.from({ length: RACE_SCRIPT_STEPS }, () => approval),
+          ),
         ),
-      ),
-      repositoryTransport: remote.transport,
-    });
+        repositoryTransport: remote.transport,
+      }),
+    );
     const mission = await setup.read<{ id: string }>([
       "mission",
       "get",
