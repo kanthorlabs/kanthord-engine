@@ -1,4 +1,6 @@
-import { addAbortListener } from "node:events";
+import { addAbortListener, once } from "node:events";
+import { type ChildProcess, spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { writeFile } from "node:fs/promises";
@@ -6,6 +8,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  promises,
   readdirSync,
   readFileSync,
 } from "node:fs";
@@ -1208,6 +1211,172 @@ test("a stop context reaches the execution with the given stop and keeps the con
   assert.deepEqual(await hosted, RELEASED);
   context.cancel();
   assert.deepEqual(seen, [{ reason: requested, contextOpen: true }]);
+});
+
+const SCRATCH_WRITER = `
+const { writeFileSync } = require("node:fs");
+const [directory, ready, duration] = process.argv.slice(1);
+writeFileSync(ready, "");
+const end = Date.now() + Number(duration);
+for (let index = 0; Date.now() < end; index += 1) {
+  try {
+    writeFileSync(directory + "/f" + index, "");
+  } catch {
+    break;
+  }
+}
+`;
+const SCRATCH_WRITER_MS = 300;
+const SCRATCH_WRITER_POLL_MS = 10;
+const FORCED_EXIT_BOUND_MS = 1000;
+const DIRECTORY_NOT_EMPTY = "ENOTEMPTY";
+const OPERATION_NOT_PERMITTED = "EPERM";
+const SCRATCH_REMOVAL_ATTEMPTS = 4;
+const SINGLE_ATTEMPT = 1;
+const SCRATCH_PATH_PART = join("worker", "execution");
+const SCRATCH_REMOVAL_OPTIONS = { recursive: true, force: true };
+
+interface ScratchHostRun {
+  scratch: string;
+  logs: Record<string, unknown>[];
+  removalMs: number;
+}
+
+type ScratchPrepare = (scratch: string) => Promise<void>;
+
+async function hostScratch(
+  t: TestContext,
+  prepare: ScratchPrepare,
+): Promise<ScratchHostRun> {
+  const api = httpTransport("http://127.0.0.1:1");
+  const claim = testClaim();
+  t.mock.method(api.worker, "handover", async () => ({
+    type: OperationResultType.Completed,
+    status: 200,
+    data: sealEnvelope(
+      deriveHandoverKeys(SECRET).handover,
+      handoverAad(claim.execution_id, claim.claimant.runtime_identity),
+      { items: [], ssh_identities: [] },
+    ),
+  }));
+  t.mock.method(api.worker, "execution.setup.get", async () => ({
+    type: OperationResultType.Completed,
+    status: 200,
+    data: {
+      execution_id: claim.execution_id,
+      worker_name: "coder@1",
+      agents: [],
+      templates: SHIPPED_TEMPLATES,
+      resource_budget: { turns: 200, wall_time_ms: 7200000 },
+      intent: ExecutionIntent.Implement,
+      repositories: [],
+    },
+  }));
+  const logs: Record<string, unknown>[] = [];
+  const workspaces = WorkspaceRoot.open(temporary(t));
+  const scratch = executionScratchDirectory(
+    dirname(workspaces.root),
+    claim.execution_id,
+  );
+  let returned = 0;
+  assert.deepEqual(
+    await hostExecution(
+      {
+        api,
+        claim,
+        clientSecret: SECRET,
+        context: background,
+        workspaces,
+        transport: new RepositoryComponent(),
+        modelRuntimeFactory: async () => {
+          throw new Error("Unexpected inference");
+        },
+        toolSandbox: { credentialPlaces: [], addedPlaces: [] },
+        env: hostEnvironment(),
+        log: (record) => void logs.push(record),
+      },
+      async () => {
+        mkdirSync(join(scratch, "session", "tmp"), { recursive: true });
+        await prepare(scratch);
+        returned = performance.now();
+        return { kind: "released", furtherWork: false };
+      },
+    ),
+    RELEASED,
+  );
+  return { scratch, logs, removalMs: performance.now() - returned };
+}
+
+async function stopWriter(writer: ChildProcess | undefined): Promise<void> {
+  if (!writer || writer.exitCode !== null || writer.signalCode !== null) return;
+  const exited = once(writer, "exit");
+  writer.kill("SIGKILL");
+  await exited;
+}
+
+interface ScratchRemoval {
+  attempts: number;
+}
+
+function failScratchRemoval(t: TestContext, code: string): ScratchRemoval {
+  const removal = { attempts: 0 };
+  const original = promises.rm;
+  t.mock.method(
+    promises,
+    "rm",
+    async (...args: Parameters<typeof promises.rm>) => {
+      if (!String(args[0]).includes(SCRATCH_PATH_PART))
+        return original(...args);
+      removal.attempts += 1;
+      assert.deepEqual(args[1], SCRATCH_REMOVAL_OPTIONS);
+      throw Object.assign(new Error(code), { code });
+    },
+  );
+  return removal;
+}
+
+function removalFailureOf(run: ScratchHostRun): unknown {
+  return run.logs.find((record) => record.msg === SCRATCH_REMOVAL_FAILED)?.code;
+}
+
+test("regression: a process that left the tree of its bash command and writes into the scratch during the removal leaves no execution scratch", async (t) => {
+  let writer: ChildProcess | undefined;
+  const ready = join(temporary(t), "ready");
+  try {
+    const run = await hostScratch(t, async (scratch) => {
+      writer = spawn(
+        process.execPath,
+        [
+          "-e",
+          SCRATCH_WRITER,
+          join(scratch, "session", "tmp"),
+          ready,
+          String(SCRATCH_WRITER_MS),
+        ],
+        { stdio: "ignore" },
+      );
+      while (!existsSync(ready)) await delay(SCRATCH_WRITER_POLL_MS);
+    });
+    assert.equal(existsSync(run.scratch), false);
+    assert.equal(removalFailureOf(run), undefined);
+  } finally {
+    await stopWriter(writer);
+  }
+});
+
+test("a scratch removal that stays ENOTEMPTY retries a bounded number of times, ends the host below the forced exit bound and logs the failed removal", async (t) => {
+  const removal = failScratchRemoval(t, DIRECTORY_NOT_EMPTY);
+  const run = await hostScratch(t, async () => {});
+  assert.equal(removal.attempts, SCRATCH_REMOVAL_ATTEMPTS);
+  assert.ok(run.removalMs < FORCED_EXIT_BOUND_MS);
+  assert.equal(removalFailureOf(run), DIRECTORY_NOT_EMPTY);
+});
+
+test("a scratch removal that fails with another code than ENOTEMPTY makes one attempt and logs the failed removal", async (t) => {
+  const removal = failScratchRemoval(t, OPERATION_NOT_PERMITTED);
+  const run = await hostScratch(t, async () => {});
+  assert.equal(removal.attempts, SINGLE_ATTEMPT);
+  assert.equal(removalFailureOf(run), OPERATION_NOT_PERMITTED);
 });
 
 test("a claim whose stop signal aborts before the host starts takes no handover, opens no session and releases with worker_stopped in a new context with the claim deadline", async (t) => {
