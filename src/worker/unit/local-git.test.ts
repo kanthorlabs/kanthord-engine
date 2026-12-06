@@ -1161,8 +1161,15 @@ function exitOneOnInterruptGit(bin: string, notice: string): NodeJS.ProcessEnv {
   return { ...env, PATH: `${bin}:${env.PATH}` };
 }
 
-async function untilExists(path: string): Promise<void> {
-  while (!existsSync(path)) await delay(READY_POLL_MS);
+async function untilExistsOrSettled(
+  path: string,
+  work: Promise<unknown>,
+): Promise<void> {
+  let settled = false;
+  void work.then(() => {
+    settled = true;
+  });
+  while (!settled && !existsSync(path)) await delay(READY_POLL_MS);
 }
 
 async function assertDeadlineKill(
@@ -1201,7 +1208,8 @@ async function abortKillError(
     () => null,
     (reason: unknown) => reason,
   );
-  await untilExists(join(bin, READY_MARKER));
+  await untilExistsOrSettled(join(bin, READY_MARKER), check);
+  assert.ok(existsSync(join(bin, READY_MARKER)));
   parent.cancel();
   const error = await check;
   assert.ok(existsSync(join(bin, INTERRUPT_MARKER)));
