@@ -21,6 +21,7 @@ import {
 import { hostEnvironment, temporary } from "../../kernel/test-support.ts";
 import { PoolClass, prepareTree, repoKeyOf, TreePool } from "./tree-pool.ts";
 import { TreeSource } from "./foundry-ports.ts";
+import { GitProcessCount } from "./local-git.ts";
 
 const env = hostEnvironment();
 const ADDRESS = "ssh://git@example.invalid/one.git";
@@ -35,6 +36,8 @@ const ROUNDS = 3;
 const NO_TREES = 0;
 const A = "a";
 const TRACKED = "tracked";
+const CLONE_DEADLINE_MS = 30000;
+const NO_PROCESSES = 0;
 
 function errno(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(code), { code });
@@ -425,6 +428,37 @@ test("regression: a reuse that ends at the wall deadline throws, keeps the taken
   );
   assert.deepEqual(calls, ["reuse"]);
   assert.deepEqual(removed, []);
+});
+
+test("regression: a clone that ends at the wall deadline rejects with DeadlineExceeded and starts no git process", async (t) => {
+  const root = temporary(t);
+  const directory = target(root);
+  const processes = new GitProcessCount();
+  let cloned = false;
+  t.mock.method(performance, "now", () => (cloned ? CLONE_DEADLINE_MS : 0));
+  await assert.rejects(
+    processes.within(() =>
+      prepareTree({
+        pool: TreePool.open(join(root, "pool")),
+        poolClass: PoolClass.Agent,
+        address: ADDRESS,
+        target: directory,
+        nodeId: NODE_A,
+        keepRefs: [],
+        env,
+        context: background,
+        deadlineMs: CLONE_DEADLINE_MS,
+        fresh: async () => {
+          mkdirSync(directory, { recursive: true });
+          await simpleGit(directory).init();
+          cloned = true;
+        },
+        reuse: async () => assert.fail("An empty pool reuses no tree."),
+      }),
+    ),
+    DeadlineExceeded,
+  );
+  assert.equal(processes.count, NO_PROCESSES);
 });
 
 async function retakenWith(

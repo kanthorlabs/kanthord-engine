@@ -252,7 +252,7 @@ export async function prepareTree(
           env: input.env,
           directory: target,
           context,
-          deadlineMs: Math.max(1, end - performance.now()),
+          deadlineMs: end - performance.now(),
         },
         input.address,
       ),

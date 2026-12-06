@@ -18,6 +18,7 @@ import { simpleGit } from "simple-git";
 import {
   background,
   CancellationContext,
+  type Context,
   DeadlineExceeded,
 } from "../../kernel/context.ts";
 import { CodedError } from "../../kernel/errors.ts";
@@ -28,6 +29,7 @@ import {
   UNSET_GIT_ENVIRONMENT,
 } from "../../kernel/test-support.ts";
 import {
+  attachBranchAtHead,
   changedEntries,
   changePatch,
   ChangeStatus,
@@ -38,13 +40,20 @@ import {
   excludeUntracked,
   fetchLocal,
   fileAtRevision,
+  GitProcessCount,
   headCommit,
   isAncestor,
+  matchCheckoutRefs,
+  matchOriginHead,
   mergeBase,
   normaliseGitState,
+  removeBranches,
   roundPatch,
   scrubTree,
+  stageWork,
+  trackedRoots,
   treeOf,
+  writeConfigTemplate,
 } from "./local-git.ts";
 import { readSetupRecord, writeSetupRecord } from "./setup-record.ts";
 import { commitWork } from "./test-support.ts";
@@ -1128,4 +1137,140 @@ test("a git call that its parent context aborts keeps the abort error, not Deadl
       !(error instanceof DeadlineExceeded) && !deadlineEnded(error),
   );
   assert.equal(existsSync(marker), false);
+});
+
+interface ReachedDeadline {
+  started: number;
+  claim: boolean;
+}
+
+async function assertEndsAtDeadline(
+  t: Parameters<typeof temporary>[0],
+  reached: ReachedDeadline,
+  work: (context: Context) => Promise<unknown>,
+): Promise<void> {
+  const processes = new GitProcessCount();
+  const issued = Date.now();
+  const late = () => processes.count >= reached.started;
+  t.mock.method(performance, "now", () => (late() ? GIT_DEADLINE_MS : 0));
+  let context: Context = background;
+  if (reached.claim) {
+    t.mock.method(Date, "now", () => issued + (late() ? GIT_DEADLINE_MS : 0));
+    context = new CancellationContext(background, issued + GIT_DEADLINE_MS);
+  }
+  await assert.rejects(
+    processes.within(() => work(context)),
+    DeadlineExceeded,
+  );
+  assert.equal(processes.count, reached.started);
+}
+
+test("regression: stageWork at a reached deadline rejects with DeadlineExceeded and starts no git process", async (t) => {
+  const at = await poolFixture(t);
+  writeFileSync(join(at.tree, "tracked"), "changed");
+  await assertEndsAtDeadline(t, { started: 0, claim: false }, (context) =>
+    stageWork({ env, directory: at.tree, context, deadlineMs: 0 }),
+  );
+});
+
+test("regression: discardChanges at a claim expiry after the reset rejects with DeadlineExceeded and starts no clean", async (t) => {
+  const at = await poolFixture(t);
+  await assertEndsAtDeadline(t, { started: 1, claim: true }, (context) =>
+    discardChanges(env, at.tree, context, GIT_DEADLINE_MS),
+  );
+});
+
+test("regression: trackedRoots at a reached wall deadline after the first root rejects with DeadlineExceeded", async (t) => {
+  const at = await poolFixture(t);
+  await assertEndsAtDeadline(t, { started: 1, claim: false }, (context) =>
+    trackedRoots(
+      { env, directory: at.tree, context, deadlineMs: GIT_DEADLINE_MS },
+      ["tracked", "dir"],
+    ),
+  );
+});
+
+test("regression: writeConfigTemplate at a reached wall deadline after the config read rejects with DeadlineExceeded", async (t) => {
+  const at = await poolFixture(t);
+  await assertEndsAtDeadline(t, { started: 1, claim: false }, (context) =>
+    writeConfigTemplate(
+      { env, directory: at.tree, context, deadlineMs: GIT_DEADLINE_MS },
+      at.origin,
+    ),
+  );
+});
+
+test("regression: normaliseGitState at a reached wall deadline after the config template rejects with DeadlineExceeded", async (t) => {
+  const at = await poolFixture(t);
+  await assertEndsAtDeadline(t, { started: 2, claim: false }, (context) =>
+    normaliseGitState(
+      { env, directory: at.tree, context, deadlineMs: GIT_DEADLINE_MS },
+      at.origin,
+      [],
+    ),
+  );
+});
+
+test("regression: scrubTree at a claim expiry after the checkout rejects with DeadlineExceeded and starts no reset", async (t) => {
+  const at = await poolFixture(t);
+  await assertEndsAtDeadline(t, { started: 1, claim: true }, (context) =>
+    scrubTree(
+      { env, directory: at.tree, context, deadlineMs: GIT_DEADLINE_MS },
+      at.commit,
+      [],
+    ),
+  );
+});
+
+test("regression: matchCheckoutRefs at a reached wall deadline after the fetch rejects with DeadlineExceeded", async (t) => {
+  const at = await poolFixture(t);
+  await assertEndsAtDeadline(t, { started: 1, claim: false }, (context) =>
+    matchCheckoutRefs(
+      { env, directory: at.tree, context, deadlineMs: GIT_DEADLINE_MS },
+      at.origin,
+      at.origin,
+    ),
+  );
+});
+
+test("regression: matchOriginHead at a claim expiry after the source read rejects with DeadlineExceeded", async (t) => {
+  const at = await poolFixture(t);
+  await assertEndsAtDeadline(t, { started: 1, claim: true }, (context) =>
+    matchOriginHead(
+      { env, directory: at.tree, context, deadlineMs: GIT_DEADLINE_MS },
+      at.tree,
+    ),
+  );
+});
+
+test("regression: matchOriginHead at a claim expiry after the target check rejects with DeadlineExceeded and sets no origin head", async (t) => {
+  const at = await poolFixture(t);
+  await assertEndsAtDeadline(t, { started: 2, claim: true }, (context) =>
+    matchOriginHead(
+      { env, directory: at.tree, context, deadlineMs: GIT_DEADLINE_MS },
+      at.tree,
+    ),
+  );
+});
+
+test("regression: removeBranches at a claim expiry after the branch list rejects with DeadlineExceeded and deletes no branch", async (t) => {
+  const at = await poolFixture(t);
+  await assertEndsAtDeadline(t, { started: 1, claim: true }, (context) =>
+    removeBranches({
+      env,
+      directory: at.tree,
+      context,
+      deadlineMs: GIT_DEADLINE_MS,
+    }),
+  );
+});
+
+test("regression: attachBranchAtHead at a reached wall deadline after the branch read rejects with DeadlineExceeded", async (t) => {
+  const at = await poolFixture(t);
+  await assertEndsAtDeadline(t, { started: 1, claim: false }, (context) =>
+    attachBranchAtHead(
+      { env, directory: at.tree, context, deadlineMs: GIT_DEADLINE_MS },
+      "main",
+    ),
+  );
 });
