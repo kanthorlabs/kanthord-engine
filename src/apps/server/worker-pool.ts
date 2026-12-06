@@ -43,6 +43,8 @@ const STDERR_LOG = "stderr.log";
 const BINDING_NAME_INDEX = 2;
 const IDENTITY_SEPARATOR = ":";
 const MISSING_ENTRY = "ENOENT";
+
+function settled(): void {}
 export interface WorkerPoolOptions {
   invocation: ReturnType<typeof createInvocation>;
   masterKey: string;
@@ -83,6 +85,8 @@ export class WorkerPool implements PoolHost {
   private readonly options: WorkerPoolOptions;
   private readonly hosted = new Map<string, Hosted>();
   private stopping = false;
+  private readonly cleanup = new AbortController();
+  private readonly cleanups = new Set<Promise<void>>();
 
   constructor(options: WorkerPoolOptions) {
     this.options = options;
@@ -145,16 +149,26 @@ export class WorkerPool implements PoolHost {
 
   prepare(): void {
     for (const driver of this.options.drivers.values())
-      driver.prepare().catch(() => {});
+      this.tracked(driver.prepare(this.cleanup.signal).catch(() => {}));
   }
 
   async sweep(archived: ReadonlySet<string>): Promise<void> {
-    await Promise.all([
-      this.guarded(null, () => this.sweepRoots(archived)),
-      ...Array.from(this.options.drivers.values(), (driver) =>
-        this.guarded(null, () => driver.sweepVolumes(archived)),
-      ),
-    ]);
+    await this.tracked(
+      Promise.all([
+        this.guarded(null, () => this.sweepRoots(archived)),
+        ...Array.from(this.options.drivers.values(), (driver) =>
+          this.guarded(null, () =>
+            driver.sweepVolumes(archived, this.cleanup.signal),
+          ),
+        ),
+      ]).then(() => {}),
+    );
+  }
+
+  private tracked(task: Promise<void>): Promise<void> {
+    this.cleanups.add(task);
+    void task.then(() => this.cleanups.delete(task));
+    return task;
   }
 
   start(instance: PoolInstance, entries: readonly PoolEntry[]): void {
@@ -214,20 +228,29 @@ export class WorkerPool implements PoolHost {
     return this.driver(instance.placement).imageOf?.(instance.name) ?? null;
   }
 
-  async runtimeUsage(): Promise<RuntimeUsage | null> {
+  async runtimeUsage(signal: AbortSignal): Promise<RuntimeUsage | null> {
+    const driver = this.options.drivers.get(PoolPlacement.Container);
     return (
-      (await this.options.drivers
-        .get(PoolPlacement.Container)
-        ?.runtimeUsage?.()) ?? null
+      (await this.stoppable(signal, (stop) => driver?.runtimeUsage?.(stop))) ??
+      null
     );
   }
 
-  async runtimeStore(): Promise<RuntimeStoreInfo | null> {
+  async runtimeStore(signal: AbortSignal): Promise<RuntimeStoreInfo | null> {
+    const driver = this.options.drivers.get(PoolPlacement.Container);
     return (
-      (await this.options.drivers
-        .get(PoolPlacement.Container)
-        ?.runtimeStore?.()) ?? null
+      (await this.stoppable(signal, (stop) => driver?.runtimeStore?.(stop))) ??
+      null
     );
+  }
+
+  private stoppable<T>(
+    signal: AbortSignal,
+    run: (stop: AbortSignal) => Promise<T> | undefined,
+  ): Promise<T> | undefined {
+    const task = run(AbortSignal.any([signal, this.cleanup.signal]));
+    if (task) this.tracked(task.then(settled, settled));
+    return task;
   }
 
   async removeImage(reference: string): Promise<boolean> {
@@ -252,9 +275,27 @@ export class WorkerPool implements PoolHost {
 
   async stop(): Promise<void> {
     this.stopping = true;
-    await Promise.all(
-      Array.from(this.hosted.values(), (hosted) => this.halt(hosted)),
-    );
+    this.cleanup.abort();
+    await Promise.all([
+      ...Array.from(this.hosted.values(), (hosted) => this.halt(hosted)),
+      this.cleanupsEnded(),
+    ]);
+  }
+
+  private async cleanupsEnded(): Promise<void> {
+    let deadline: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.all([
+        ...this.cleanups,
+        ...Array.from(this.options.drivers.values(), (driver) =>
+          driver.stop?.(),
+        ),
+      ]),
+      new Promise((resolve) => {
+        deadline = setTimeout(resolve, POOL_STOP_DEADLINE_MS);
+      }),
+    ]);
+    clearTimeout(deadline);
   }
 
   private started(): number {

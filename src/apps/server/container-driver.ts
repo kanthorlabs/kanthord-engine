@@ -498,6 +498,7 @@ export class ContainerDriver implements SlotDriver {
   private prepared: Promise<void> | null = null;
   private readonly images = new Map<string, string>();
   private readonly gate = new IdMapGate();
+  private readonly stopping = new AbortController();
 
   constructor(options: ContainerDriverOptions) {
     this.image = options.image;
@@ -550,6 +551,11 @@ export class ContainerDriver implements SlotDriver {
     return this.gate.shared(run);
   }
 
+  async stop(): Promise<void> {
+    this.stopping.abort();
+    await this.latest?.answer;
+  }
+
   private detected(): Promise<RuntimeCheck> {
     const latest = this.latest;
     if (
@@ -559,7 +565,7 @@ export class ContainerDriver implements SlotDriver {
     )
       return latest.answer;
     const entry: StatusEntry = {
-      answer: detectRuntime(this.host),
+      answer: detectRuntime(this.host, this.stopping.signal),
       settledAt: null,
     };
     this.latest = entry;
@@ -569,8 +575,8 @@ export class ContainerDriver implements SlotDriver {
     return entry.answer;
   }
 
-  prepare(): Promise<void> {
-    this.prepared ??= this.removeOwned().then(
+  prepare(signal?: AbortSignal): Promise<void> {
+    this.prepared ??= this.removeOwned(signal).then(
       (answered) => {
         if (!answered) this.prepared = null;
       },
@@ -593,24 +599,28 @@ export class ContainerDriver implements SlotDriver {
     return status.container_runtime;
   }
 
-  command(runtime: ContainerRuntime, args: readonly string[]) {
-    return this.host.run(runtime, args, RUNTIME_CHECK_TIMEOUT_MS);
+  command(
+    runtime: ContainerRuntime,
+    args: readonly string[],
+    signal?: AbortSignal,
+  ) {
+    return this.host.run(runtime, args, RUNTIME_CHECK_TIMEOUT_MS, signal);
   }
 
-  async runtimeUsage(): Promise<RuntimeUsage | null> {
+  async runtimeUsage(signal?: AbortSignal): Promise<RuntimeUsage | null> {
     const runtime = await this.answeringRuntime();
     if (runtime === null) return null;
     return readSystemUsage(
       runtime,
-      (args) => this.command(runtime, args),
+      (args) => this.command(runtime, args, signal),
       (stderr) => commandFailure("system df", stderr),
     );
   }
 
-  async runtimeStore(): Promise<RuntimeStoreInfo | null> {
+  async runtimeStore(signal?: AbortSignal): Promise<RuntimeStoreInfo | null> {
     const runtime = await this.answeringRuntime();
     if (runtime === null) return null;
-    const answer = await this.command(runtime, infoArguments());
+    const answer = await this.command(runtime, infoArguments(), signal);
     if (answer.code !== SUCCESS_CODE)
       throw commandFailure("info", answer.stderr);
     return parseRuntimeStore(runtime, answer.stdout);
@@ -625,9 +635,13 @@ export class ContainerDriver implements SlotDriver {
     throw commandFailure(`image rm ${reference}`, answer.stderr);
   }
 
-  async removeContainer(runtime: ContainerRuntime, name: string) {
+  async removeContainer(
+    runtime: ContainerRuntime,
+    name: string,
+    signal?: AbortSignal,
+  ) {
     const failed = await containerRemovalFailure(
-      (args) => this.command(runtime, args),
+      (args) => this.command(runtime, args, signal),
       name,
     );
     if (failed !== null) throw commandFailure(`rm ${name}`, failed.stderr);
@@ -795,19 +809,23 @@ export class ContainerDriver implements SlotDriver {
     await this.removeVolumeOf(runtime, instanceName);
   }
 
-  async sweepVolumes(archived: ReadonlySet<string>): Promise<void> {
+  async sweepVolumes(
+    archived: ReadonlySet<string>,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const runtime = await this.answeringRuntime();
     if (runtime === null) return;
     const answer = await this.command(
       runtime,
       ownedVolumeArguments(this.owner),
+      signal,
     );
     if (answer.code !== SUCCESS_CODE)
       throw commandFailure("volume ls", answer.stderr);
     for (const name of linesOf(answer.stdout)) {
       const instanceName = slotInstanceName(name);
       if (instanceName !== null && archived.has(instanceName))
-        await this.removeVolumeOf(runtime, instanceName);
+        await this.removeVolumeOf(runtime, instanceName, signal);
     }
   }
 
@@ -819,10 +837,12 @@ export class ContainerDriver implements SlotDriver {
   private async removeVolumeOf(
     runtime: ContainerRuntime,
     instanceName: string,
+    signal?: AbortSignal,
   ) {
     const answer = await this.command(
       runtime,
       removeVolumeArguments(instanceName),
+      signal,
     );
     if (!absentVolume(answer))
       throw commandFailure(
@@ -831,13 +851,17 @@ export class ContainerDriver implements SlotDriver {
       );
   }
 
-  private async removeOwned(): Promise<boolean> {
+  private async removeOwned(signal?: AbortSignal): Promise<boolean> {
     const runtime = await this.answeringRuntime();
     if (runtime === null) return false;
-    const answer = await this.command(runtime, ownedArguments(this.owner));
+    const answer = await this.command(
+      runtime,
+      ownedArguments(this.owner),
+      signal,
+    );
     if (answer.code !== SUCCESS_CODE) throw commandFailure("ps", answer.stderr);
     for (const name of linesOf(answer.stdout))
-      await this.removeContainer(runtime, name);
+      await this.removeContainer(runtime, name, signal);
     return true;
   }
 }

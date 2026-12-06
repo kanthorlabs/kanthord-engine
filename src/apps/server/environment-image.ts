@@ -573,11 +573,12 @@ export class EnvironmentImages implements Omit<
         rmSync(join(root, entry), { recursive: true, force: true });
   }
 
-  private answer(args: readonly string[]) {
+  private answer(args: readonly string[], signal?: AbortSignal) {
     return this.options.host.run(
       this.runtime(),
       args,
       IMAGE_COMMAND_TIMEOUT_MS,
+      signal,
     );
   }
 
@@ -658,25 +659,32 @@ export class EnvironmentImages implements Omit<
     const runtime = this.runtime();
     const usage = await readSystemUsage(
       runtime,
-      (args) => this.answer(args),
+      (args) => this.answer(args, signal),
       (stderr) =>
         new Error(
           `The runtime usage read failed: ${stderr.slice(-OUTPUT_TAIL_BYTES)}`,
         ),
     );
-    const owned = await this.answer(ownedImageArguments(this.options.owner));
+    const owned = await this.answer(
+      ownedImageArguments(this.options.owner),
+      signal,
+    );
     if (owned.code !== SUCCESS_CODE)
       throw new Error(
         `The owned image listing failed: ${owned.stderr.slice(-OUTPUT_TAIL_BYTES)}`,
       );
     const listed = await this.answer(
       ownedCacheVolumeArguments(this.options.owner),
+      signal,
     );
     if (listed.code !== SUCCESS_CODE) throw cacheListingFailure(listed.stderr);
     const names = linesOf(listed.stdout);
     let cacheVolumes: EnvironmentUsage["cache_volumes"] = [];
     if (names.length !== NO_VOLUMES) {
-      const inspected = await this.answer(inspectVolumeArguments(names));
+      const inspected = await this.answer(
+        inspectVolumeArguments(names),
+        signal,
+      );
       if (inspected.code !== SUCCESS_CODE)
         throw cacheListingFailure(inspected.stderr);
       cacheVolumes = parseCacheVolumes(inspected.stdout);

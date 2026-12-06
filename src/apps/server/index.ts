@@ -215,7 +215,7 @@ export { enforceMasterKey, verifyMasterKey } from "../../custody/index.ts";
 const TRACE_ID_BYTES = 16;
 const SPAN_ID_BYTES = 8;
 const STDERR_DESCRIPTOR = 2;
-const STOP_WATCHDOG_MS = 10000;
+export const STOP_WATCHDOG_MS = 10000;
 const STATE_CREDENTIAL_PLACES: readonly string[] = [
   "workers",
   "projects",

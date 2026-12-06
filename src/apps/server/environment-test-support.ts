@@ -417,9 +417,9 @@ export function recordingSlotDriver(
   return (driver) => ({
     placement: driver.placement,
     check: () => driver.check(),
-    prepare: () => driver.prepare(),
+    prepare: (signal) => driver.prepare(signal),
     removeVolume: (instanceName) => driver.removeVolume(instanceName),
-    sweepVolumes: (archived) => driver.sweepVolumes(archived),
+    sweepVolumes: (archived, signal) => driver.sweepVolumes(archived, signal),
     imageOf: (instanceName) => driver.imageOf?.(instanceName) ?? null,
     launch: (launch) => {
       const launched = driver.launch({
