@@ -12,11 +12,13 @@ export function stopAfter(t: TestContext, stop: () => unknown): void {
       if (!failures) {
         const recorded = [error];
         stopFailures.set(t, recorded);
-        t.after(() => {
-          throw recorded.length === SINGLE_FAILURE
-            ? recorded[0]
-            : new AggregateError(recorded, "Test stops failed.");
-        });
+        t.after(() =>
+          t.after(() => {
+            throw recorded.length === SINGLE_FAILURE
+              ? recorded[0]
+              : new AggregateError(recorded, "Test stops failed.");
+          }),
+        );
       } else failures.push(error);
     }
   });
