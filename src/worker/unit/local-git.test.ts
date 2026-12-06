@@ -836,23 +836,40 @@ const PREPARE_SAMPLED_OBJECTS = 28;
 const CORRUPT_OBJECT = "0".repeat(38);
 const NO_AUTO_MAINTENANCE = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
 
-function writeSampledBlobs(directory: string, count: number): string[] {
-  const paths: string[] = [];
-  for (let index = 0; paths.length < count; index += 1) {
-    const content = `${index}\n`;
-    const hash = createHash("sha1")
-      .update(`blob ${Buffer.byteLength(content)}\0${content}`)
-      .digest("hex");
-    if (!hash.startsWith(SAMPLED_OBJECT_DIRECTORY)) continue;
-    writeFileSync(join(directory, `sampled-${index}`), content);
-    paths.push(`sampled-${index}`);
-  }
-  return paths;
+interface SampledBlob {
+  path: string;
+  object: string;
 }
 
-function sampledLooseObjects(directory: string): string[] {
-  const sampled = join(directory, ".git", "objects", SAMPLED_OBJECT_DIRECTORY);
-  return existsSync(sampled) ? readdirSync(sampled) : [];
+function writeSampledBlobs(directory: string, count: number): SampledBlob[] {
+  const blobs: SampledBlob[] = [];
+  for (let index = 0; blobs.length < count; index += 1) {
+    const content = `${index}\n`;
+    const object = createHash("sha1")
+      .update(`blob ${Buffer.byteLength(content)}\0${content}`)
+      .digest("hex");
+    if (!object.startsWith(SAMPLED_OBJECT_DIRECTORY)) continue;
+    writeFileSync(join(directory, `sampled-${index}`), content);
+    blobs.push({ path: `sampled-${index}`, object });
+  }
+  return blobs;
+}
+
+function looseBlobs(
+  directory: string,
+  blobs: readonly SampledBlob[],
+): SampledBlob[] {
+  return blobs.filter(({ object }) =>
+    existsSync(
+      join(
+        directory,
+        ".git",
+        "objects",
+        SAMPLED_OBJECT_DIRECTORY,
+        object.slice(SAMPLED_OBJECT_DIRECTORY.length),
+      ),
+    ),
+  );
 }
 
 function packFiles(directory: string): string[] {
@@ -868,21 +885,21 @@ test("regression: a worker git commit starts no auto maintenance when the reposi
     join(directory, ".git", "config"),
     '[gc]\n\tauto = 1\n[maintenance]\n\tautoDetach = false\n[maintenance "loose-objects"]\n\tenabled = true\n\tauto = 1\n',
   );
-  writeSampledBlobs(directory, COMMIT_SAMPLED_OBJECTS);
+  const blobs = writeSampledBlobs(directory, COMMIT_SAMPLED_OBJECTS);
   assert.ok(
     await commitWork(env, directory, "sampled", background, GIT_DEADLINE_MS),
   );
-  assert.equal(sampledLooseObjects(directory).length, COMMIT_SAMPLED_OBJECTS);
+  assert.deepEqual(looseBlobs(directory, blobs), blobs);
   assert.deepEqual(packFiles(directory), []);
   assert.deepEqual(lockFiles(directory), []);
 });
 
 async function sampledPoolFixture(
   t: Parameters<typeof temporary>[0],
-): Promise<PoolFixture> {
+): Promise<PoolFixture & { blobs: SampledBlob[] }> {
   const at = await poolFixture(t);
-  const paths = writeSampledBlobs(at.tree, PREPARE_SAMPLED_OBJECTS);
-  await hostGit(at.tree, ["add", "--", ...paths]);
+  const blobs = writeSampledBlobs(at.tree, PREPARE_SAMPLED_OBJECTS);
+  await hostGit(at.tree, ["add", "--", ...blobs.map(({ path }) => path)]);
   await hostGit(at.tree, [
     ...NO_AUTO_MAINTENANCE,
     ...TEST_IDENTITY,
@@ -890,15 +907,15 @@ async function sampledPoolFixture(
     "-m",
     "sampled",
   ]);
-  assert.equal(sampledLooseObjects(at.tree).length, PREPARE_SAMPLED_OBJECTS);
-  return at;
+  assert.deepEqual(looseBlobs(at.tree, blobs), blobs);
+  return { ...at, blobs };
 }
 
 test("regression: the prepare of a free tree packs the loose objects that the worker git calls leave", async (t) => {
   const at = await sampledPoolFixture(t);
   const directory = take(at);
   assert.equal(await normalise(at, directory), READY);
-  assert.deepEqual(sampledLooseObjects(directory), []);
+  assert.deepEqual(looseBlobs(directory, at.blobs), []);
   assert.deepEqual(lockFiles(directory), []);
 });
 
