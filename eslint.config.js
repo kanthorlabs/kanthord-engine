@@ -324,6 +324,7 @@ const noInlineObjectTypeFiles = [
   "src/apps/worker/one-claim.ts",
   "src/apps/worker/index.ts",
   "src/apps/cli/run-worker.ts",
+  "src/project/onboarding.ts",
   "scripts/evaluation/shared/evaluation.mjs",
   "scripts/evaluation/agent/evaluation.mjs",
   "scripts/evaluation/worker/evaluation.mjs",
