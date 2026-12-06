@@ -189,19 +189,26 @@ export interface Bridge {
   close(): void;
 }
 
+interface AttachedPort {
+  readonly port: MessagePort;
+  readonly send: Listener;
+  readonly closed: () => void;
+}
+
 export function bridgePort<T extends Frame>(
   readable: Readable,
   writable: Writable,
   options: BridgeOptions<T>,
 ): Bridge {
   const decoder = new FrameDecoder();
-  const ports = new Map<string, { port: MessagePort; send: Listener }>();
+  const ports = new Map<string, AttachedPort>();
   let open = true;
   const detach = (clientId: string) => {
     const attached = ports.get(clientId);
     if (!attached) return;
     ports.delete(clientId);
     attached.port.off("message", attached.send);
+    attached.port.off("close", attached.closed);
   };
   const close = () => {
     if (!open) return;
@@ -239,15 +246,15 @@ export function bridgePort<T extends Frame>(
   return {
     attach(clientId, port) {
       detach(clientId);
+      if (!open) return;
       const send: Listener = (message) => {
         const line = portLine(clientId, message);
         if (line !== null) writable.write(line);
       };
-      ports.set(clientId, { port, send });
+      const closed = () => detach(clientId);
+      ports.set(clientId, { port, send, closed });
       port.on("message", send);
-      port.once("close", () => {
-        if (ports.get(clientId)?.port === port) detach(clientId);
-      });
+      port.once("close", closed);
     },
     detach,
     has: (clientId) => ports.has(clientId),

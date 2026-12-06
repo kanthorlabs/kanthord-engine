@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import type { MessagePort } from "node:worker_threads";
@@ -23,6 +23,8 @@ const INVALID_RESPONSE = "gateway.invocation.invalid_response";
 const SERVER_ERROR = 500;
 const ANSWERED = 200;
 const SPLIT_INSIDE_SEQUENCE = 1;
+const NO_LISTENER = 0;
+const ONE_LISTENER = 1;
 const CALL_ID = "call";
 const CLIENT_ID = "client_identity_a";
 const SECOND_CLIENT_ID = "client_identity_b";
@@ -262,4 +264,32 @@ test("the bridge routes a port frame to the port of its client_id and drops the 
   assert.equal(side.attached.has(SECOND_CLIENT_ID), false);
   second.emit("message", { call_id: "call", status: ANSWERED, body: null });
   assert.deepEqual(side.written(), []);
+});
+
+test("regression: a bridge attach after close adds no listener, and close removes each listener of an attach before it (#756 S1)", async (t) => {
+  const before = new MessageChannel();
+  const after = new MessageChannel();
+  const closing = new MessageChannel();
+  t.after(() => {
+    before.port1.close();
+    after.port1.close();
+  });
+  const side = bridge(new FakePort());
+  side.attached.attach(SECOND_CLIENT_ID, before.port1);
+  side.attached.attach(SECOND_CLIENT_ID, before.port1);
+  assert.equal(before.port1.listenerCount("message"), ONE_LISTENER);
+  assert.equal(before.port1.listenerCount("close"), ONE_LISTENER);
+  side.attached.attach(CALL_ID, closing.port1);
+  const closed = once(closing.port1, "close");
+  closing.port1.close();
+  await closed;
+  assert.equal(side.attached.has(CALL_ID), false);
+  assert.equal(closing.port1.listenerCount("message"), NO_LISTENER);
+  side.attached.close();
+  side.attached.attach(CALL_ID, after.port1);
+  for (const port of [before.port1, after.port1]) {
+    assert.equal(port.listenerCount("message"), NO_LISTENER);
+    assert.equal(port.listenerCount("close"), NO_LISTENER);
+  }
+  assert.equal(side.attached.has(CALL_ID), false);
 });
