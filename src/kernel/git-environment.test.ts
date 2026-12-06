@@ -58,7 +58,7 @@ test("isolatedGitEnvironment removes every host GIT_ variable except the identit
     GIT_AUTHOR_NAME: GIVEN_AUTHOR,
     GIT_CEILING_DIRECTORIES: ceiling,
     GIT_CONFIG_SYSTEM: "/tmp/system",
-    GIT_CONFIG_KEY_7: "core.fsmonitor",
+    GIT_CONFIG_KEY_8: "core.fsmonitor",
     PATH: PATH_VALUE,
   });
   assert.deepEqual(
@@ -80,6 +80,8 @@ test("isolatedGitEnvironment removes every host GIT_ variable except the identit
       "GIT_CONFIG_KEY_3",
       "GIT_CONFIG_KEY_4",
       "GIT_CONFIG_KEY_5",
+      "GIT_CONFIG_KEY_6",
+      "GIT_CONFIG_KEY_7",
       "GIT_CONFIG_NOSYSTEM",
       "GIT_CONFIG_VALUE_0",
       "GIT_CONFIG_VALUE_1",
@@ -87,6 +89,8 @@ test("isolatedGitEnvironment removes every host GIT_ variable except the identit
       "GIT_CONFIG_VALUE_3",
       "GIT_CONFIG_VALUE_4",
       "GIT_CONFIG_VALUE_5",
+      "GIT_CONFIG_VALUE_6",
+      "GIT_CONFIG_VALUE_7",
       "GIT_NO_REPLACE_OBJECTS",
     ],
   );

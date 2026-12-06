@@ -51,12 +51,15 @@ import {
 import { GIT_DEADLINE_EXCEEDED } from "./git-failure.ts";
 import { isString } from "../kernel/values.ts";
 import {
+  assertKilledAfterGrace,
   fixtureTemplate,
   overrideEnvironment,
   stopAfter,
   SUITE_CONCURRENCY,
   temporary,
   UNSET_GIT_ENVIRONMENT,
+  untilExistsOrSettled,
+  writeStubbornProcess,
 } from "../kernel/test-support.ts";
 import { LOCAL_GIT_SSH_ACCESS } from "./sshd-test-support.ts";
 
@@ -423,6 +426,25 @@ async function remote(t: test.TestContext): Promise<Remote> {
 function assertNoClone(scratch: string): void {
   assert.deepEqual(readdirSync(scratch), []);
 }
+
+test("regression: a connector git call whose git ignores the parent abort interrupt ends with SIGKILL after the grace and settles after the exit", async (t) => {
+  const bin = temporary(t);
+  const stubborn = writeStubbornProcess(t, join(bin, "git"));
+  overrideEnvironment(t, { PATH: `${bin}:${process.env.PATH}` });
+  const parent = new CancellationContext();
+  const call = gitLsRemote(
+    "file:///stubborn",
+    parent,
+    DEADLINE_MS,
+    LOCAL_GIT_SSH_ACCESS,
+  );
+  await untilExistsOrSettled(stubborn.ready, call);
+  assert.ok(existsSync(stubborn.ready));
+  const aborted = performance.now();
+  parent.cancel();
+  await assert.rejects(call, { code: GIT_FAILED });
+  assertKilledAfterGrace(stubborn, performance.now() - aborted);
+});
 
 test("every git caller rejects a nonzero exit with an empty stderr", async (t) => {
   const bin = temporary(t);

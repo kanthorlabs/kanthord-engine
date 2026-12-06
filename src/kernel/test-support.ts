@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { TestContext } from "node:test";
 import pino from "pino";
 import {
@@ -14,6 +23,7 @@ import {
 } from "./assets.ts";
 import { CancellationContext } from "./context.ts";
 import { diagnostic, diagnosticRows } from "./errors.ts";
+import { KILL_GRACE_MS } from "./kill-grace.ts";
 import { redaction } from "./log.ts";
 import { stopAfter } from "./stop-test-support.ts";
 
@@ -164,4 +174,69 @@ export function killIfPresent(pid: number): void {
     ))
       throw error;
   }
+}
+
+const STUBBORN_STEPS = 150;
+const EXECUTABLE_MODE = 0o755;
+const PROCESS_PROBE = 0;
+const TIMER_SLACK_MS = 50;
+const READY_POLL_MS = 10;
+
+export interface StubbornProcess {
+  ready: string;
+  interrupted: string;
+  finished: string;
+}
+
+export function writeStubbornProcess(
+  t: TestContext,
+  path: string,
+): StubbornProcess {
+  const markers = {
+    ready: `${path}.ready`,
+    interrupted: `${path}.interrupted`,
+    finished: `${path}.finished`,
+  };
+  writeFileSync(
+    path,
+    `#!/bin/sh\n[ -n "$STUBBORN_WARM" ] && exit 0\ntrap 'touch "${markers.interrupted}"' INT TERM\necho $$ > "${markers.ready}.next"\nmv "${markers.ready}.next" "${markers.ready}"\ni=0\nwhile [ $i -lt ${STUBBORN_STEPS} ]; do sleep 0.1 </dev/null >/dev/null 2>&1; i=$((i + 1)); done\ntouch "${markers.finished}"\n`,
+    { mode: EXECUTABLE_MODE },
+  );
+  execFileSync(path, { env: { ...process.env, STUBBORN_WARM: "1" } });
+  stopAfter(t, () => {
+    if (existsSync(markers.ready)) killIfPresent(stubbornPid(markers));
+  });
+  return markers;
+}
+
+function stubbornPid(stubborn: StubbornProcess): number {
+  return Number(readFileSync(stubborn.ready, "utf8"));
+}
+
+export async function untilExistsOrSettled(
+  path: string,
+  work: Promise<unknown>,
+): Promise<void> {
+  let settled = false;
+  void work.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  while (!settled && !existsSync(path)) await delay(READY_POLL_MS);
+}
+
+export function assertKilledAfterGrace(
+  stubborn: StubbornProcess,
+  stoppedMs: number,
+): void {
+  assert.ok(existsSync(stubborn.interrupted));
+  assert.equal(existsSync(stubborn.finished), false);
+  assert.ok(stoppedMs >= KILL_GRACE_MS - TIMER_SLACK_MS);
+  assert.throws(() => process.kill(stubbornPid(stubborn), PROCESS_PROBE), {
+    code: PROCESS_ABSENT,
+  });
 }

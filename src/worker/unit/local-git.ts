@@ -22,6 +22,7 @@ import {
 } from "../../kernel/git-environment.ts";
 import { CodedError, Diagnostic } from "../../kernel/errors.ts";
 import { ensureDirectory } from "../../kernel/files.ts";
+import { killSpawnedAfterGrace } from "../../kernel/kill-grace.ts";
 import { RepositoryErrorCode } from "../../repository/contract.ts";
 import { GIT_COMMIT_FAILED } from "./stop-codes.ts";
 import { childEnvironment } from "../../agent/environment.ts";
@@ -93,6 +94,7 @@ const FORMAT_VERSION_KEY = "core.repositoryformatversion";
 const PARTIAL_CLONE_KEY = "extensions.partialclone";
 const PROMISOR_KEY = /^remote\..*\.promisor$/;
 const REBUILD_PATHS = ["shallow", "commondir"];
+const PREPARE_GC_AUTO = "gc.auto=6700";
 const KEPT_CORE_KEYS = [
   "core.filemode",
   "core.logallrefupdates",
@@ -335,15 +337,17 @@ async function run(
   );
   processCounts.getStore()?.add();
   try {
-    return await simpleGit({
-      baseDir: directory,
-      abort: bounded.signal,
-      timeout: { block: deadlineMs },
-      unsafe: GIT_UNSAFE_OPTIONS,
-      errors: errorsOf(bounded.signal),
-    })
-      .env(gitEnvironment(env))
-      .raw(args);
+    return await killSpawnedAfterGrace(bounded.signal, () =>
+      simpleGit({
+        baseDir: directory,
+        abort: bounded.signal,
+        timeout: { block: deadlineMs },
+        unsafe: GIT_UNSAFE_OPTIONS,
+        errors: errorsOf(bounded.signal),
+      })
+        .env(gitEnvironment(env))
+        .raw(args),
+    );
   } catch (error) {
     if (
       !context.signal.aborted &&
@@ -1626,6 +1630,9 @@ export async function normaliseGitState(
   await removeForeignRefs(git, keepRefs);
   rmSync(join(gitDirectory, "index"), { force: true });
   await git(["reset", "--mixed", "-q", "HEAD"]);
+  await git(["-c", PREPARE_GC_AUTO, "gc", "--auto"]).catch((error: unknown) => {
+    if (call.context.signal.aborted || deadlineEnded(error)) throw error;
+  });
   return GitState.Ready;
 }
 
