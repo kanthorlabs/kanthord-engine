@@ -97,7 +97,9 @@ export function temporaryDirectory(): string {
 
 export function temporary(t: TestContext): string {
   const path = temporaryDirectory();
-  stopAfter(t, () => rmSync(path, { recursive: true, force: true }));
+  t.after(() =>
+    stopAfter(t, () => rmSync(path, { recursive: true, force: true })),
+  );
   return path;
 }
 
