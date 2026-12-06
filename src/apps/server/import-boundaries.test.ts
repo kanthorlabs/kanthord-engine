@@ -74,6 +74,14 @@ const REFUSED_PROPERTIES = [
   "abort",
   "dlopen",
 ];
+const EXIT_PROPERTY = "exit";
+const EXIT_SOURCE = "process.exit(1);\n";
+const EXIT_REFUSED_FILES = ["src/kernel/probe.ts", "src/apps/server/probe.ts"];
+const EXIT_ALLOWED_FILES = [
+  "src/kernel/exit.ts",
+  "src/kernel/probe.test.ts",
+  "src/kernel/probe-test-support.ts",
+];
 const THREAD_ENTRY = "src/apps/worker/thread.ts";
 const SLOT_ENTRY = "src/apps/worker/slot.ts";
 const THREAD_FILES = [THREAD_ENTRY, SLOT_ENTRY];
@@ -210,10 +218,25 @@ test("a refused property of process is a lint error in a worker element except t
     for (const file of [WORKER_INDEX, ...THREAD_FILES])
       assert.equal(
         await ruleErrors(PROPERTY_RULE, file, source),
-        NO_REFUSALS,
+        property === EXIT_PROPERTY ? EXPECTED_REFUSALS : NO_REFUSALS,
         `${file} ${property}`,
       );
   }
+});
+
+test("process.exit is a lint error in production code except src/kernel/exit.ts and the test files", async () => {
+  for (const file of EXIT_REFUSED_FILES)
+    assert.equal(
+      await ruleErrors(PROPERTY_RULE, file, EXIT_SOURCE),
+      EXPECTED_REFUSALS,
+      file,
+    );
+  for (const file of EXIT_ALLOWED_FILES)
+    assert.equal(
+      await ruleErrors(PROPERTY_RULE, file, EXIT_SOURCE),
+      NO_REFUSALS,
+      file,
+    );
 });
 
 test("a global of process, globalThis or an alias is a lint error in a worker element except the entries and the test files", async () => {
