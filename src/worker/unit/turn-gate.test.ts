@@ -697,6 +697,32 @@ suite("turn gate", { concurrency: SUITE_CONCURRENCY }, () => {
     );
   });
 
+  test("a pause after a turn that moves the git directory behind a gitdir file commits and pushes the checkpoint", async (t) => {
+    const h = await fixture(
+      t,
+      [task("work", "false")],
+      [
+        bash(
+          `printf ${WORK_FILE} > ${WORK_FILE} && mv .git ../${MOVED_GITDIR} && printf "gitdir: %s\\n" "$(cd .. && pwd)/${MOVED_GITDIR}" > .git`,
+        ),
+        fauxAssistantMessage("paused"),
+      ],
+    );
+    const prompt = h.agent.prompt.bind(h.agent);
+    h.agent.prompt = async (work) => {
+      await prompt(work);
+      throw new ExecutionStop(EndReason.HumanPaused, null);
+    };
+    recordReleases(h);
+    const end = await executionBoundary(h.run, () => runStepsImplement(h));
+    assert.ok("stop" in end);
+    assert.equal(end.stop?.reason, EndReason.HumanPaused);
+    assert.equal(
+      await simpleGit(h.bare).show([`refs/heads/${h.nodeBranch}:${WORK_FILE}`]),
+      WORK_FILE,
+    );
+  });
+
   test("a wall time end in a modify/delete conflict turn aborts the merge in the checkpoint because the conflict held no marker", async (t) => {
     const h = await fixture(t, [], [fauxAssistantMessage("unresolved")]);
     await simpleGit(h.root).rm(TRACKED_FILE);

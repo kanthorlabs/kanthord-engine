@@ -30,7 +30,7 @@ export const checkpointGateExit: Step<unknown, "state", never> = {
     "operation_failed/worker.git.commit_failed",
     "operation_failed/worker.merge.markers_left",
   ],
-  note: "aborts the agent; concludes a resolved open merge; aborts each other MERGE_HEAD; commits the partial work of the current unit",
+  note: "aborts the agent; removes each git lock file of each checkout; concludes a resolved open merge; aborts each other MERGE_HEAD; commits the partial work of the current unit",
   async run({ state }, scope, io) {
     assert.ok(state.checkouts.length > NO_CHECKOUTS);
     await state.agent.abort();
@@ -50,7 +50,7 @@ export const checkpointGateRestore: Step<unknown, "state" | "stop", never> = {
   reads: ["state", "stop"],
   writes: [],
   stops: [],
-  note: "aborts the agent; aborts every MERGE_HEAD; skipped after a turn violation; a violation restores",
+  note: "aborts the agent; removes each git lock file of each checkout; aborts every MERGE_HEAD; skipped after a turn violation; a violation restores",
   async run({ state, stop }, scope, io) {
     await state.agent.abort();
     if (!isTurnViolation(stop.code))

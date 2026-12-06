@@ -308,6 +308,7 @@ const noInlineObjectTypeFiles = [
   "src/worker/unit/session-entries.ts",
   "src/worker/unit/step-agent-open.ts",
   "src/worker/unit/step-base-refresh.ts",
+  "src/worker/unit/step-checkpoint-gate.ts",
   "src/worker/unit/step-env-setup-host.ts",
   "src/worker/unit/step-examine-turn.ts",
   "src/worker/unit/step-judgement.ts",
