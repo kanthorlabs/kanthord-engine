@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { rm } from "node:fs/promises";
+import { promises } from "node:fs";
 import { dirname } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import type { ToolSandbox } from "../../agent/agent-contract.ts";
 import { CancellationContext, type Context } from "../../kernel/context.ts";
 import { CodedError, Diagnostic } from "../../kernel/errors.ts";
@@ -55,8 +56,9 @@ export interface HostExecutionInput {
 const GATEWAY_CODE_PREFIX = "gateway.";
 const SETUP_UNAVAILABLE_RECORD = "worker.execution.setup_unavailable";
 const SCRATCH_REMOVAL_FAILED = "execution scratch removal failed";
-const SCRATCH_REMOVAL_RETRIES = 5;
-const SCRATCH_RETRY_DELAY_MS = 100;
+const SCRATCH_REMOVAL_RETRIES = 3;
+const SCRATCH_RETRY_STEP_MS = 100;
+const DIRECTORY_NOT_EMPTY = "ENOTEMPTY";
 const NO_CREDENTIALS = { items: [], release: async () => {} };
 
 function setupRefusalOf(answer: OperationResult<unknown>): Diagnostic | null {
@@ -363,15 +365,24 @@ function provedInput(
   };
 }
 
+async function removeDirectory(directory: string): Promise<void> {
+  for (let retry = 1; retry <= SCRATCH_REMOVAL_RETRIES; retry += 1) {
+    try {
+      await promises.rm(directory, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== DIRECTORY_NOT_EMPTY)
+        throw error;
+    }
+    await setTimeout(retry * SCRATCH_RETRY_STEP_MS);
+  }
+  await promises.rm(directory, { recursive: true, force: true });
+}
+
 async function removeScratch(run: HostRun): Promise<void> {
   const { input } = run;
   try {
-    await rm(run.scratchDirectory, {
-      recursive: true,
-      force: true,
-      maxRetries: SCRATCH_REMOVAL_RETRIES,
-      retryDelay: SCRATCH_RETRY_DELAY_MS,
-    });
+    await removeDirectory(run.scratchDirectory);
   } catch (error) {
     input.log({
       msg: SCRATCH_REMOVAL_FAILED,
