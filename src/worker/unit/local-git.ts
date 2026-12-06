@@ -11,7 +11,11 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { GitPluginError, simpleGit, type SimpleGitOptions } from "simple-git";
-import { type Context, DeadlineExceeded } from "../../kernel/context.ts";
+import {
+  CancellationContext,
+  type Context,
+  DeadlineExceeded,
+} from "../../kernel/context.ts";
 import {
   GIT_UNSAFE_OPTIONS,
   isolatedGitEnvironment,
@@ -329,16 +333,31 @@ async function run(
   assert.ok(directory);
   if (deadlineMs <= EXPIRED) throw new DeadlineExceeded();
   context.signal.throwIfAborted();
+  const bounded = new CancellationContext(
+    context,
+    Date.now() + Math.ceil(deadlineMs),
+  );
   processCounts.getStore()?.add();
-  return await simpleGit({
-    baseDir: directory,
-    abort: context.signal,
-    timeout: { block: deadlineMs },
-    unsafe: GIT_UNSAFE_OPTIONS,
-    errors,
-  })
-    .env(gitEnvironment(env))
-    .raw(args);
+  try {
+    return await simpleGit({
+      baseDir: directory,
+      abort: bounded.signal,
+      timeout: { block: deadlineMs },
+      unsafe: GIT_UNSAFE_OPTIONS,
+      errors,
+    })
+      .env(gitEnvironment(env))
+      .raw(args);
+  } catch (error) {
+    if (
+      !context.signal.aborted &&
+      bounded.signal.reason instanceof DeadlineExceeded
+    )
+      throw new DeadlineExceeded();
+    throw error;
+  } finally {
+    bounded.cancel();
+  }
 }
 
 async function runMatch(

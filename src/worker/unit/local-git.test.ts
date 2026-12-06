@@ -33,6 +33,7 @@ import {
   ChangeStatus,
   checkoutDetached,
   conflictMarkerFiles,
+  deadlineEnded,
   discardChanges,
   excludeUntracked,
   fetchLocal,
@@ -63,6 +64,9 @@ const FAILING_SIGNER = "false";
 const SIGNER_FAILURE = "failed to sign the data";
 const REAL_CONTENT = "real";
 const NO_UNTRACKED_FILES = "";
+const STREAMING_DEADLINE_MS = 2000;
+const PARENT_DEADLINE_MS = 500;
+const LONG_DEADLINE_MS = 30000;
 
 function writeRefusingHook(hooks: string, marker: string): void {
   mkdirSync(hooks, { recursive: true });
@@ -1081,6 +1085,47 @@ test("regression: a git call with no time left rejects with DeadlineExceeded and
   await assert.rejects(
     headCommit(recorded, temporary(t), background, 0),
     DeadlineExceeded,
+  );
+  assert.equal(existsSync(marker), false);
+});
+
+function streamingGit(bin: string, marker: string): NodeJS.ProcessEnv {
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh\ntrap 'exit 130' INT\ni=0\nwhile [ $i -lt 100 ]; do echo x; sleep 0.1; i=$((i + 1)); done\ntouch '${marker}'\n`,
+  );
+  chmodSync(join(bin, "git"), EXECUTABLE_MODE);
+  return { ...env, PATH: `${bin}:${env.PATH}` };
+}
+
+test("regression: a git call that writes output past its time left ends at the deadline with DeadlineExceeded", async (t) => {
+  const bin = temporary(t);
+  const marker = join(bin, "finished");
+  await assert.rejects(
+    headCommit(
+      streamingGit(bin, marker),
+      temporary(t),
+      background,
+      STREAMING_DEADLINE_MS,
+    ),
+    DeadlineExceeded,
+  );
+  assert.equal(existsSync(marker), false);
+});
+
+test("a git call that its parent context aborts keeps the abort error, not DeadlineExceeded", async (t) => {
+  const bin = temporary(t);
+  const marker = join(bin, "finished");
+  const recorded = streamingGit(bin, marker);
+  const directory = temporary(t);
+  const parent = new CancellationContext(
+    background,
+    Date.now() + PARENT_DEADLINE_MS,
+  );
+  await assert.rejects(
+    headCommit(recorded, directory, parent, LONG_DEADLINE_MS),
+    (error: unknown) =>
+      !(error instanceof DeadlineExceeded) && !deadlineEnded(error),
   );
   assert.equal(existsSync(marker), false);
 });
