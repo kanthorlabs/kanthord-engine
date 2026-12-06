@@ -50,7 +50,7 @@ export interface SlotDriver {
   ): Promise<void>;
   launch(launch: SlotLaunch): SlotInstance;
   imageOf?(instanceName: string): string | null;
-  runtimeUsage?(): Promise<RuntimeUsage | null>;
-  runtimeStore?(): Promise<RuntimeStoreInfo | null>;
+  runtimeUsage?(signal: AbortSignal): Promise<RuntimeUsage | null>;
+  runtimeStore?(signal: AbortSignal): Promise<RuntimeStoreInfo | null>;
   removeImage?(reference: string): Promise<boolean>;
 }

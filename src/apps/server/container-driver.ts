@@ -601,20 +601,20 @@ export class ContainerDriver implements SlotDriver {
     return this.host.run(runtime, args, RUNTIME_CHECK_TIMEOUT_MS, signal);
   }
 
-  async runtimeUsage(): Promise<RuntimeUsage | null> {
-    const runtime = await this.answeringRuntime();
+  async runtimeUsage(signal?: AbortSignal): Promise<RuntimeUsage | null> {
+    const runtime = await this.answeringRuntime(signal);
     if (runtime === null) return null;
     return readSystemUsage(
       runtime,
-      (args) => this.command(runtime, args),
+      (args) => this.command(runtime, args, signal),
       (stderr) => commandFailure("system df", stderr),
     );
   }
 
-  async runtimeStore(): Promise<RuntimeStoreInfo | null> {
-    const runtime = await this.answeringRuntime();
+  async runtimeStore(signal?: AbortSignal): Promise<RuntimeStoreInfo | null> {
+    const runtime = await this.answeringRuntime(signal);
     if (runtime === null) return null;
-    const answer = await this.command(runtime, infoArguments());
+    const answer = await this.command(runtime, infoArguments(), signal);
     if (answer.code !== SUCCESS_CODE)
       throw commandFailure("info", answer.stderr);
     return parseRuntimeStore(runtime, answer.stdout);

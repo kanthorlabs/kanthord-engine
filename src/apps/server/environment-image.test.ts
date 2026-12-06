@@ -32,6 +32,7 @@ import {
   OWNER_LABEL,
   type RuntimeAnswer,
   type RuntimeHost,
+  systemRuntimeHost,
 } from "./container-runtime.ts";
 import {
   environmentDigest,
@@ -54,6 +55,8 @@ const RUN_COMMAND = "run";
 const TAG_COMMAND = "tag";
 const IDENTITY = "repository:github:Acme/.Todo_App";
 const SUCCESS = 0;
+const EXECUTABLE_MODE = 0o700;
+const HELD_RUNTIME_SECONDS = 60;
 const ABSENT = 1;
 const FAILED_CLI = "process.exit(3)";
 const ONE_BUILD = 1;
@@ -1192,4 +1195,38 @@ test("footprintUsage on a Docker host reads docker system df with the owned imag
   assert.equal(answer.usage.images[0]?.unique_bytes, uniqueBytes);
   assert.deepEqual(answer.owned_image_ids, [`sha256:${imageHex}`]);
   assert.deepEqual(answer.cache_volumes, []);
+});
+
+test("regression: an aborted footprintUsage ends its runtime command before it settles (E07.7 EACCES)", async (t) => {
+  const directory = temporary(t);
+  const bin = join(directory, "bin");
+  const pidFile = join(directory, "runtime.pid");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, ContainerRuntime.Podman),
+    `#!/bin/sh\necho $$ > "${pidFile}.next"\nmv "${pidFile}.next" "${pidFile}"\nexec sleep ${HELD_RUNTIME_SECONDS}\n`,
+    { mode: EXECUTABLE_MODE },
+  );
+  const built = new EnvironmentImages({
+    ...plainContainers,
+    host: systemRuntimeHost({
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+    }),
+    owner: OWNER,
+    kanthordImage: KANTHORD_IMAGE,
+    version: VERSION,
+    stateDirectory: directory,
+    exportRepository: () => Promise.resolve(),
+    buildTimeoutMs: BUILD_TIMEOUT_MS,
+    environmentMemoryMb: MEMORY_MB,
+  });
+  const stop = new AbortController();
+  const usage = built.footprintUsage(stop.signal);
+  const pid = await pidOf(pidFile);
+  const started = performance.now();
+  stop.abort();
+  await assert.rejects(usage);
+  assert.ok(performance.now() - started < SHORT_TIMEOUT_MS);
+  assert.equal(alive(pid), false);
 });

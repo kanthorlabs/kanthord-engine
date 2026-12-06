@@ -20,8 +20,11 @@ import { httpClient } from "../../gateway/client.ts";
 import { createIdentity } from "../../kernel/identity.ts";
 import { OperationResultType } from "../../kernel/operation.ts";
 import { until } from "./cli-test-support.ts";
+import { fakeContainerHost } from "./container-fakes-test-support.ts";
 import {
   RUNTIME_CHECK_TIMEOUT_MS,
+  type RuntimeAnswer,
+  type RuntimeHost,
   systemRuntimeHost,
 } from "./container-runtime.ts";
 import { gatewayFixture, humanCaller } from "./test-support.ts";
@@ -52,6 +55,9 @@ const HELD_RUNTIME_SECONDS = 60;
 const NO_SUCH_PROCESS = "ESRCH";
 const PROCESS_PROBE = 0;
 const LINE_END = "\n";
+const USAGE_COMMAND = "system";
+const NO_CALLS = 0;
+const FAILED_ANSWER: RuntimeAnswer = { code: 1, stdout: "", stderr: "" };
 
 async function serverPool(t: TestContext, count: number) {
   requirePiTools();
@@ -550,4 +556,30 @@ test("regression: the pool stop ends the runtime check of the pool prepare befor
   assert.throws(() => process.kill(pid, PROCESS_PROBE), {
     code: NO_SUCH_PROCESS,
   });
+});
+
+test("regression: the pool stop aborts a runtime usage read before it returns (E07.7 EACCES)", async (t) => {
+  const fake = fakeContainerHost(t);
+  const usageCalls: Array<AbortSignal | undefined> = [];
+  const host: RuntimeHost = {
+    ...fake.host,
+    run: (runtime, args, timeoutMs, signal) => {
+      if (args[0] !== USAGE_COMMAND)
+        return fake.host.run(runtime, args, timeoutMs, signal);
+      usageCalls.push(signal);
+      return new Promise((resolve) =>
+        signal?.addEventListener("abort", () => resolve(FAILED_ANSWER)),
+      );
+    },
+  };
+  const fixture = await gatewayFixture(t, { containerRuntimeHost: host });
+  const usage = fixture.workerPool.runtimeUsage(new AbortController().signal);
+  await until(
+    () => usageCalls.length,
+    (count) => count > NO_CALLS,
+    t.signal,
+  );
+  await fixture.worker.stopPool();
+  assert.equal(usageCalls[0]?.aborted, true);
+  await assert.rejects(usage);
 });

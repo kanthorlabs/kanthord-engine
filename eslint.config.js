@@ -297,6 +297,7 @@ const noInlineObjectTypeFiles = [
   "src/apps/server/slot-driver.ts",
   "src/apps/server/worker-pool.ts",
   "src/apps/server/container-driver.ts",
+  "src/apps/server/environment-image.ts",
   "src/worker/unit/agent-open.ts",
   "src/worker/unit/agent-telemetry.ts",
   "src/worker/unit/base-refresh.ts",
