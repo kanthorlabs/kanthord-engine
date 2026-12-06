@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
-import { setTimeout as delay } from "node:timers/promises";
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
@@ -25,10 +25,13 @@ import {
 } from "../../kernel/context.ts";
 import { CodedError } from "../../kernel/errors.ts";
 import {
+  assertKilledAfterGrace,
   hostEnvironment,
   overrideEnvironment,
   temporary,
   UNSET_GIT_ENVIRONMENT,
+  untilExistsOrSettled,
+  writeStubbornProcess,
 } from "../../kernel/test-support.ts";
 import {
   attachBranchAtHead,
@@ -827,6 +830,63 @@ test("a pushurl and an insteadOf rule are gone", async (t) => {
   );
 });
 
+const SAMPLED_OBJECT_DIRECTORY = "17";
+const COMMIT_SAMPLED_OBJECTS = 3;
+const PREPARE_SAMPLED_OBJECTS = 28;
+const NO_AUTO_MAINTENANCE = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"];
+
+function writeSampledBlobs(directory: string, count: number): string[] {
+  const paths: string[] = [];
+  for (let index = 0; paths.length < count; index += 1) {
+    const content = `${index}\n`;
+    const hash = createHash("sha1")
+      .update(`blob ${Buffer.byteLength(content)}\0${content}`)
+      .digest("hex");
+    if (!hash.startsWith(SAMPLED_OBJECT_DIRECTORY)) continue;
+    writeFileSync(join(directory, `sampled-${index}`), content);
+    paths.push(`sampled-${index}`);
+  }
+  return paths;
+}
+
+function sampledLooseObjects(directory: string): string[] {
+  const sampled = join(directory, ".git", "objects", SAMPLED_OBJECT_DIRECTORY);
+  return existsSync(sampled) ? readdirSync(sampled) : [];
+}
+
+test("regression: a worker git commit starts no auto maintenance when the repository config sets gc.auto to 1", async (t) => {
+  const directory = temporary(t);
+  await simpleGit(directory).init();
+  appendFileSync(
+    join(directory, ".git", "config"),
+    "[gc]\n\tauto = 1\n[maintenance]\n\tautoDetach = false\n",
+  );
+  writeSampledBlobs(directory, COMMIT_SAMPLED_OBJECTS);
+  assert.ok(
+    await commitWork(env, directory, "sampled", background, GIT_DEADLINE_MS),
+  );
+  assert.equal(sampledLooseObjects(directory).length, COMMIT_SAMPLED_OBJECTS);
+  assert.deepEqual(lockFiles(directory), []);
+});
+
+test("regression: the prepare of a free tree packs the loose objects that the worker git calls leave", async (t) => {
+  const at = await poolFixture(t);
+  const paths = writeSampledBlobs(at.tree, PREPARE_SAMPLED_OBJECTS);
+  await hostGit(at.tree, ["add", "--", ...paths]);
+  await hostGit(at.tree, [
+    ...NO_AUTO_MAINTENANCE,
+    ...TEST_IDENTITY,
+    "commit",
+    "-m",
+    "sampled",
+  ]);
+  assert.equal(sampledLooseObjects(at.tree).length, PREPARE_SAMPLED_OBJECTS);
+  const directory = take(at);
+  assert.equal(await normalise(at, directory), READY);
+  assert.deepEqual(sampledLooseObjects(directory), []);
+  assert.deepEqual(lockFiles(directory), []);
+});
+
 test("the hooks directory is empty, and gc.autoDetach and maintenance.autoDetach read false", async (t) => {
   const at = await poolFixture(t);
   writeRefusingHook(join(at.tree, ".git", "hooks"), join(at.root, "hook"));
@@ -1145,7 +1205,6 @@ test("a git call that its parent context aborts keeps the abort error, not Deadl
 
 const INTERRUPT_MARKER = "interrupted";
 const READY_MARKER = "ready";
-const READY_POLL_MS = 10;
 const ABORT_PLUGIN = "abort";
 const SILENT_INTERRUPT = "";
 const WARNING_INTERRUPT = "echo interrupted >&2; ";
@@ -1159,17 +1218,6 @@ function exitOneOnInterruptGit(bin: string, notice: string): NodeJS.ProcessEnv {
   chmodSync(git, EXECUTABLE_MODE);
   execFileSync(git);
   return { ...env, PATH: `${bin}:${env.PATH}` };
-}
-
-async function untilExistsOrSettled(
-  path: string,
-  work: Promise<unknown>,
-): Promise<void> {
-  let settled = false;
-  void work.then(() => {
-    settled = true;
-  });
-  while (!settled && !existsSync(path)) await delay(READY_POLL_MS);
 }
 
 async function assertDeadlineKill(
@@ -1233,6 +1281,44 @@ test("regression: a ref check whose git exits 1 after the parent abort kill reje
 test("regression: a ref check whose git writes a warning and exits 1 after the parent abort kill rejects with the git error", async (t) => {
   const error = await abortKillError(t, WARNING_INTERRUPT);
   assert.ok(error instanceof GitError && !(error instanceof GitPluginError));
+});
+
+test("regression: a git call whose git ignores the parent abort interrupt ends with SIGKILL after the grace and settles after the exit", async (t) => {
+  const bin = temporary(t);
+  const stubborn = writeStubbornProcess(t, join(bin, "git"));
+  const parent = new CancellationContext();
+  const call = headCommit(
+    { ...env, PATH: `${bin}:${env.PATH}` },
+    temporary(t),
+    parent,
+    LONG_DEADLINE_MS,
+  );
+  await untilExistsOrSettled(stubborn.ready, call);
+  assert.ok(existsSync(stubborn.ready));
+  const aborted = performance.now();
+  parent.cancel();
+  await assert.rejects(call);
+  assertKilledAfterGrace(stubborn, performance.now() - aborted);
+});
+
+test("regression: an ancestor check whose git ignores the deadline interrupt rejects with DeadlineExceeded after the SIGKILL, not no match", async (t) => {
+  const bin = temporary(t);
+  const stubborn = writeStubbornProcess(t, join(bin, "git"));
+  const started = performance.now();
+  await assert.rejects(
+    containsCommit(
+      { ...env, PATH: `${bin}:${env.PATH}` },
+      temporary(t),
+      "a".repeat(40),
+      background,
+      STREAMING_DEADLINE_MS,
+    ),
+    DeadlineExceeded,
+  );
+  assertKilledAfterGrace(
+    stubborn,
+    performance.now() - started - STREAMING_DEADLINE_MS,
+  );
 });
 
 test("a ref check of a broken ref whose git warns and exits 1 answers no commit", async (t) => {

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { userInfo } from "node:os";
+import { killAfterGrace } from "../../kernel/kill-grace.ts";
 import { isNumber, isObject, isString } from "../../kernel/values.ts";
 import {
   ContainerRuntime,
@@ -1233,7 +1234,15 @@ export function runtimeCommand(
           afterExit(child, () => resolve(answer));
         },
       );
+      killAfterGrace(child, stopSignal(timeoutMs, signal));
     });
+}
+
+function stopSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const signals = signal === undefined ? [] : [signal];
+  if (timeoutMs > NO_TIME_LIMIT_MS)
+    signals.push(AbortSignal.timeout(timeoutMs));
+  return AbortSignal.any(signals);
 }
 
 function afterExit(child: ChildProcess, settle: () => void): void {

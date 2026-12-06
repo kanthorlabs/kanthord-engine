@@ -25,6 +25,7 @@ import {
   GIT_UNSAFE_OPTIONS,
   isolatedGitEnvironment,
 } from "../kernel/git-environment.ts";
+import { killSpawnedAfterGrace } from "../kernel/kill-grace.ts";
 import {
   type CheckoutResult,
   type PushRecord,
@@ -347,9 +348,11 @@ async function runGitTask<T>(
       timeout: { block: deadlineMs },
       unsafe: GIT_UNSAFE_OPTIONS,
     });
-    const output = await task(
-      git.env(gitEnvironment(options.environment, options.agent)),
-      deadline.signal,
+    const output = await killSpawnedAfterGrace(deadline.signal, () =>
+      task(
+        git.env(gitEnvironment(options.environment, options.agent)),
+        deadline.signal,
+      ),
     );
     if (deadline.signal.aborted) throw new Error("Git aborted");
     return output;

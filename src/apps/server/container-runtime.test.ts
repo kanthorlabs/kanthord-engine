@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import {
+  assertKilledAfterGrace,
+  temporary,
+  untilExistsOrSettled,
+  writeStubbornProcess,
+} from "../../kernel/test-support.ts";
 import {
   ContainerRuntime,
   PlacementIssue,
@@ -17,6 +23,7 @@ import {
   idMapOf,
   imageListArguments,
   migrationArguments,
+  NO_TIME_LIMIT_MS,
   parseCacheVolumes,
   parsePodmanUsage,
   parseRuntimeStore,
@@ -25,6 +32,7 @@ import {
   readSystemUsage,
   runArguments,
   type RuntimeAnswer,
+  runtimeCommand,
   type RuntimeFacts,
   type RuntimeHost,
   SUCCESS_CODE,
@@ -1249,4 +1257,49 @@ test("parseRuntimeStore reads the Podman graph root sizes and the Docker root di
     },
   );
   assert.throws(() => parseRuntimeStore(ContainerRuntime.Docker, "[]"));
+});
+
+const STUBBORN_TIMEOUT_MS = 2000;
+
+function stubbornRuntime(t: TestContext) {
+  const bin = temporary(t);
+  const stubborn = writeStubbornProcess(t, join(bin, ContainerRuntime.Podman));
+  const run = runtimeCommand({
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+  });
+  return { stubborn, run };
+}
+
+test("regression: a runtime command whose runtime ignores the abort interrupt ends with SIGKILL after the grace and settles after the exit", async (t) => {
+  const { stubborn, run } = stubbornRuntime(t);
+  const controller = new AbortController();
+  const call = run(
+    ContainerRuntime.Podman,
+    ["info"],
+    NO_TIME_LIMIT_MS,
+    controller.signal,
+  );
+  await untilExistsOrSettled(stubborn.ready, call);
+  assert.ok(existsSync(stubborn.ready));
+  const aborted = performance.now();
+  controller.abort();
+  assert.notEqual((await call).code, SUCCESS_CODE);
+  assertKilledAfterGrace(stubborn, performance.now() - aborted);
+});
+
+test("regression: a runtime command whose runtime ignores the timeout interrupt ends with SIGKILL after the grace and settles after the exit", async (t) => {
+  const { stubborn, run } = stubbornRuntime(t);
+  const started = performance.now();
+  const answer = await run(
+    ContainerRuntime.Podman,
+    ["info"],
+    STUBBORN_TIMEOUT_MS,
+  );
+  assert.notEqual(answer.code, SUCCESS_CODE);
+  assert.ok(existsSync(stubborn.ready));
+  assertKilledAfterGrace(
+    stubborn,
+    performance.now() - started - STUBBORN_TIMEOUT_MS,
+  );
 });
