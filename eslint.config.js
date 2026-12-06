@@ -330,6 +330,9 @@ const noInlineObjectTypeFiles = [
   "scripts/evaluation/shared/evaluation.mjs",
   "scripts/evaluation/agent/evaluation.mjs",
   "scripts/evaluation/worker/evaluation.mjs",
+  "src/kernel/exit.ts",
+  "src/kernel/fatal.ts",
+  "scripts/test-stdout.mjs",
 ];
 
 export const kanthordPlugin = {

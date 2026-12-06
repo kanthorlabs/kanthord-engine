@@ -14,6 +14,7 @@ import {
   reasonOf,
 } from "../../kernel/context.ts";
 import { Diagnostic } from "../../kernel/errors.ts";
+import { forceExit } from "../../kernel/exit.ts";
 import { HttpStatus } from "../../kernel/http.ts";
 import { LogDestination, OperationalLog } from "../../kernel/log.ts";
 import {
@@ -94,7 +95,7 @@ function ignoreHangup(): void {}
 
 function armWatchdog(): () => void {
   const timer = setTimeout(
-    () => process.exit(WORKER_STOP_EXIT_FAILURE),
+    () => forceExit(WORKER_STOP_EXIT_FAILURE),
     WORKER_STOP_WATCHDOG_MS,
   );
   return () => clearTimeout(timer);
@@ -481,7 +482,7 @@ export class Worker implements Service {
   }
 
   private forceStop(): void {
-    const exit = () => process.exit(RunExit.Stopped);
+    const exit = () => forceExit(RunExit.Stopped);
     const bound = setTimeout(exit, FORCED_EXIT_BOUND_MS);
     bound.unref();
     void Promise.resolve(this.unit?.abandon()).finally(() => {

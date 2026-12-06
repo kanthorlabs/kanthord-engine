@@ -1,4 +1,5 @@
 import { writeSync } from "node:fs";
+import { forceExit } from "./exit.ts";
 
 export function installFatalHandlers(descriptor: () => number): () => void {
   function fatal(kind: string, reason: unknown): never {
@@ -17,7 +18,7 @@ export function installFatalHandlers(descriptor: () => number): () => void {
       };
       writeSync(descriptor(), `${JSON.stringify(record)}\n`);
     } catch {}
-    process.exit(1);
+    forceExit(1);
   }
   const exception = (reason: Error) => fatal("uncaughtException", reason);
   const rejection = (reason: unknown) => fatal("unhandledRejection", reason);

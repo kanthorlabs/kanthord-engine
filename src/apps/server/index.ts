@@ -71,6 +71,7 @@ import {
 } from "../../worker/contract.ts";
 import type { SlotDriver } from "./slot-driver.ts";
 import { audit, ensureDirectory, PRIVATE_UMASK } from "../../kernel/files.ts";
+import { forceExit } from "../../kernel/exit.ts";
 import {
   asError,
   diagnostic,
@@ -1807,7 +1808,7 @@ export class Server implements Service {
     this.project?.cancelEnvironmentRuns();
     this.environmentImages?.stop();
     this.stopTask = lifecycle(async () => {
-      const watchdog = setTimeout(() => process.exit(1), STOP_WATCHDOG_MS);
+      const watchdog = setTimeout(() => forceExit(1), STOP_WATCHDOG_MS);
       try {
         await this.worker?.stopPool();
         const quiesceError = await this.quiesce();

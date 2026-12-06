@@ -1,3 +1,5 @@
+import { forceExit } from "../../kernel/exit.ts";
+
 const SIGINT = "SIGINT";
 const SIGTERM = "SIGTERM";
 const SHUTDOWN_LIMIT_MS = 10000;
@@ -67,7 +69,7 @@ export function stopOnSignal(controller: AbortController): StopHandlers {
     },
     exitWithinBoundAfterForcedStop(exitCode: number): void {
       if (!forceStopped) return;
-      setTimeout(() => process.exit(exitCode), FORCED_EXIT_BOUND_MS).unref();
+      setTimeout(() => forceExit(exitCode), FORCED_EXIT_BOUND_MS).unref();
     },
     get forcedWithoutResult(): boolean {
       return _forcedWithoutResult;
