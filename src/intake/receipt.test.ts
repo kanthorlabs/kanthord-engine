@@ -559,7 +559,7 @@ const OTHER_TEAM_DELIVERY_TEXT = JSON.stringify(
 );
 const SLACK_ACCEPTED = { status: HttpStatus.Accepted, code: null };
 
-test("a stale or future timestamp, a missing or duplicate header, a malformed and a wrong signature answer 401 and store nothing", async (t) => {
+test("a stale or future timestamp, a missing or duplicate header, a malformed and a wrong signature answer 401 and store nothing, and a timestamp at the 300 s edge answers 202", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const h = harness(t);
   const { id } = h.addSlackInbound();
