@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test, type TestContext } from "node:test";
 import {
   hostEnvironment,
@@ -21,9 +22,8 @@ const SHELL = "/bin/sh";
 const NO_OUTPUT = "";
 const FRAME_DESCRIPTOR_REDIRECT = 'exec 3>&1 1>&2; exec "$0" "$@"';
 const SLOT_URL = new URL("./slot.ts", import.meta.url).href;
-const MAIN_URL = new URL("../../main.ts", import.meta.url).href;
+const MAIN_PATH = fileURLToPath(new URL("../../main.ts", import.meta.url));
 const SHORT_DEADLINE_MS = 300;
-const POLL_MS = 20;
 const LONG_DEADLINE_MS = 60000;
 const DEADLINE_MARGIN_MS = 5000;
 const READY_LINE = "slot test ready at";
@@ -67,6 +67,10 @@ interface Deadlines {
   initDeadlineMs?: number;
   frameDeadlineMs?: number;
   stopDeadlineMs?: number;
+}
+
+interface SlotScript extends Deadlines {
+  afterReturn?: string;
 }
 
 interface Exit {
@@ -114,6 +118,14 @@ class SlotProcess {
     }
   }
 
+  async framesCount(count: number): Promise<void> {
+    while (portFrames(this.stdout).length < count) {
+      if (this.closed)
+        assert.fail(`The slot exited before frame ${count}: ${this.stderr}`);
+      await new Promise<void>((resolve) => this.waiting.push(resolve));
+    }
+  }
+
   async ready(): Promise<number> {
     for (;;) {
       const ready = READY_PATTERN.exec(this.stderr);
@@ -144,7 +156,7 @@ function spawnSlot(
 
 function slot(
   t: TestContext,
-  deadlines: Deadlines,
+  { afterReturn = "", ...deadlines }: SlotScript,
   env?: NodeJS.ProcessEnv,
 ): SlotProcess {
   const options = {
@@ -162,6 +174,7 @@ process.exitCode = await runSlot({
   start: (data, env) => new Worker(${JSON.stringify(THREAD_SOURCE)}, { eval: true, execArgv: [], workerData: data, transferList: data.entries.map((entry) => entry.port), env, stdout: true, stderr: true }),
 });
 process.stderr.write(\`${RETURNED_LINE} \${process.exitCode}\\n\`);
+${afterReturn}
 `;
   return spawnSlot(t, ["--input-type=module", "-e", script], env);
 }
@@ -187,10 +200,27 @@ function portFrames(stdout: string) {
     .map((line) => instanceFrameSchema.parse(JSON.parse(line)));
 }
 
-async function framesCount(instance: SlotProcess, count: number) {
-  while (portFrames(instance.stdout).length < count)
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+function cliSlot(t: TestContext): SlotProcess {
+  const root = temporary(t);
+  const env: NodeJS.ProcessEnv = {
+    ...hostEnvironment(),
+    TMPDIR: join(root, "tmp"),
+  };
+  for (const name of [
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+  ])
+    env[name] = join(root, name);
+  return spawnSlot(t, [MAIN_PATH, "serve", "slot"], env);
 }
+
+const EMPTY_INIT: ServerFrame = {
+  kind: FrameKind.Init,
+  entries: [],
+  server_places: NO_PLACES,
+};
 
 test("serve slot exits 1 with worker.slot.init_absent when no init frame arrives", async (t) => {
   const instance = slot(t, { initDeadlineMs: SHORT_DEADLINE_MS });
@@ -302,12 +332,42 @@ test("a thread that ignores the stop control ends at the stop deadline", async (
   assert.equal(exit.code, SLOT_FAILURE);
 });
 
+test("regression: a signal after the slot settles arms no stop deadline (#774 S1)", async (t) => {
+  const instance = slot(t, {
+    stopDeadlineMs: 2 * DEADLINE_MARGIN_MS,
+    afterReturn: `process.kill(process.pid, "SIGTERM"); await new Promise((resolve) => setTimeout(resolve, ${SHORT_DEADLINE_MS}));`,
+  });
+  instance.send(init());
+  await instance.firstFrame();
+  const stopped = Date.now();
+  instance.send({ kind: FrameKind.Control, control: SlotControl.Stop });
+  const exit = await instance.exited;
+  const elapsed = Date.now() - stopped;
+  assert.equal(exit.code, THREAD_STOPPED);
+  assert.ok(elapsed < DEADLINE_MARGIN_MS, String(elapsed));
+});
+
 test("kanthord serve slot exits 1 with worker.slot.channel_closed at the end of stdin", async (t) => {
-  const instance = spawnSlot(t, [
-    "--input-type=module",
-    "-e",
-    `process.argv=[process.execPath,"kanthord","serve","slot"];await import(${JSON.stringify(MAIN_URL)});`,
-  ]);
+  const instance = cliSlot(t);
+  instance.child.stdin.end();
+  const exit = await instance.exited;
+  assert.equal(exit.code, SLOT_FAILURE);
+  assert.match(exit.stderr, /worker\.slot\.channel_closed/);
+  assert.equal(exit.stdout, NO_OUTPUT);
+});
+
+test("kanthord serve slot starts the worker thread and exits 0 with no frame at the stop control", async (t) => {
+  const instance = cliSlot(t);
+  instance.send(EMPTY_INIT);
+  instance.send({ kind: FrameKind.Control, control: SlotControl.Stop });
+  const exit = await instance.exited;
+  assert.equal(exit.code, THREAD_STOPPED);
+  assert.equal(exit.stdout, NO_OUTPUT);
+});
+
+test("kanthord serve slot ends the started worker thread and exits 1 with worker.slot.channel_closed at the end of stdin", async (t) => {
+  const instance = cliSlot(t);
+  instance.send(EMPTY_INIT);
   instance.child.stdin.end();
   const exit = await instance.exited;
   assert.equal(exit.code, SLOT_FAILURE);
@@ -322,13 +382,13 @@ test("serve slot accepts the entry list of the init frame and gives each entry i
     entries: [entryOf(CLIENT_ID), entryOf(SECOND_CLIENT_ID, "other")],
     server_places: NO_PLACES,
   });
-  await framesCount(instance, 2);
+  await instance.framesCount(2);
   instance.send({
     kind: FrameKind.Port,
     client_id: SECOND_CLIENT_ID,
     message: { call_id: "to-second" },
   });
-  await framesCount(instance, 3);
+  await instance.framesCount(3);
   instance.send({ kind: FrameKind.Control, control: SlotControl.Stop });
   const exit = await instance.exited;
   assert.equal(exit.code, THREAD_STOPPED);
@@ -356,7 +416,7 @@ test("serve slot gives the thread only the server places that exist in the slot"
       addedPlaces: [present, absent],
     },
   });
-  await framesCount(instance, 2);
+  await instance.framesCount(2);
   instance.send({ kind: FrameKind.Control, control: SlotControl.Stop });
   const exit = await instance.exited;
   assert.equal(exit.code, THREAD_STOPPED);
@@ -369,7 +429,7 @@ test("serve slot gives the thread only the server places that exist in the slot"
 test("serve slot applies a bindings frame and opens a port for the new entry only", async (t) => {
   const instance = slot(t, {});
   instance.send(init());
-  await framesCount(instance, 1);
+  await instance.framesCount(1);
   instance.send({
     kind: FrameKind.Bindings,
     entries: [
@@ -378,7 +438,7 @@ test("serve slot applies a bindings frame and opens a port for the new entry onl
       entryOf("client_identity_c", "third", BindingEntryState.Draining),
     ],
   });
-  await framesCount(instance, 2);
+  await instance.framesCount(2);
   instance.send({ kind: FrameKind.Control, control: SlotControl.Stop });
   const exit = await instance.exited;
   assert.equal(exit.code, THREAD_STOPPED);
@@ -391,7 +451,7 @@ test("serve slot applies a bindings frame and opens a port for the new entry onl
 test("serve slot hands a stop_orders frame to the thread as a stop_orders message", async (t) => {
   const instance = slot(t, {});
   instance.send(init());
-  await framesCount(instance, 1);
+  await instance.framesCount(1);
   const orders = [
     {
       execution_id: "execution_01ARZ3NDEKTSV4RRFFQ69G5FAV",
@@ -399,7 +459,7 @@ test("serve slot hands a stop_orders frame to the thread as a stop_orders messag
     },
   ];
   instance.send({ kind: FrameKind.StopOrders, orders });
-  await framesCount(instance, 2);
+  await instance.framesCount(2);
   instance.send({ kind: FrameKind.Control, control: SlotControl.Stop });
   const exit = await instance.exited;
   assert.equal(exit.code, THREAD_STOPPED);

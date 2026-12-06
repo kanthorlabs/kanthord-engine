@@ -115,7 +115,7 @@ export class SlotSession {
   }
 
   stop(): void {
-    if (this.stopping) return;
+    if (this.settled || this.stopping) return;
     this.stopping = true;
     const thread = this.thread;
     if (!thread) return this.finish(STOPPED_BEFORE_START);
