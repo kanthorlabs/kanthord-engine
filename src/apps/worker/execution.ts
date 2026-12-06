@@ -55,6 +55,8 @@ export interface HostExecutionInput {
 const GATEWAY_CODE_PREFIX = "gateway.";
 const SETUP_UNAVAILABLE_RECORD = "worker.execution.setup_unavailable";
 const SCRATCH_REMOVAL_FAILED = "execution scratch removal failed";
+const SCRATCH_REMOVAL_RETRIES = 5;
+const SCRATCH_RETRY_DELAY_MS = 100;
 const NO_CREDENTIALS = { items: [], release: async () => {} };
 
 function setupRefusalOf(answer: OperationResult<unknown>): Diagnostic | null {
@@ -364,7 +366,12 @@ function provedInput(
 async function removeScratch(run: HostRun): Promise<void> {
   const { input } = run;
   try {
-    await rm(run.scratchDirectory, { recursive: true, force: true });
+    await rm(run.scratchDirectory, {
+      recursive: true,
+      force: true,
+      maxRetries: SCRATCH_REMOVAL_RETRIES,
+      retryDelay: SCRATCH_RETRY_DELAY_MS,
+    });
   } catch (error) {
     input.log({
       msg: SCRATCH_REMOVAL_FAILED,

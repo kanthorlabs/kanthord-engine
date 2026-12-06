@@ -1,4 +1,6 @@
 import { addAbortListener } from "node:events";
+import { type ChildProcess, spawn } from "node:child_process";
+import { setTimeout } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { writeFile } from "node:fs/promises";
@@ -1208,6 +1210,93 @@ test("a stop context reaches the execution with the given stop and keeps the con
   assert.deepEqual(await hosted, RELEASED);
   context.cancel();
   assert.deepEqual(seen, [{ reason: requested, contextOpen: true }]);
+});
+
+const SCRATCH_WRITER = `
+const { writeFileSync } = require("node:fs");
+const [directory, ready, duration] = process.argv.slice(1);
+writeFileSync(ready, "");
+const end = Date.now() + Number(duration);
+for (let index = 0; Date.now() < end; index += 1) {
+  try {
+    writeFileSync(directory + "/f" + index, "");
+  } catch {
+    break;
+  }
+}
+`;
+const SCRATCH_WRITER_MS = 300;
+const SCRATCH_WRITER_POLL_MS = 10;
+
+test("regression: a process that left the tree of its bash command and writes into the scratch during the removal leaves no execution scratch", async (t) => {
+  const api = httpTransport("http://127.0.0.1:1");
+  const claim = testClaim();
+  t.mock.method(api.worker, "handover", async () => ({
+    type: OperationResultType.Completed,
+    status: 200,
+    data: sealEnvelope(
+      deriveHandoverKeys(SECRET).handover,
+      handoverAad(claim.execution_id, claim.claimant.runtime_identity),
+      { items: [], ssh_identities: [] },
+    ),
+  }));
+  t.mock.method(api.worker, "execution.setup.get", async () => ({
+    type: OperationResultType.Completed,
+    status: 200,
+    data: {
+      execution_id: claim.execution_id,
+      worker_name: "coder@1",
+      agents: [],
+      templates: SHIPPED_TEMPLATES,
+      resource_budget: { turns: 200, wall_time_ms: 7200000 },
+      intent: ExecutionIntent.Implement,
+      repositories: [],
+    },
+  }));
+  const logs: Record<string, unknown>[] = [];
+  const ready = join(temporary(t), "ready");
+  let writer: ChildProcess | undefined;
+  t.after(() => writer?.kill("SIGKILL"));
+  const workspaces = WorkspaceRoot.open(temporary(t));
+  const scratch = executionScratchDirectory(
+    dirname(workspaces.root),
+    claim.execution_id,
+  );
+  assert.deepEqual(
+    await hostExecution(
+      {
+        api,
+        claim,
+        clientSecret: SECRET,
+        context: background,
+        workspaces,
+        transport: new RepositoryComponent(),
+        modelRuntimeFactory: async () => {
+          throw new Error("Unexpected inference");
+        },
+        toolSandbox: { credentialPlaces: [], addedPlaces: [] },
+        env: hostEnvironment(),
+        log: (record) => void logs.push(record),
+      },
+      async () => {
+        const tmp = join(scratch, "session", "tmp");
+        mkdirSync(tmp, { recursive: true });
+        writer = spawn(
+          process.execPath,
+          ["-e", SCRATCH_WRITER, tmp, ready, String(SCRATCH_WRITER_MS)],
+          { stdio: "ignore" },
+        );
+        while (!existsSync(ready)) await setTimeout(SCRATCH_WRITER_POLL_MS);
+        return { kind: "released", furtherWork: false };
+      },
+    ),
+    RELEASED,
+  );
+  assert.equal(existsSync(scratch), false);
+  assert.equal(
+    logs.find((record) => record.msg === SCRATCH_REMOVAL_FAILED),
+    undefined,
+  );
 });
 
 test("a claim whose stop signal aborts before the host starts takes no handover, opens no session and releases with worker_stopped in a new context with the claim deadline", async (t) => {
