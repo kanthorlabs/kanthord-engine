@@ -551,6 +551,7 @@ test("a missing, duplicate, malformed, wrong-length or wrong Jira signature answ
 });
 
 const STALE_SECONDS = 301;
+const WINDOW_EDGE_SECONDS = 300;
 const WRONG_SECRET = "test_private-wrong-signing-secret";
 const SLACK_ATTEMPT_COUNT_ONE = 1;
 const OTHER_TEAM_DELIVERY_TEXT = JSON.stringify(
@@ -604,6 +605,15 @@ test("a stale or future timestamp, a missing or duplicate header, a malformed an
     refusals.length + SLACK_ATTEMPT_COUNT_ONE,
   );
   assert.equal(h.signing.drops(), h.signing.releases.length);
+  for (const offset of [-WINDOW_EDGE_SECONDS, WINDOW_EDGE_SECONDS])
+    assert.deepEqual(
+      await h.receive(
+        id,
+        h.slack(body, { timestamp: slackTimestamp(offset) }),
+        body,
+      ),
+      SLACK_ACCEPTED,
+    );
 });
 
 test("a repeated event_id stores one row and a body of another team is stored", async (t) => {
