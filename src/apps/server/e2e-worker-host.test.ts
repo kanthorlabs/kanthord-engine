@@ -1009,8 +1009,13 @@ function landGate() {
       firstLanded.resolve();
     }
   };
+  const release = () => {
+    secondLand.resolve();
+    firstLanded.resolve();
+  };
   return {
     hold,
+    release,
     failure: () => failure,
     landCount: () => lands,
   };
@@ -1038,9 +1043,12 @@ test(
   "E09.17 two nodes from two workspace roots land on one base, one after a rework, with a linear history",
   { timeout: RACE_TIMEOUT },
   async (t) => {
-    const hosts: Awaited<ReturnType<typeof inProcessWorker>>[] = [];
-    stopAfter(t, () => Promise.all(hosts.map(stopHost)));
     const gate = landGate();
+    const hosts: Awaited<ReturnType<typeof inProcessWorker>>[] = [];
+    stopAfter(t, () => {
+      gate.release();
+      return Promise.all(hosts.map(stopHost));
+    });
     const remote = await raceRemote(t, gate);
     const setup = await workerAcceptance(t, true, {
       fakeSlots: true,
