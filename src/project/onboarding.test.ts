@@ -1380,6 +1380,36 @@ test(
 );
 
 test(
+  "regression: an image run whose environmentReady fails after a passed proof still wakes the project",
+  { timeout: TEST_TIMEOUT_MS },
+  async (t) => {
+    const h = new Harness(t);
+    h.open();
+    h.proveResults = PASSING_RESULTS;
+    h.readyError = new Error(BOOM);
+    await h.compute();
+    await h.ended();
+    assert.equal(h.state().status, EnvironmentStatus.Ready);
+    assert.deepEqual(h.woken, [PROJECT]);
+  },
+);
+
+test(
+  "an image run whose proved tag fails after a passed proof stays pending and wakes no project",
+  { timeout: TEST_TIMEOUT_MS },
+  async (t) => {
+    const h = new Harness(t);
+    h.open();
+    h.proveResults = PASSING_RESULTS;
+    h.tagProvedError = new Error(BOOM);
+    await h.compute();
+    await h.ended();
+    assert.equal(h.state().status, EnvironmentStatus.Pending);
+    assert.equal(h.woken.length, NO_CALLS);
+  },
+);
+
+test(
   "the status goes building, proving and ready with the start times set during the run",
   { timeout: TEST_TIMEOUT_MS },
   async (t) => {

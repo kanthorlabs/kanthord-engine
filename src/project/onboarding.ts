@@ -108,7 +108,7 @@ export type AttemptRefusal =
   (typeof AttemptRefusal)[keyof typeof AttemptRefusal];
 export const attemptRefusalSchema = z.enum(AttemptRefusal);
 
-interface ProvedAttemptAnswer {
+interface ProofAttemptAnswer {
   outcome: ProofOutcome;
   class: EnvironmentFailureClass | null;
   tail: string;
@@ -123,7 +123,7 @@ interface RefusedAttemptAnswer {
   attempts_left: number;
 }
 
-export type AttemptAnswer = ProvedAttemptAnswer | RefusedAttemptAnswer;
+export type AttemptAnswer = ProofAttemptAnswer | RefusedAttemptAnswer;
 
 const TOOL_LIMIT_ANSWER = { reason: "tool_limit" } as const;
 
