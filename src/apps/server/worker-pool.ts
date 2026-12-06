@@ -285,7 +285,12 @@ export class WorkerPool implements PoolHost {
   private async cleanupsEnded(): Promise<void> {
     let deadline: NodeJS.Timeout | undefined;
     await Promise.race([
-      Promise.all(this.cleanups),
+      Promise.all([
+        ...this.cleanups,
+        ...Array.from(this.options.drivers.values(), (driver) =>
+          driver.stop?.(),
+        ),
+      ]),
       new Promise((resolve) => {
         deadline = setTimeout(resolve, POOL_STOP_DEADLINE_MS);
       }),

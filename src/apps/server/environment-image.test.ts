@@ -1230,3 +1230,49 @@ test("regression: an aborted footprintUsage ends its runtime command before it s
   assert.ok(performance.now() - started < SHORT_TIMEOUT_MS);
   assert.equal(alive(pid), false);
 });
+
+test("footprintUsage gives the caller signal to each runtime command", async (t) => {
+  const calls: Array<{ command: string; signal?: AbortSignal }> = [];
+  const answers: Record<string, string> = {
+    "system df": JSON.stringify({ Images: [], Volumes: [] }),
+    "volume ls": "kanthord_cache_aaa\n",
+    "volume inspect": JSON.stringify([
+      { Name: "kanthord_cache_aaa", Labels: { [OWNER_LABEL]: OWNER } },
+    ]),
+  };
+  const host: RuntimeHost = {
+    platform: "linux",
+    uid: 1000,
+    user: "user",
+    environment: process.env,
+    exists: () => false,
+    resolves: (runtime) => runtime === ContainerRuntime.Docker,
+    run: (_runtime, args, _timeoutMs, signal) => {
+      const command = args.slice(0, 2).join(" ");
+      calls.push({ command, signal });
+      return Promise.resolve({
+        code: SUCCESS,
+        stdout: answers[command] ?? "",
+        stderr: "",
+      });
+    },
+  };
+  const built = new EnvironmentImages({
+    ...plainContainers,
+    host,
+    owner: OWNER,
+    kanthordImage: KANTHORD_IMAGE,
+    version: VERSION,
+    stateDirectory: temporary(t),
+    exportRepository: () => Promise.resolve(),
+    buildTimeoutMs: BUILD_TIMEOUT_MS,
+    environmentMemoryMb: MEMORY_MB,
+  });
+  const caller = new AbortController();
+  await built.footprintUsage(caller.signal);
+  assert.deepEqual(
+    calls.map(({ command }) => command),
+    ["system df", "image ls", "volume ls", "volume inspect"],
+  );
+  assert.ok(calls.every(({ signal }) => signal === caller.signal));
+});

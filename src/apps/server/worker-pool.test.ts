@@ -13,6 +13,7 @@ import {
   InstancePlacement,
   PlacementIssue,
   type PlacementStatus,
+  PoolPlacement,
   WorkerErrorCode,
   workerOperations,
 } from "../../worker/contract.ts";
@@ -22,6 +23,7 @@ import { OperationResultType } from "../../kernel/operation.ts";
 import { until } from "./cli-test-support.ts";
 import { fakeContainerHost } from "./container-fakes-test-support.ts";
 import {
+  KUBERNETES_VARIABLE,
   RUNTIME_CHECK_TIMEOUT_MS,
   type RuntimeAnswer,
   type RuntimeHost,
@@ -29,7 +31,10 @@ import {
 } from "./container-runtime.ts";
 import { gatewayFixture, humanCaller } from "./test-support.ts";
 import { launchEnvironment, threadEnvironment } from "./thread-driver.ts";
-import { POOL_BACKOFF_INITIAL_MS } from "./worker-pool.ts";
+import {
+  POOL_BACKOFF_INITIAL_MS,
+  POOL_STOP_DEADLINE_MS,
+} from "./worker-pool.ts";
 import {
   serverInstanceName,
   WORKER_DEFAULTS,
@@ -56,7 +61,10 @@ const NO_SUCH_PROCESS = "ESRCH";
 const PROCESS_PROBE = 0;
 const LINE_END = "\n";
 const USAGE_COMMAND = "system";
+const INFO_COMMAND = "info";
 const NO_CALLS = 0;
+const READ_SETTLE_MS = 200;
+const TIMER_SLACK_MS = 50;
 const FAILED_ANSWER: RuntimeAnswer = { code: 1, stdout: "", stderr: "" };
 
 async function serverPool(t: TestContext, count: number) {
@@ -528,58 +536,157 @@ test(
   },
 );
 
-test("regression: the pool stop ends the runtime check of the pool prepare before it returns (E07.7 EACCES)", async (t) => {
+function sleepingRuntime(t: TestContext) {
   const bin = temporary(t);
   const pidFile = join(bin, "runtime.pid");
   writeFileSync(
     join(bin, ContainerRuntime.Podman),
-    `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep ${HELD_RUNTIME_SECONDS}\n`,
+    `#!/bin/sh\necho $$ > "${pidFile}.next"\nmv "${pidFile}.next" "${pidFile}"\nexec sleep ${HELD_RUNTIME_SECONDS}\n`,
     { mode: EXECUTABLE_MODE },
   );
-  const fixture = await gatewayFixture(t, {
-    containerRuntimeHost: systemRuntimeHost({
+  const host: RuntimeHost = {
+    ...systemRuntimeHost({
       ...process.env,
       PATH: `${bin}:${process.env.PATH}`,
+      [KUBERNETES_VARIABLE]: undefined,
     }),
-  });
-  fixture.worker.startPool();
-  const pid = Number(
-    await until(
-      () => (existsSync(pidFile) ? readFileSync(pidFile, "utf8") : ""),
-      (text) => text.endsWith(LINE_END),
-      t.signal,
-    ),
-  );
+    exists: () => false,
+  };
+  const pid = async () =>
+    Number(
+      await until(
+        () => (existsSync(pidFile) ? readFileSync(pidFile, "utf8") : ""),
+        (text) => text.endsWith(LINE_END),
+        t.signal,
+      ),
+    );
+  return { host, pid };
+}
+
+async function stoppedBeforeCheckTimeout(
+  fixture: Awaited<ReturnType<typeof gatewayFixture>>,
+  pid: number,
+): Promise<void> {
   const started = performance.now();
   await fixture.worker.stopPool();
   assert.ok(performance.now() - started < RUNTIME_CHECK_TIMEOUT_MS);
   assert.throws(() => process.kill(pid, PROCESS_PROBE), {
     code: NO_SUCH_PROCESS,
   });
-});
+}
 
-test("regression: the pool stop aborts a runtime usage read before it returns (E07.7 EACCES)", async (t) => {
+interface HeldRead {
+  readonly signal: AbortSignal | undefined;
+  ended: boolean;
+}
+
+function heldUsageHost(t: TestContext, settleMs: number | null) {
   const fake = fakeContainerHost(t);
-  const usageCalls: Array<AbortSignal | undefined> = [];
+  const reads: HeldRead[] = [];
   const host: RuntimeHost = {
     ...fake.host,
     run: (runtime, args, timeoutMs, signal) => {
       if (args[0] !== USAGE_COMMAND)
         return fake.host.run(runtime, args, timeoutMs, signal);
-      usageCalls.push(signal);
+      const read: HeldRead = { signal, ended: false };
+      reads.push(read);
       return new Promise((resolve) =>
-        signal?.addEventListener("abort", () => resolve(FAILED_ANSWER)),
+        signal?.addEventListener("abort", () => {
+          if (settleMs === null) return;
+          setTimeout(() => {
+            read.ended = true;
+            resolve(FAILED_ANSWER);
+          }, settleMs);
+        }),
       );
     },
   };
-  const fixture = await gatewayFixture(t, { containerRuntimeHost: host });
+  return { host, reads };
+}
+
+test("regression: the pool stop ends the runtime check of the pool prepare before it returns (E07.7 EACCES)", async (t) => {
+  const runtime = sleepingRuntime(t);
+  const fixture = await gatewayFixture(t, {
+    containerRuntimeHost: runtime.host,
+  });
+  fixture.worker.startPool();
+  await stoppedBeforeCheckTimeout(fixture, await runtime.pid());
+});
+
+test("regression: the pool stop ends a runtime check that a placement read started before the pool start (E07.7 EACCES)", async (t) => {
+  const runtime = sleepingRuntime(t);
+  const fixture = await gatewayFixture(t, {
+    containerRuntimeHost: runtime.host,
+  });
+  void fixture.workerPool.placementStatus(PoolPlacement.Container);
+  const pid = await runtime.pid();
+  fixture.worker.startPool();
+  await stoppedBeforeCheckTimeout(fixture, pid);
+});
+
+test("regression: the pool stop aborts a runtime usage read and waits for its end (E07.7 EACCES)", async (t) => {
+  const held = heldUsageHost(t, READ_SETTLE_MS);
+  const fixture = await gatewayFixture(t, { containerRuntimeHost: held.host });
   const usage = fixture.workerPool.runtimeUsage(new AbortController().signal);
   await until(
-    () => usageCalls.length,
+    () => held.reads.length,
     (count) => count > NO_CALLS,
     t.signal,
   );
   await fixture.worker.stopPool();
-  assert.equal(usageCalls[0]?.aborted, true);
+  assert.equal(held.reads[0]?.signal?.aborted, true);
+  assert.equal(held.reads[0]?.ended, true);
   await assert.rejects(usage);
+});
+
+test("the pool stop returns at its deadline when a runtime usage read never ends", async (t) => {
+  const held = heldUsageHost(t, null);
+  const fixture = await gatewayFixture(t, { containerRuntimeHost: held.host });
+  void fixture.workerPool.runtimeUsage(new AbortController().signal);
+  await until(
+    () => held.reads.length,
+    (count) => count > NO_CALLS,
+    t.signal,
+  );
+  const started = performance.now();
+  await fixture.worker.stopPool();
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed >= POOL_STOP_DEADLINE_MS - TIMER_SLACK_MS);
+  assert.ok(elapsed < RUNTIME_CHECK_TIMEOUT_MS);
+});
+
+test("a runtime usage or store read of the pool ends at the caller abort and at the pool stop", async (t) => {
+  const fake = fakeContainerHost(t);
+  const signals = new Map<string, AbortSignal | undefined>();
+  const host: RuntimeHost = {
+    ...fake.host,
+    run: (runtime, args, timeoutMs, signal) => {
+      signals.set(args[0]!, signal);
+      return fake.host.run(runtime, args, timeoutMs, signal);
+    },
+  };
+  const fixture = await gatewayFixture(t, { containerRuntimeHost: host });
+  const reads = async (signal: AbortSignal) => {
+    await fixture.workerPool.runtimeUsage(signal).catch(() => null);
+    const usage = signals.get(USAGE_COMMAND);
+    await fixture.workerPool.runtimeStore(signal).catch(() => null);
+    return [usage, signals.get(INFO_COMMAND)];
+  };
+  const caller = new AbortController();
+  const called = await reads(caller.signal);
+  assert.deepEqual(
+    called.map((signal) => signal?.aborted),
+    [false, false],
+  );
+  caller.abort();
+  assert.deepEqual(
+    called.map((signal) => signal?.aborted),
+    [true, true],
+  );
+  const pooled = await reads(new AbortController().signal);
+  await fixture.worker.stopPool();
+  assert.deepEqual(
+    pooled.map((signal) => signal?.aborted),
+    [true, true],
+  );
 });

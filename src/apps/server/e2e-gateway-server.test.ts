@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -33,9 +39,12 @@ import {
 } from "../../mission/contract.ts";
 import type { projectOperations } from "../../project/contract.ts";
 import { BindingKind } from "../../project/contract.ts";
+import { ContainerRuntime } from "../../worker/contract.ts";
 import type { Job } from "../../scheduler/contract.ts";
 import type { AgentEnablement } from "../../agent/contract.ts";
-import { environment, kanthord } from "./cli-test-support.ts";
+import { environment, kanthord, until } from "./cli-test-support.ts";
+import { KUBERNETES_VARIABLE } from "./container-runtime.ts";
+import { STOP_WATCHDOG_MS } from "./index.ts";
 import {
   applyCoveringBindings,
   createFakeSshCredential,
@@ -45,6 +54,11 @@ import {
 
 const EXIT_SUCCESS = 0;
 const EXIT_FAILURE = 1;
+const EXECUTABLE_MODE = 0o700;
+const HELD_RUNTIME_SECONDS = 60;
+const NO_SUCH_PROCESS = "ESRCH";
+const PROCESS_PROBE = 0;
+const LINE_END = "\n";
 const NO_OUTPUT = "";
 const INITIAL_STRING = "";
 const UNSET_PORT = 0;
@@ -247,6 +261,22 @@ async function stopServe(
   }
   assert.ok(child.exitCode !== null || child.signalCode !== null);
   assert.ok(child.stdout.destroyed);
+  if (!signal.aborted) assert.equal(child.exitCode, EXIT_SUCCESS);
+}
+
+function spawnServe(env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
+  const entry = new URL("../../main.ts", import.meta.url).href;
+  const child = spawn(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `process.argv=[process.execPath,'kanthord','serve'];await import(${JSON.stringify(entry)});`,
+    ],
+    { env, stdio: "pipe" },
+  );
+  child.stdout.resume();
+  return child;
 }
 
 async function servePort(
@@ -509,18 +539,7 @@ test("E07.6 custody refuses removing a model used by an enablement", async (t) =
 });
 
 test("E07.7 real serve liveness exposes all ten maps (requires local git and ssh)", async (t) => {
-  const env = serveEnvironment(temporary(t));
-  const entry = new URL("../../main.ts", import.meta.url).href;
-  const child = spawn(
-    process.execPath,
-    [
-      "--input-type=module",
-      "-e",
-      `process.argv=[process.execPath,'kanthord','serve'];await import(${JSON.stringify(entry)});`,
-    ],
-    { env, stdio: "pipe" },
-  );
-  child.stdout.resume();
+  const child = spawnServe(serveEnvironment(temporary(t)));
   const response = await servePort(child, t.signal)
     .then((port) => serveLiveness(port, t.signal))
     .finally(() => stopServe(child, t.signal));
@@ -655,4 +674,43 @@ test("E07.12 a failed project inventory refuses the healthcheck report", async (
     .object({ missing_inventories: z.array(z.string()) })
     .parse(error.details);
   assert.ok(details.missing_inventories.includes(OWNER_PROJECT));
+});
+
+test("regression: serve stops with exit code 0 before the stop watchdog while its runtime commands run (E07.7 EACCES)", async (t) => {
+  const directory = temporary(t);
+  const bin = join(directory, "bin");
+  const pidLog = join(directory, "runtime.pids");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, ContainerRuntime.Podman),
+    `#!/bin/sh\necho $$ >> "${pidLog}"\nexec sleep ${HELD_RUNTIME_SECONDS}\n`,
+    { mode: EXECUTABLE_MODE },
+  );
+  const env = serveEnvironment(directory);
+  env.PATH = `${bin}:${env.PATH}`;
+  env[KUBERNETES_VARIABLE] = undefined;
+  const child = spawnServe(env);
+  const pids = async () =>
+    (
+      await until(
+        () => (existsSync(pidLog) ? readFileSync(pidLog, "utf8") : ""),
+        (text) => text.endsWith(LINE_END),
+        t.signal,
+      )
+    )
+      .trim()
+      .split(LINE_END)
+      .map(Number);
+  try {
+    await servePort(child, t.signal);
+    await pids();
+  } finally {
+    const started = performance.now();
+    await stopServe(child, t.signal);
+    assert.ok(performance.now() - started < STOP_WATCHDOG_MS);
+  }
+  for (const pid of await pids())
+    assert.throws(() => process.kill(pid, PROCESS_PROBE), {
+      code: NO_SUCH_PROCESS,
+    });
 });

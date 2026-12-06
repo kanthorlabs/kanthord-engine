@@ -106,6 +106,7 @@ function scratch(): string {
 interface Call {
   readonly verb: string;
   readonly args: readonly string[];
+  readonly signal?: AbortSignal;
 }
 
 function hostWith(
@@ -122,8 +123,8 @@ function hostWith(
     environment: {},
     exists: () => false,
     resolves: (runtime) => installed && runtime === ContainerRuntime.Podman,
-    run: (_runtime, args) => {
-      const call = { verb: args[0] ?? "", args };
+    run: (_runtime, args, _timeoutMs, signal) => {
+      const call = { verb: args[0] ?? "", args, signal };
       calls.push(call);
       if (call.verb === Verb.Info) return Promise.resolve(INFO_ANSWER);
       if (call.verb === Verb.Volume && args[1] === VOLUME_INSPECT)
@@ -761,4 +762,26 @@ test("a stop_orders frame queued after a queued stop spawns no container and the
   assert.equal(exit.code, SUCCESS_CODE);
   assert.equal(exit.error, null);
   assert.equal(runtime.spawned(), false);
+});
+
+test("prepare and sweepVolumes give the caller signal to each command, and the runtime check ends only at the driver stop", async () => {
+  const rig = hostWith(true, (call) =>
+    ok(
+      call.verb === Verb.Ps ? PRIOR_NAMES : `kanthord_slot_${INSTANCE_NAME}\n`,
+    ),
+  );
+  const caller = new AbortController();
+  await rig.driver.prepare(caller.signal);
+  await rig.driver.sweepVolumes(new Set([INSTANCE_NAME]), caller.signal);
+  const commands = rig.calls.filter((call) => call.verb !== Verb.Info);
+  assert.deepEqual(
+    commands.map((call) => call.args.slice(0, 2).join(" ")).sort(),
+    ["ps --all", "rm --force", "rm --force", "volume ls", "volume rm"],
+  );
+  assert.ok(commands.every((call) => call.signal === caller.signal));
+  const [check] = rig.verbs(Verb.Info);
+  caller.abort();
+  assert.equal(check?.signal?.aborted, false);
+  await rig.driver.stop();
+  assert.equal(check?.signal?.aborted, true);
 });

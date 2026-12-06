@@ -498,6 +498,7 @@ export class ContainerDriver implements SlotDriver {
   private prepared: Promise<void> | null = null;
   private readonly images = new Map<string, string>();
   private readonly gate = new IdMapGate();
+  private readonly stopping = new AbortController();
 
   constructor(options: ContainerDriverOptions) {
     this.image = options.image;
@@ -550,7 +551,12 @@ export class ContainerDriver implements SlotDriver {
     return this.gate.shared(run);
   }
 
-  private detected(signal?: AbortSignal): Promise<RuntimeCheck> {
+  async stop(): Promise<void> {
+    this.stopping.abort();
+    await this.latest?.answer;
+  }
+
+  private detected(): Promise<RuntimeCheck> {
     const latest = this.latest;
     if (
       latest &&
@@ -559,7 +565,7 @@ export class ContainerDriver implements SlotDriver {
     )
       return latest.answer;
     const entry: StatusEntry = {
-      answer: detectRuntime(this.host, signal),
+      answer: detectRuntime(this.host, this.stopping.signal),
       settledAt: null,
     };
     this.latest = entry;
@@ -602,7 +608,7 @@ export class ContainerDriver implements SlotDriver {
   }
 
   async runtimeUsage(signal?: AbortSignal): Promise<RuntimeUsage | null> {
-    const runtime = await this.answeringRuntime(signal);
+    const runtime = await this.answeringRuntime();
     if (runtime === null) return null;
     return readSystemUsage(
       runtime,
@@ -612,7 +618,7 @@ export class ContainerDriver implements SlotDriver {
   }
 
   async runtimeStore(signal?: AbortSignal): Promise<RuntimeStoreInfo | null> {
-    const runtime = await this.answeringRuntime(signal);
+    const runtime = await this.answeringRuntime();
     if (runtime === null) return null;
     const answer = await this.command(runtime, infoArguments(), signal);
     if (answer.code !== SUCCESS_CODE)
@@ -807,7 +813,7 @@ export class ContainerDriver implements SlotDriver {
     archived: ReadonlySet<string>,
     signal?: AbortSignal,
   ): Promise<void> {
-    const runtime = await this.answeringRuntime(signal);
+    const runtime = await this.answeringRuntime();
     if (runtime === null) return;
     const answer = await this.command(
       runtime,
@@ -823,10 +829,8 @@ export class ContainerDriver implements SlotDriver {
     }
   }
 
-  private async answeringRuntime(
-    signal?: AbortSignal,
-  ): Promise<ContainerRuntime | null> {
-    const { status } = await this.detected(signal);
+  private async answeringRuntime(): Promise<ContainerRuntime | null> {
+    const status = await this.check();
     return status.available ? status.container_runtime : null;
   }
 
@@ -848,7 +852,7 @@ export class ContainerDriver implements SlotDriver {
   }
 
   private async removeOwned(signal?: AbortSignal): Promise<boolean> {
-    const runtime = await this.answeringRuntime(signal);
+    const runtime = await this.answeringRuntime();
     if (runtime === null) return false;
     const answer = await this.command(
       runtime,

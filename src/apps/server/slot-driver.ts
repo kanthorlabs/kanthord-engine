@@ -53,4 +53,5 @@ export interface SlotDriver {
   runtimeUsage?(signal: AbortSignal): Promise<RuntimeUsage | null>;
   runtimeStore?(signal: AbortSignal): Promise<RuntimeStoreInfo | null>;
   removeImage?(reference: string): Promise<boolean>;
+  stop?(): Promise<void>;
 }
