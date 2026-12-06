@@ -284,6 +284,12 @@ test("regression: firstFrame ends when the slot exits before a first frame (#757
   await assert.rejects(instance.firstFrame(), assert.AssertionError);
 });
 
+test("regression: framesCount ends when the slot exits before the count (#774 S3)", async (t) => {
+  const instance = slot(t, {});
+  instance.child.stdin.write("not a frame\n");
+  await assert.rejects(instance.framesCount(1), assert.AssertionError);
+});
+
 test("a thread write to stdout never reaches the frame descriptor, and serve slot exits with the thread code", async (t) => {
   const root = temporary(t);
   const temporaryDirectory = join(root, "slot", "tmp");
