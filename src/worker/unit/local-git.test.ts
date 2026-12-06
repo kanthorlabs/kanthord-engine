@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   appendFileSync,
   chmodSync,
@@ -14,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { simpleGit } from "simple-git";
+import { GitError, GitPluginError, simpleGit } from "simple-git";
 import {
   background,
   CancellationContext,
@@ -1141,45 +1143,100 @@ test("a git call that its parent context aborts keeps the abort error, not Deadl
   assert.equal(existsSync(marker), false);
 });
 
-function noMatchOnInterruptGit(bin: string): NodeJS.ProcessEnv {
+const INTERRUPT_MARKER = "interrupted";
+const READY_MARKER = "ready";
+const READY_POLL_MS = 10;
+const ABORT_PLUGIN = "abort";
+const SILENT_INTERRUPT = "";
+const WARNING_INTERRUPT = "echo interrupted >&2; ";
+
+function exitOneOnInterruptGit(bin: string, notice: string): NodeJS.ProcessEnv {
+  const git = join(bin, "git");
   writeFileSync(
-    join(bin, "git"),
-    `#!/bin/sh\nsleep 30 &\ntrap 'kill $!; exit 1' INT\nwait\n`,
+    git,
+    `#!/bin/sh\ntrap 'touch "${join(bin, INTERRUPT_MARKER)}"; ${notice}kill $!; exit 1' INT\n[ $# -eq 0 ] && exit 0\nsleep 30 &\ntouch "${join(bin, READY_MARKER)}"\nwait\n`,
   );
-  chmodSync(join(bin, "git"), EXECUTABLE_MODE);
+  chmodSync(git, EXECUTABLE_MODE);
+  execFileSync(git);
   return { ...env, PATH: `${bin}:${env.PATH}` };
 }
 
-test("regression: an ancestor check whose git exits 1 after the deadline kill rejects with DeadlineExceeded, not no match", async (t) => {
+async function untilExists(path: string): Promise<void> {
+  while (!existsSync(path)) await delay(READY_POLL_MS);
+}
+
+async function assertDeadlineKill(
+  t: Parameters<typeof temporary>[0],
+  notice: string,
+): Promise<void> {
+  const bin = temporary(t);
   await assert.rejects(
     containsCommit(
-      noMatchOnInterruptGit(temporary(t)),
+      exitOneOnInterruptGit(bin, notice),
       temporary(t),
       "a".repeat(40),
       background,
-      PARENT_DEADLINE_MS,
+      STREAMING_DEADLINE_MS,
     ),
     DeadlineExceeded,
   );
+  assert.ok(existsSync(join(bin, INTERRUPT_MARKER)));
+}
+
+async function abortKillError(
+  t: Parameters<typeof temporary>[0],
+  notice: string,
+): Promise<unknown> {
+  const bin = temporary(t);
+  const parent = new CancellationContext();
+  const check = refCommit(
+    {
+      env: exitOneOnInterruptGit(bin, notice),
+      directory: temporary(t),
+      context: parent,
+      deadlineMs: LONG_DEADLINE_MS,
+    },
+    "refs/heads/main",
+  ).then(
+    () => null,
+    (reason: unknown) => reason,
+  );
+  await untilExists(join(bin, READY_MARKER));
+  parent.cancel();
+  const error = await check;
+  assert.ok(existsSync(join(bin, INTERRUPT_MARKER)));
+  return error;
+}
+
+test("regression: an ancestor check whose git exits 1 after the deadline kill rejects with DeadlineExceeded, not no match", async (t) => {
+  await assertDeadlineKill(t, SILENT_INTERRUPT);
+});
+
+test("regression: an ancestor check whose git writes a warning and exits 1 after the deadline kill rejects with DeadlineExceeded", async (t) => {
+  await assertDeadlineKill(t, WARNING_INTERRUPT);
 });
 
 test("regression: a ref check whose git exits 1 after the parent abort kill rejects with the abort error, not no match", async (t) => {
-  const parent = new CancellationContext(
-    background,
-    Date.now() + PARENT_DEADLINE_MS,
-  );
-  await assert.rejects(
-    refCommit(
-      {
-        env: noMatchOnInterruptGit(temporary(t)),
-        directory: temporary(t),
-        context: parent,
-        deadlineMs: LONG_DEADLINE_MS,
-      },
-      "refs/heads/main",
+  const error = await abortKillError(t, SILENT_INTERRUPT);
+  assert.ok(error instanceof GitPluginError);
+  assert.equal(error.plugin, ABORT_PLUGIN);
+});
+
+test("regression: a ref check whose git writes a warning and exits 1 after the parent abort kill rejects with the git error", async (t) => {
+  const error = await abortKillError(t, WARNING_INTERRUPT);
+  assert.ok(error instanceof GitError && !(error instanceof GitPluginError));
+});
+
+test("a ref check of a broken ref whose git warns and exits 1 answers no commit", async (t) => {
+  const directory = temporary(t);
+  await simpleGit(directory).init();
+  writeFileSync(join(directory, ".git", "refs", "heads", "broken"), "broken\n");
+  assert.equal(
+    await refCommit(
+      { env, directory, context: background, deadlineMs: LONG_DEADLINE_MS },
+      "refs/heads/broken",
     ),
-    (error: unknown) =>
-      !(error instanceof DeadlineExceeded) && !deadlineEnded(error),
+    null,
   );
 });
 
