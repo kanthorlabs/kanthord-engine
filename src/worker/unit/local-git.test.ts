@@ -1116,17 +1116,14 @@ test("regression: a git call that writes output past its time left ends at the d
 test("a git call that its parent context aborts keeps the abort error, not DeadlineExceeded", async (t) => {
   const bin = temporary(t);
   const marker = join(bin, "finished");
+  const recorded = streamingGit(bin, marker);
+  const directory = temporary(t);
   const parent = new CancellationContext(
     background,
     Date.now() + PARENT_DEADLINE_MS,
   );
   await assert.rejects(
-    headCommit(
-      streamingGit(bin, marker),
-      temporary(t),
-      parent,
-      LONG_DEADLINE_MS,
-    ),
+    headCommit(recorded, directory, parent, LONG_DEADLINE_MS),
     (error: unknown) =>
       !(error instanceof DeadlineExceeded) && !deadlineEnded(error),
   );
