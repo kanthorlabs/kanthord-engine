@@ -462,6 +462,7 @@ test(
         });
         const running = worker.run();
         archiveSetup.stopFirst(async () => {
+          resume.resolve();
           await worker.stop();
           await running;
         });
@@ -600,6 +601,7 @@ test(
         });
         const running = worker.run();
         pauseSetup.stopFirst(async () => {
+          resume.resolve();
           await worker.stop();
           await running;
         });
@@ -750,6 +752,7 @@ test(
         });
         const running = worker.run();
         discardSetup.stopFirst(async () => {
+          resume.resolve();
           await worker.stop();
           await running;
         });
@@ -1035,6 +1038,8 @@ test(
   "E09.17 two nodes from two workspace roots land on one base, one after a rework, with a linear history",
   { timeout: RACE_TIMEOUT },
   async (t) => {
+    const hosts: Awaited<ReturnType<typeof inProcessWorker>>[] = [];
+    stopAfter(t, () => Promise.all(hosts.map(stopHost)));
     const gate = landGate();
     const remote = await raceRemote(t, gate);
     const setup = await workerAcceptance(t, true, {
@@ -1080,27 +1085,31 @@ test(
         "general",
         index,
       );
-      await inProcessWorker(t, {
-        endpoint: setup.fixture.endpoint,
-        ...auth,
-        modelRuntimeFactory: scriptedModelRuntime(racingCoder()),
-        repositoryTransport: remote.transport,
-      });
+      hosts.push(
+        await inProcessWorker(t, {
+          endpoint: setup.fixture.endpoint,
+          ...auth,
+          modelRuntimeFactory: scriptedModelRuntime(racingCoder()),
+          repositoryTransport: remote.transport,
+        }),
+      );
     }
     const approval = async () =>
       fauxAssistantMessage(
         `kanthord-judgement: ${JSON.stringify({ rationale: "judged", result: "success" })}`,
       );
-    await inProcessWorker(t, {
-      endpoint: setup.fixture.endpoint,
-      ...(await setup.fixture.slotClient(setup.project_id, "reviewer", 0)),
-      modelRuntimeFactory: scriptedModelRuntime(
-        scriptedProvider(
-          Array.from({ length: RACE_SCRIPT_STEPS }, () => approval),
+    hosts.push(
+      await inProcessWorker(t, {
+        endpoint: setup.fixture.endpoint,
+        ...(await setup.fixture.slotClient(setup.project_id, "reviewer", 0)),
+        modelRuntimeFactory: scriptedModelRuntime(
+          scriptedProvider(
+            Array.from({ length: RACE_SCRIPT_STEPS }, () => approval),
+          ),
         ),
-      ),
-      repositoryTransport: remote.transport,
-    });
+        repositoryTransport: remote.transport,
+      }),
+    );
     const mission = await setup.read<{ id: string }>([
       "mission",
       "get",
