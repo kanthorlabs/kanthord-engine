@@ -108,20 +108,22 @@ export type AttemptRefusal =
   (typeof AttemptRefusal)[keyof typeof AttemptRefusal];
 export const attemptRefusalSchema = z.enum(AttemptRefusal);
 
-export type AttemptAnswer =
-  | {
-      outcome: ProofOutcome;
-      class: EnvironmentFailureClass | null;
-      tail: string;
-      checks: CheckResult[];
-      attempts_left: number;
-    }
-  | {
-      outcome: null;
-      reason: AttemptRefusal;
-      detail: string | null;
-      attempts_left: number;
-    };
+interface ProvedAttemptAnswer {
+  outcome: ProofOutcome;
+  class: EnvironmentFailureClass | null;
+  tail: string;
+  checks: CheckResult[];
+  attempts_left: number;
+}
+
+interface RefusedAttemptAnswer {
+  outcome: null;
+  reason: AttemptRefusal;
+  detail: string | null;
+  attempts_left: number;
+}
+
+export type AttemptAnswer = ProvedAttemptAnswer | RefusedAttemptAnswer;
 
 const TOOL_LIMIT_ANSWER = { reason: "tool_limit" } as const;
 
@@ -185,12 +187,22 @@ export interface OnboardingDependencies {
 type QueuedStep =
   typeof EnvironmentStatus.Building | typeof EnvironmentStatus.Proving;
 
+interface EnvironmentFailedStop {
+  code: EnvironmentFailureClass;
+  detail: string;
+}
+
 export interface EnvironmentFailedInput {
   project_id: string;
   execution_id: string;
   resource_identities: readonly string[];
-  stop: { code: EnvironmentFailureClass; detail: string };
+  stop: EnvironmentFailedStop;
   digests: Readonly<Record<string, string>>;
+}
+
+interface GroupEnvironment {
+  source: EnvironmentSource;
+  document: Environment;
 }
 
 export interface GroupRecord {
@@ -622,7 +634,7 @@ export class Onboarding {
   environmentOf(
     projectId: string,
     resourceIdentity: string,
-  ): { source: EnvironmentSource; document: Environment } | null {
+  ): GroupEnvironment | null {
     const record = this.records.get(keyOf(projectId, resourceIdentity));
     if (record?.source == null || record.document === null) return null;
     return { source: record.source, document: record.document };
@@ -1067,7 +1079,7 @@ export class Onboarding {
     const trace = this.openTrace(record, now);
     this.logRun(RUN_STARTED, record);
     const outcome = await this.executeRun(record, trace);
-    this.settleRun(key, record, outcome);
+    this.settleRun(key, record);
     if (
       outcome.completed &&
       outcome.verdict?.outcome === ProofOutcome.Failed &&
@@ -1123,13 +1135,8 @@ export class Onboarding {
     );
   }
 
-  private settleRun(
-    key: string,
-    record: GroupRecord,
-    outcome: RunOutcome,
-  ): void {
-    if (outcome.completed && claimable(statusOf(record)))
-      this.dependencies.wake(record.project_id);
+  private settleRun(key: string, record: GroupRecord): void {
+    if (claimable(statusOf(record))) this.dependencies.wake(record.project_id);
     if (this.records.get(key) === record) this.retryWhileWaiting(key, record);
     if (this.marked.delete(key))
       this.trigger(record.project_id, record.resource_identity);

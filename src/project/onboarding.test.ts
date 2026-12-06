@@ -258,6 +258,7 @@ class Harness {
   headCalls: string[] = [];
   readyError: Error | null = null;
   tagProvedError: Error | null = null;
+  collectError: Error | null = null;
   headGate: Deferred | null = null;
   bindingsCalls = 0;
   resolveGate: Deferred | null = null;
@@ -376,6 +377,7 @@ class Harness {
       },
       collect: async (path: string, keep: string | null) => {
         this.events.push(`collect ${path} ${keep}`);
+        if (this.collectError !== null) throw this.collectError;
       },
       removeStaleRuns: async () => {
         this.events.push("removeStaleRuns");
@@ -1356,6 +1358,24 @@ test(
     assert.ok(file);
     assert.equal(file.reproduce, null);
     assert.equal(h.state().status, EnvironmentStatus.Ready);
+  },
+);
+
+test(
+  "regression: a host run whose collection fails after a passed proof still wakes the project",
+  { timeout: TEST_TIMEOUT_MS },
+  async (t) => {
+    const h = new Harness(t);
+    h.open();
+    h.bindings = facts([APP], []);
+    h.resolution = STORED;
+    h.proveResults = PASSING_RESULTS;
+    h.collectError = new Error(BOOM);
+    await h.compute();
+    await h.ended();
+    assert.equal(h.state().status, EnvironmentStatus.Ready);
+    assert.equal(h.state().reason, BOOM);
+    assert.deepEqual(h.woken, [PROJECT]);
   },
 );
 
