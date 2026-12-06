@@ -28,6 +28,7 @@ const LONG_DEADLINE_MS = 60000;
 const DEADLINE_MARGIN_MS = 5000;
 const READY_LINE = "slot test ready at";
 const READY_PATTERN = new RegExp(`${READY_LINE} (\\d+)\\n`);
+const RETURNED_LINE = "slot test returned";
 const PRIVATE_DIRECTORY_MODE = 0o700;
 const MODE_BITS = 0o777;
 const SLOT_FAILURE = 1;
@@ -156,10 +157,11 @@ function slot(
 const { Worker } = await import("node:worker_threads");
 const { runSlot } = await import(${JSON.stringify(SLOT_URL)});
 process.stderr.write(\`${READY_LINE} \${Date.now()}\\n\`);
-await runSlot({
+process.exitCode = await runSlot({
   ...${JSON.stringify(options)},
   start: (data, env) => new Worker(${JSON.stringify(THREAD_SOURCE)}, { eval: true, execArgv: [], workerData: data, transferList: data.entries.map((entry) => entry.port), env, stdout: true, stderr: true }),
 });
+process.stderr.write(\`${RETURNED_LINE} \${process.exitCode}\\n\`);
 `;
   return spawnSlot(t, ["--input-type=module", "-e", script], env);
 }
@@ -207,6 +209,16 @@ test("serve slot exits 1 with worker.slot.channel_closed at the end of stdin", a
   assert.equal(exit.code, SLOT_FAILURE);
   assert.match(exit.stderr, /worker\.slot\.channel_closed/);
   assert.match(exit.stderr, /stdin reached its end/);
+});
+
+test("regression: serve slot returns its exit code to the caller and calls no process.exit, which can hang in the platform shutdown (F117)", async (t) => {
+  const instance = slot(t, {});
+  instance.send(init());
+  await instance.firstFrame();
+  instance.child.stdin.end();
+  const exit = await instance.exited;
+  assert.equal(exit.code, SLOT_FAILURE);
+  assert.match(exit.stderr, new RegExp(`${RETURNED_LINE} ${SLOT_FAILURE}\\n`));
 });
 
 test("serve slot exits 1 with worker.slot.channel_closed when no frame arrives within the frame deadline", async (t) => {

@@ -213,6 +213,7 @@ export class SlotSession {
   private fail(error: Diagnostic): void {
     if (this.settled) return;
     this.options.output.write(`${diagnostic(error)}\n${diagnosticRows(error)}`);
+    void this.thread?.terminate();
     this.finish(SLOT_FAILURE);
   }
 
@@ -222,6 +223,7 @@ export class SlotSession {
     for (const timer of this.timers) clearTimeout(timer);
     this.timers.clear();
     this.bridge?.close();
+    this.options.input.destroy();
     for (const channel of this.channels) channel.port1.close();
     this.settle(code);
   }
@@ -239,7 +241,7 @@ function flush(frames: Writable): Promise<void> {
 
 export async function runSlot(
   overrides: Partial<SlotOptions> = {},
-): Promise<void> {
+): Promise<number> {
   const frames = createWriteStream("", { fd: FRAME_DESCRIPTOR });
   const session = new SlotSession({
     input: process.stdin,
@@ -255,5 +257,5 @@ export async function runSlot(
   for (const signal of STOP_SIGNALS) process.on(signal, () => session.stop());
   const code = await session.start();
   await flush(frames);
-  process.exit(code);
+  return code;
 }
