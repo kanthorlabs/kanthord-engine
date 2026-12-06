@@ -55,6 +55,7 @@ import {
 
 const HOST_PROBE_SCHEME = "http://";
 const HOST_PROBE_DEFAULT_PORT = ":80";
+const SLOT_NONZERO_CODE = "cli.serve.slot.nonzero";
 
 function allowedHost(value: string): string {
   const host = value.toLowerCase();
@@ -209,7 +210,13 @@ async function serveWorker(command: Command): Promise<void> {
 
 async function serveSlot(): Promise<void> {
   const { runSlot } = await import("../worker/slot.ts");
-  await runSlot();
+  const code = await runSlot();
+  if (code !== ExitCode.Success)
+    throw new CommanderError(
+      code,
+      SLOT_NONZERO_CODE,
+      `serve slot: exit ${code}`,
+    );
 }
 
 function addServeCommand(

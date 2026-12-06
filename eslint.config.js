@@ -293,6 +293,7 @@ const noInlineObjectTypeFiles = [
   "src/apps/worker/thread-data.ts",
   "src/apps/worker/frames.ts",
   "src/apps/worker/slot.ts",
+  "src/apps/cli/index.ts",
   "src/apps/server/slot-driver.ts",
   "src/apps/server/worker-pool.ts",
   "src/apps/server/container-driver.ts",
