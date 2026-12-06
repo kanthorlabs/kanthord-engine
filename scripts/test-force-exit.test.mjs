@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { after } from "node:test";
 
@@ -14,6 +14,11 @@ const FIXTURE_TIMEOUT_MS = 5000;
 const FORCE_EXIT = "--test-force-exit";
 const SUCCESS = 0;
 const NODE_COMMAND = "node --test";
+const LOAD_FILES = 24;
+const LOAD_TESTS = 300;
+const LOAD_CONCURRENCY = "--test-concurrency=8";
+const SKIPPED_PER_FILE = 1;
+const FILE_REPORTER = "./scripts/affected-reporter.mjs";
 const FIXTURE_A = `import test from "node:test";
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
@@ -27,6 +32,16 @@ test("never settling stop", (t) => {
   t.after(() => new Promise(() => {}));
 });
 `;
+
+const LOAD_FIXTURE = [
+  'import test from "node:test";',
+  ...Array.from(
+    { length: LOAD_TESTS - SKIPPED_PER_FILE },
+    (_, index) => `test("case ${index}", () => {});`,
+  ),
+  'test.skip("skipped case", () => {});',
+  "",
+].join("\n");
 
 const directories = [];
 const groups = [];
@@ -103,6 +118,48 @@ async function runFixture(source, argumentsList) {
   return { timedOut: false, status: result[0], output };
 }
 
+async function runLoad() {
+  const directory = await mkdtemp(join(tmpdir(), "kanthord-force-exit-"));
+  directories.push(directory);
+  const files = Array.from({ length: LOAD_FILES }, (_, index) =>
+    join(directory, `load-${index}.test.mjs`),
+  );
+  await Promise.all(files.map((file) => writeFile(file, LOAD_FIXTURE)));
+  const records = join(directory, "records.jsonl");
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const child = spawn(
+    process.execPath,
+    [
+      ...nodeTestArguments(),
+      LOAD_CONCURRENCY,
+      "--test-reporter=tap",
+      "--test-reporter-destination=stdout",
+      `--test-reporter=${FILE_REPORTER}`,
+      `--test-reporter-destination=${records}`,
+      ...files,
+    ],
+    { env, detached: true, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  groups.push(child.pid);
+  let output = "";
+  let errors = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => (output += chunk));
+  child.stderr.setEncoding("utf8").on("data", (chunk) => (errors += chunk));
+  const [status] = await once(child, "close");
+  const skipped = (await readFile(records, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((record) => "skipped" in record)
+    .map((record) => [record.file, record.skipped]);
+  return { status, output, errors, files, skipped };
+}
+
+function tapCount(output, name) {
+  return Number(output.match(new RegExp(`^# ${name} (\\d+)$`, "m"))?.[1]);
+}
+
 after(async () => {
   groups.forEach(killGroup);
   sleepPidFiles.forEach(killSleep);
@@ -133,4 +190,20 @@ test("without --test-force-exit a file with a live child process reaches the out
   assert.ok(!argumentsList.includes(FORCE_EXIT));
   const result = await runFixture(FIXTURE_A, argumentsList);
   assert.equal(result.timedOut, true, result.output);
+});
+
+test("a forced exit of many files reports every test and every skipped test", async () => {
+  const result = await runLoad();
+  assert.equal(result.status, SUCCESS, result.errors);
+  assert.equal(tapCount(result.output, "tests"), LOAD_FILES * LOAD_TESTS);
+  assert.equal(
+    tapCount(result.output, "skipped"),
+    LOAD_FILES * SKIPPED_PER_FILE,
+  );
+  assert.deepEqual(
+    result.skipped.sort(),
+    result.files
+      .map((file) => [relative(process.cwd(), file), SKIPPED_PER_FILE])
+      .sort(),
+  );
 });
