@@ -157,6 +157,7 @@ const IDENTITY = [
   "user.email=test@example.invalid",
 ];
 const RESTORE = ["checkout", "reset", "clean", STATUS];
+const INDEX_LOCK = "index.lock";
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
@@ -672,6 +673,54 @@ suite("turn gate", { concurrency: SUITE_CONCURRENCY }, () => {
     assert.equal(bodies.length, ONE_RELEASE);
     assert.equal(existsSync(gitPath(h, "MERGE_HEAD")), false);
     await assertAtBefore(h, before);
+  });
+
+  test("regression: a pause that stops a turn gate git and leaves its index lock still commits and pushes the checkpoint", async (t) => {
+    const h = await fixture(
+      t,
+      [task("work", "false")],
+      [write(WORK_FILE, WORK_FILE), fauxAssistantMessage("paused")],
+    );
+    const prompt = h.agent.prompt.bind(h.agent);
+    h.agent.prompt = async (work) => {
+      await prompt(work);
+      writeFileSync(join(h.root, ".git", INDEX_LOCK), "");
+      throw new ExecutionStop(EndReason.HumanPaused, null);
+    };
+    recordReleases(h);
+    const end = await executionBoundary(h.run, () => runStepsImplement(h));
+    assert.ok("stop" in end);
+    assert.equal(end.stop?.reason, EndReason.HumanPaused);
+    assert.equal(
+      await simpleGit(h.bare).show([`refs/heads/${h.nodeBranch}:${WORK_FILE}`]),
+      WORK_FILE,
+    );
+  });
+
+  test("a pause after a turn that moves the git directory behind a gitdir file commits and pushes the checkpoint", async (t) => {
+    const h = await fixture(
+      t,
+      [task("work", "false")],
+      [
+        bash(
+          `printf ${WORK_FILE} > ${WORK_FILE} && mv .git ../${MOVED_GITDIR} && printf "gitdir: %s\\n" "$(cd .. && pwd)/${MOVED_GITDIR}" > .git`,
+        ),
+        fauxAssistantMessage("paused"),
+      ],
+    );
+    const prompt = h.agent.prompt.bind(h.agent);
+    h.agent.prompt = async (work) => {
+      await prompt(work);
+      throw new ExecutionStop(EndReason.HumanPaused, null);
+    };
+    recordReleases(h);
+    const end = await executionBoundary(h.run, () => runStepsImplement(h));
+    assert.ok("stop" in end);
+    assert.equal(end.stop?.reason, EndReason.HumanPaused);
+    assert.equal(
+      await simpleGit(h.bare).show([`refs/heads/${h.nodeBranch}:${WORK_FILE}`]),
+      WORK_FILE,
+    );
   });
 
   test("a wall time end in a modify/delete conflict turn aborts the merge in the checkpoint because the conflict held no marker", async (t) => {

@@ -38,11 +38,11 @@ chain implement
     step execution.release                  [cleanup] further_work false
   budget_end in prepare: stop budget_end/wall_time
   onExit budget_end, after prepare
-    step checkpoint.gate                    [cleanup] aborts the agent; concludes a resolved open merge; aborts each other MERGE_HEAD; commits the partial work of the current unit; stop operation_failed/worker.turn.*, operation_failed/worker.git.commit_failed, operation_failed/worker.merge.markers_left
+    step checkpoint.gate                    [cleanup] aborts the agent; removes each git lock file of each checkout; concludes a resolved open merge; aborts each other MERGE_HEAD; commits the partial work of the current unit; stop operation_failed/worker.turn.*, operation_failed/worker.git.commit_failed, operation_failed/worker.merge.markers_left
     step branch.push                        [cleanup] fence; per checkout; push record around each push; stop revoked, operation_failed/repository.connector.git_failed, operation_failed/repository.node_branch.taken
     step execution.release                  [cleanup] further_work true; stop budget_end/<limit> only when no unit completed
   onStop not revoked, after prepare
-    step checkpoint.gate(restore)           [cleanup] aborts the agent; aborts every MERGE_HEAD; skipped after a turn violation; a violation restores
+    step checkpoint.gate(restore)           [cleanup] aborts the agent; removes each git lock file of each checkout; aborts every MERGE_HEAD; skipped after a turn violation; a violation restores
     step branch.push(stop)                  [cleanup] fence; per checkout; no worker.git span; a failure logs checkpoint failed
   dispose resources                         on every end
   step execution.release(stop)              [cleanup] on each stop that is not revoked
