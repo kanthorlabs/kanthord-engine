@@ -1511,6 +1511,11 @@ function configTemplate(entries: readonly [string, string][]): string {
   ].join("");
 }
 
+export function removeGitLocks(directory: string): void {
+  const gitDirectory = join(directory, GIT_DIRECTORY);
+  if (isDirectory(gitDirectory)) removeLocks(gitDirectory);
+}
+
 function removeLocks(directory: string): void {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);

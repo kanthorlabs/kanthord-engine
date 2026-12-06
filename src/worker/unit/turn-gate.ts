@@ -41,6 +41,7 @@ import {
   operationsOf,
   quitOperations,
   readStatus,
+  removeGitLocks,
   softReset,
   stageWork,
   symbolicHead,
@@ -203,6 +204,7 @@ export async function checkpointGate(
   turn: CheckpointTurn,
 ): Promise<boolean> {
   assert.ok(isCommitMessage(turn.message));
+  for (const checkout of state.checkouts) removeGitLocks(checkout.directory);
   return runGate(
     state,
     {
