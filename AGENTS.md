@@ -21,8 +21,7 @@ document.
   downloaded tool to it.
 - Run `pnpm run verify` before handoff. Report each failure and each check
   that did not run.
-- Run one test file with
-  `PATH="$(node scripts/test-path.mjs)" node --test --test-timeout=60000 <file>`.
+- Run one test file with `pnpm --silent run test:files <file>`.
 - Run `pnpm run test:e2e:jwt` after an authentication change. See
   [JWT acceptance checks](docs/testing.md).
 

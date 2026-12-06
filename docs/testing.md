@@ -65,3 +65,15 @@ The test image is the KanthorD image plus the package `bubblewrap`, so that the 
 Then run `KANTHORD_TEST_CONTAINER_IMAGE=localhost/kanthord-dev-bwrap pnpm run test:container`.
 
 The probe case starts a container with the run arguments of a slot and runs the start probe of the tool sandbox in it. On rootless Podman, the probe must pass. On Docker and on rootful Podman, the probe must fail. The test log shows the result in the line `tool sandbox probe on <runtime>, rootless <true|false>: <result>`.
+
+## Test commands
+
+Every `node --test` command of the engine passes `--test-force-exit`: `test:files`, `test:container` and the run of [health.mjs](../scripts/health.mjs). A test file whose test leaves a live handle, for example a child process, ends at the end of its tests. A test file whose stop never settles still fails at the test timeout.
+
+Each of these commands also passes `--import=./scripts/test-stdout.mjs`. In a test file process, [test-stdout.mjs](../scripts/test-stdout.mjs) makes stdout blocking. Without it, the forced exit can drop the test events that wait in the stdout pipe, and the run reports fewer tests with exit `0` ([nodejs/node#64833](https://github.com/nodejs/node/issues/64833)). The `--import` path is relative to the working directory. A worker thread with a file entry also loads the module, so a test that changes the working directory must not start a worker thread with a file entry.
+
+`--test-force-exit` has three limits:
+
+- An uncaught error or an unhandled rejection after the last test of a file does not fail the file.
+- A child process that a test leaks stays alive after the file ends.
+- A leaked child process that inherits the stdout of the test file keeps the run alive until the child ends. The runner waits for the end of the stdout pipe of the file.

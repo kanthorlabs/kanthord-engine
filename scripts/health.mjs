@@ -190,6 +190,8 @@ function runCoverage(root) {
         "--test",
         `--test-concurrency=${TEST_CONCURRENCY}`,
         `--test-timeout=${TEST_TIMEOUT}`,
+        "--test-force-exit",
+        "--import=./scripts/test-stdout.mjs",
         "--experimental-test-coverage",
         "--test-reporter=lcov",
         `--test-reporter-destination=${destination}`,
