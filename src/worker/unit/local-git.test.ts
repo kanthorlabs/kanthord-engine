@@ -35,6 +35,7 @@ import {
   ChangeStatus,
   checkoutDetached,
   conflictMarkerFiles,
+  containsCommit,
   deadlineEnded,
   discardChanges,
   excludeUntracked,
@@ -47,6 +48,7 @@ import {
   matchOriginHead,
   mergeBase,
   normaliseGitState,
+  refCommit,
   removeBranches,
   roundPatch,
   scrubTree,
@@ -1137,6 +1139,48 @@ test("a git call that its parent context aborts keeps the abort error, not Deadl
       !(error instanceof DeadlineExceeded) && !deadlineEnded(error),
   );
   assert.equal(existsSync(marker), false);
+});
+
+function noMatchOnInterruptGit(bin: string): NodeJS.ProcessEnv {
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh\nsleep 30 &\ntrap 'kill $!; exit 1' INT\nwait\n`,
+  );
+  chmodSync(join(bin, "git"), EXECUTABLE_MODE);
+  return { ...env, PATH: `${bin}:${env.PATH}` };
+}
+
+test("regression: an ancestor check whose git exits 1 after the deadline kill rejects with DeadlineExceeded, not no match", async (t) => {
+  await assert.rejects(
+    containsCommit(
+      noMatchOnInterruptGit(temporary(t)),
+      temporary(t),
+      "a".repeat(40),
+      background,
+      PARENT_DEADLINE_MS,
+    ),
+    DeadlineExceeded,
+  );
+});
+
+test("regression: a ref check whose git exits 1 after the parent abort kill rejects with the abort error, not no match", async (t) => {
+  const parent = new CancellationContext(
+    background,
+    Date.now() + PARENT_DEADLINE_MS,
+  );
+  await assert.rejects(
+    refCommit(
+      {
+        env: noMatchOnInterruptGit(temporary(t)),
+        directory: temporary(t),
+        context: parent,
+        deadlineMs: LONG_DEADLINE_MS,
+      },
+      "refs/heads/main",
+    ),
+    (error: unknown) =>
+      !(error instanceof DeadlineExceeded) && !deadlineEnded(error),
+  );
 });
 
 interface ReachedDeadline {

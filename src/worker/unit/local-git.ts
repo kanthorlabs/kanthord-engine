@@ -372,7 +372,8 @@ async function runMatch(
     deadlineMs,
     (error, result) => {
       observed.exitCode = result.exitCode;
-      if (result.exitCode === EXIT_NO_MATCH) return undefined;
+      if (error === undefined && result.exitCode === EXIT_NO_MATCH)
+        return undefined;
       return failNonzeroExit(error, result);
     },
   );
