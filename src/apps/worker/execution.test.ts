@@ -1,6 +1,6 @@
 import { addAbortListener, once } from "node:events";
 import { type ChildProcess, spawn } from "node:child_process";
-import { setTimeout } from "node:timers/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { writeFile } from "node:fs/promises";
@@ -1234,6 +1234,7 @@ const OPERATION_NOT_PERMITTED = "EPERM";
 const SCRATCH_REMOVAL_ATTEMPTS = 4;
 const SINGLE_ATTEMPT = 1;
 const SCRATCH_PATH_PART = join("worker", "execution");
+const SCRATCH_REMOVAL_OPTIONS = { recursive: true, force: true };
 
 interface ScratchHostRun {
   scratch: string;
@@ -1327,6 +1328,7 @@ function failScratchRemoval(t: TestContext, code: string): ScratchRemoval {
       if (!String(args[0]).includes(SCRATCH_PATH_PART))
         return original(...args);
       removal.attempts += 1;
+      assert.deepEqual(args[1], SCRATCH_REMOVAL_OPTIONS);
       throw Object.assign(new Error(code), { code });
     },
   );
@@ -1353,7 +1355,7 @@ test("regression: a process that left the tree of its bash command and writes in
         ],
         { stdio: "ignore" },
       );
-      while (!existsSync(ready)) await setTimeout(SCRATCH_WRITER_POLL_MS);
+      while (!existsSync(ready)) await delay(SCRATCH_WRITER_POLL_MS);
     });
     assert.equal(existsSync(run.scratch), false);
     assert.equal(removalFailureOf(run), undefined);

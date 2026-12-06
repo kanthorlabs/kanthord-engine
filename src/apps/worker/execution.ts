@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { promises } from "node:fs";
 import { dirname } from "node:path";
-import { setTimeout } from "node:timers/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import type { ToolSandbox } from "../../agent/agent-contract.ts";
 import { CancellationContext, type Context } from "../../kernel/context.ts";
 import { CodedError, Diagnostic } from "../../kernel/errors.ts";
@@ -374,7 +374,7 @@ async function removeDirectory(directory: string): Promise<void> {
       if ((error as NodeJS.ErrnoException).code !== DIRECTORY_NOT_EMPTY)
         throw error;
     }
-    await setTimeout(retry * SCRATCH_RETRY_STEP_MS);
+    await delay(retry * SCRATCH_RETRY_STEP_MS);
   }
   await promises.rm(directory, { recursive: true, force: true });
 }
