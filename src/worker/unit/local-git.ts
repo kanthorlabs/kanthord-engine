@@ -150,10 +150,10 @@ const GIT_OPERATIONS = [
   { state: MERGE_HEAD, quit: ["merge", "--abort"] },
 ] as const;
 
-const failNonzeroExit: NonNullable<SimpleGitOptions["errors"]> = (
-  error,
-  result,
-) =>
+type GitErrors = NonNullable<SimpleGitOptions["errors"]>;
+type GitErrorsOf = (signal: AbortSignal) => GitErrors;
+
+const failNonzeroExit: GitErrors = (error, result) =>
   result.exitCode === EXIT_SUCCESS
     ? error
     : (error ?? new Error(`git exited with ${result.exitCode}`));
@@ -324,7 +324,7 @@ async function run(
   args: string[],
   context: Context,
   deadlineMs: number,
-  errors: SimpleGitOptions["errors"] = failNonzeroExit,
+  errorsOf: GitErrorsOf = () => failNonzeroExit,
 ): Promise<string> {
   assert.ok(directory);
   if (deadlineMs <= EXPIRED) throw new DeadlineExceeded();
@@ -340,7 +340,7 @@ async function run(
       abort: bounded.signal,
       timeout: { block: deadlineMs },
       unsafe: GIT_UNSAFE_OPTIONS,
-      errors,
+      errors: errorsOf(bounded.signal),
     })
       .env(gitEnvironment(env))
       .raw(args);
@@ -354,6 +354,10 @@ async function run(
   } finally {
     bounded.cancel();
   }
+}
+
+function gitKilled(error: unknown, signal: AbortSignal): boolean {
+  return error instanceof GitPluginError || signal.aborted;
 }
 
 async function runMatch(
@@ -370,9 +374,10 @@ async function runMatch(
     args,
     context,
     deadlineMs,
-    (error, result) => {
+    (signal) => (error, result) => {
       observed.exitCode = result.exitCode;
-      if (result.exitCode === EXIT_NO_MATCH) return undefined;
+      if (result.exitCode === EXIT_NO_MATCH && !gitKilled(error, signal))
+        return undefined;
       return failNonzeroExit(error, result);
     },
   );
