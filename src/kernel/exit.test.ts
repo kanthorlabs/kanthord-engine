@@ -6,6 +6,7 @@ const MODULE = JSON.stringify(new URL("./exit.ts", import.meta.url).href);
 const BOUND_MS = 10000;
 const EXIT_CODE = 7;
 const EXIT_MARKER = "exit-listener-ran";
+const NO_OUTPUT = "";
 const FORCED_SIGNAL = "SIGKILL";
 const STRESS_ALLOCATION = [
   "--stress-concurrent-allocation",
@@ -42,4 +43,18 @@ test("forceExit ends the process with SIGKILL when execve fails", () => {
   );
   assert.equal(result.error, undefined);
   assert.equal(result.signal, FORCED_SIGNAL);
+});
+
+test("forceExit ends the process with SIGKILL and no abort when the shell is not executable", () => {
+  const result = runChild(
+    `import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    fs.accessSync = () => { throw Object.assign(new Error("no shell"), { code: "ENOENT" }); };
+    syncBuiltinESMExports();
+    const { forceExit } = await import(${MODULE});
+    forceExit(${EXIT_CODE});`,
+  );
+  assert.equal(result.error, undefined);
+  assert.equal(result.signal, FORCED_SIGNAL);
+  assert.equal(result.stderr, NO_OUTPUT);
 });

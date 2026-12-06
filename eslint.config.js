@@ -1251,6 +1251,27 @@ export default tseslint.config(
     },
   },
   {
+    files: ["src/**/*.ts"],
+    ignores: [
+      "**/*.test.ts",
+      "**/*.linux-test.ts",
+      "**/*test-support.ts",
+      "**/__fixtures__/**",
+      "src/kernel/exit.ts",
+    ],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        {
+          object: "process",
+          property: "exit",
+          message:
+            "Call forceExit of src/kernel/exit.ts. process.exit can deadlock in the Node platform shutdown.",
+        },
+      ],
+    },
+  },
+  {
     files: workerFiles,
     ignores: [workerWrapperEntry, workerThreadEntry, workerSlotEntry],
     rules: {
