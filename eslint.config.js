@@ -330,6 +330,9 @@ const noInlineObjectTypeFiles = [
   "scripts/evaluation/shared/evaluation.mjs",
   "scripts/evaluation/agent/evaluation.mjs",
   "scripts/evaluation/worker/evaluation.mjs",
+  "src/kernel/exit.ts",
+  "src/kernel/fatal.ts",
+  "scripts/test-stdout.mjs",
 ];
 
 export const kanthordPlugin = {
@@ -1244,6 +1247,27 @@ export default tseslint.config(
         ...syntaxRules,
         ...providerReachBan,
         ...consumerEventBan,
+      ],
+    },
+  },
+  {
+    files: ["src/**/*.ts"],
+    ignores: [
+      "**/*.test.ts",
+      "**/*.linux-test.ts",
+      "**/*test-support.ts",
+      "**/__fixtures__/**",
+      "src/kernel/exit.ts",
+    ],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        {
+          object: "process",
+          property: "exit",
+          message:
+            "Call forceExit of src/kernel/exit.ts. process.exit can deadlock in the Node platform shutdown.",
+        },
       ],
     },
   },

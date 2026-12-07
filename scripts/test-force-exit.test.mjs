@@ -19,6 +19,12 @@ const LOAD_TESTS = 300;
 const LOAD_CONCURRENCY = "--test-concurrency=8";
 const SKIPPED_PER_FILE = 1;
 const FILE_REPORTER = "./scripts/affected-reporter.mjs";
+const TEST_FLAG = "--test";
+const FILE_PROCESS_CONTEXT = "child-v8";
+const STRESS_ALLOCATION = [
+  "--stress-concurrent-allocation",
+  "--max-old-space-size=32",
+];
 const FIXTURE_A = `import test from "node:test";
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
@@ -30,6 +36,12 @@ test("leaves a live child", () => {
 const FIXTURE_B = `import test from "node:test";
 test("never settling stop", (t) => {
   t.after(() => new Promise(() => {}));
+});
+`;
+const FIXTURE_C = `import test from "node:test";
+import { pbkdf2 } from "node:crypto";
+test("leaves thread pool work at the forced exit", () => {
+  pbkdf2("p", "s", 3000000, 32, "sha256", () => {});
 });
 `;
 
@@ -86,7 +98,7 @@ function killSleep(pidFile) {
   }
 }
 
-async function runFixture(source, argumentsList) {
+async function runFixture(source, argumentsList, testContext) {
   const directory = await mkdtemp(join(tmpdir(), "kanthord-force-exit-"));
   directories.push(directory);
   const file = join(directory, "fixture.test.mjs");
@@ -95,6 +107,7 @@ async function runFixture(source, argumentsList) {
   await writeFile(file, source);
   const env = { ...process.env, SLEEP_PID_FILE: sleepPidFile };
   delete env.NODE_TEST_CONTEXT;
+  if (testContext) env.NODE_TEST_CONTEXT = testContext;
   const child = spawn(process.execPath, [...argumentsList, file], {
     env,
     detached: true,
@@ -190,6 +203,19 @@ test("without --test-force-exit a file with a live child process reaches the out
   assert.ok(!argumentsList.includes(FORCE_EXIT));
   const result = await runFixture(FIXTURE_A, argumentsList);
   assert.equal(result.timedOut, true, result.output);
+});
+
+test("regression: a test file process ends at the forced exit while a V8 background allocation waits for a main-thread GC (F17)", async () => {
+  const argumentsList = nodeTestArguments().filter(
+    (argument) => argument !== TEST_FLAG,
+  );
+  const result = await runFixture(
+    FIXTURE_C,
+    [...STRESS_ALLOCATION, ...argumentsList],
+    FILE_PROCESS_CONTEXT,
+  );
+  assert.equal(result.timedOut, false, result.output);
+  assert.equal(result.status, SUCCESS, result.output);
 });
 
 test("a forced exit of many files reports every test and every skipped test", async () => {
