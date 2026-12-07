@@ -236,7 +236,7 @@ suite("steps implement start check", { concurrency: SUITE_CONCURRENCY }, () => {
     const restartHead = (await simpleGit(h.root).revparse(["HEAD"])).trim();
     await h.input.transport.pushNodeBranch(
       h.root,
-      restartBranch,
+      { branch: restartBranch, commit: restartHead },
       background,
       DEADLINE_MS,
       TEST_SSH_ACCESS,

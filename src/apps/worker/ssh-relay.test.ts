@@ -131,7 +131,10 @@ test("a worker pushes and fetches through the relay of a fixture server that hol
   await git(directory, ["commit", "-q", "-m", "node"]);
   await transport.pushNodeBranch(
     directory,
-    claim.node_branch,
+    {
+      branch: claim.node_branch,
+      commit: await git(directory, ["rev-parse", "HEAD"]),
+    },
     background,
     DEADLINE_MS,
     access,

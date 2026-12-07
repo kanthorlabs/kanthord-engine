@@ -130,7 +130,7 @@ suite("connector clone and fetch", { concurrency: SUITE_CONCURRENCY }, () => {
     const pushed = await commit(first, "pushed");
     await pushNodeBranch(
       first,
-      branch,
+      { branch, commit: pushed },
       background,
       DEADLINE_MS,
       LOCAL_GIT_SSH_ACCESS,
@@ -153,11 +153,11 @@ suite("connector clone and fetch", { concurrency: SUITE_CONCURRENCY }, () => {
       pushed,
     );
     await simpleGit(second).reset(["--hard", base]);
-    await commit(second, "conflict");
+    const conflict = await commit(second, "conflict");
     await assert.rejects(
       pushNodeBranch(
         second,
-        branch,
+        { branch, commit: conflict },
         background,
         DEADLINE_MS,
         LOCAL_GIT_SSH_ACCESS,
@@ -481,7 +481,7 @@ test("every git caller rejects a nonzero exit with an empty stderr", async (t) =
   await assert.rejects(
     pushNodeBranch(
       temporary(t),
-      NODE_BRANCH,
+      { branch: NODE_BRANCH, commit: UNKNOWN_COMMIT },
       background,
       DEADLINE_MS,
       LOCAL_GIT_SSH_ACCESS,
@@ -548,7 +548,7 @@ test("a git failure keeps the operation and the stderr without credentials in it
   await assert.rejects(
     pushNodeBranch(
       temporary(t),
-      NODE_BRANCH,
+      { branch: NODE_BRANCH, commit: UNKNOWN_COMMIT },
       background,
       DEADLINE_MS,
       LOCAL_GIT_SSH_ACCESS,
@@ -1891,10 +1891,13 @@ async function pushRuleFixture(t: TestContext) {
       DEADLINE_MS,
       LOCAL_GIT_SSH_ACCESS,
     );
-  const push = () =>
+  const push = async () =>
     pushNodeBranch(
       workspace,
-      branch,
+      {
+        branch,
+        commit: (await simpleGit(workspace).revparse(["HEAD"])).trim(),
+      },
       background,
       DEADLINE_MS,
       LOCAL_GIT_SSH_ACCESS,

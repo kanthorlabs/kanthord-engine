@@ -133,14 +133,8 @@ export async function fixture(t: TestContext, sshd: TestSshd) {
     },
     fetchBase: (directory, base, context, deadline, ssh) =>
       connector.fetchBase(directory, base, context, deadline, routed(ssh)),
-    pushNodeBranch: (directory, branch, context, deadline, ssh) =>
-      connector.pushNodeBranch(
-        directory,
-        branch,
-        context,
-        deadline,
-        routed(ssh),
-      ),
+    pushNodeBranch: (directory, push, context, deadline, ssh) =>
+      connector.pushNodeBranch(directory, push, context, deadline, routed(ssh)),
   };
   const auth = await setup.fixture.slotClient(setup.project_id, "general");
   assert.ok(nodeId);

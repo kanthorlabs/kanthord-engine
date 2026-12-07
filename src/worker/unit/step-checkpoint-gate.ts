@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { DeadlineKind } from "./chain.ts";
 import type { Step } from "./chain-host.ts";
 import { nodeUnitOf } from "./release-gate.ts";
+import { pushGatedHeads } from "./step-branch-push.ts";
 import { next } from "./step-support.ts";
 import type { StepsState } from "./steps-implement.ts";
 import {
@@ -44,22 +45,31 @@ export const checkpointGateExit: Step<unknown, "state", never> = {
   },
 };
 
-export const checkpointGateRestore: Step<unknown, "state" | "stop", never> = {
+export const checkpointGateRestore: Step<
+  unknown,
+  "state" | "stop" | "sshAccess",
+  never
+> = {
   id: "checkpoint.gate(restore)",
   deadline: DeadlineKind.Cleanup,
-  reads: ["state", "stop"],
+  reads: ["state", "stop", "sshAccess"],
   writes: [],
   stops: [],
-  note: "aborts the agent; removes each git lock file of each checkout; aborts every MERGE_HEAD; skipped after a turn violation; a violation restores",
-  async run({ state, stop }, scope, io) {
+  note: "aborts the agent; removes each git lock file of each checkout; aborts every MERGE_HEAD; skipped after a turn violation; a violation restores; a failure keeps the last gated heads; moves each node branch to its last gated head and restores the checkout; fence; pushes each moved last gated head with a node commit not on the remote; each failed move, restore or push logs checkpoint failed; throws the gate failure",
+  async run({ state, stop, sshAccess }, scope, io) {
     await state.agent.abort();
-    if (!isTurnViolation(stop.code))
+    if (isTurnViolation(stop.code)) return next(scope);
+    try {
       await checkpointGate(state, {
         message: checkpointMessage(state),
         merge: null,
         context: io.context,
         violationEnd: ViolationEnd.Restore,
       });
+    } catch (error) {
+      await pushGatedHeads({ state, sshAccess }, io);
+      throw error;
+    }
     return next(scope);
   },
 };

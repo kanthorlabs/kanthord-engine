@@ -249,44 +249,48 @@ async function runGate(
       attributes: { [GATE_MODE_ATTRIBUTE]: turn.mode },
     },
     () =>
-      processes.within(async () => {
-        const merges = await gateMerges(state, turn, context);
-        const inspections = await perCheckout(
-          state.checkouts,
-          (checkout, index) =>
-            inspect(state, checkout, before[index]!, {
-              merge: merges[index]!,
-              context,
-            }),
-        );
-        const violation =
-          inspections.find((inspection) => inspection.violation !== null)
-            ?.violation ?? null;
-        if (violation !== null) {
-          violated = violation.code;
-          const detail = await violate(state, before, violation, context);
-          if (turn.violationEnd === ViolationEnd.Restore) return false;
-          throw new ExecutionStop(EndReason.OperationFailed, violation.code, {
-            detail,
-          });
-        }
-        const settled = await perCheckout(state.checkouts, (checkout, index) =>
-          settleCheckout(state, checkout, {
-            before: before[index]!,
-            status: inspections[index]!.status,
-            turn,
-            merge: merges[index]!,
-            context,
-          }),
-        );
-        for (const [index, checkout] of state.checkouts.entries())
-          changedPaths.push(
-            ...prefixedPaths(state, checkout, settled[index]!.paths),
+      processes.within(() =>
+        headsKept(state, before, async () => {
+          const merges = await gateMerges(state, turn, context);
+          const inspections = await perCheckout(
+            state.checkouts,
+            (checkout, index) =>
+              inspect(state, checkout, before[index]!, {
+                merge: merges[index]!,
+                context,
+              }),
           );
-        const changed = settled.some((entry) => entry.changed);
-        removeRootEntries(state);
-        return changed;
-      }),
+          const violation =
+            inspections.find((inspection) => inspection.violation !== null)
+              ?.violation ?? null;
+          if (violation !== null) {
+            violated = violation.code;
+            const detail = await violate(state, before, violation, context);
+            if (turn.violationEnd === ViolationEnd.Restore) return false;
+            throw new ExecutionStop(EndReason.OperationFailed, violation.code, {
+              detail,
+            });
+          }
+          const settled = await perCheckout(
+            state.checkouts,
+            (checkout, index) =>
+              settleCheckout(state, checkout, {
+                before: before[index]!,
+                status: inspections[index]!.status,
+                turn,
+                merge: merges[index]!,
+                context,
+              }),
+          );
+          for (const [index, checkout] of state.checkouts.entries())
+            changedPaths.push(
+              ...prefixedPaths(state, checkout, settled[index]!.paths),
+            );
+          const changed = settled.some((entry) => entry.changed);
+          removeRootEntries(state);
+          return changed;
+        }),
+      ),
     (changed) => ({
       status: SpanStatus.Ok,
       attributes: {
@@ -299,6 +303,20 @@ async function runGate(
     }),
     (error) => gateFailure(violated, processes)(error),
   );
+}
+
+async function headsKept<T>(
+  state: StepsState,
+  before: readonly string[],
+  work: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    for (const [index, checkout] of state.checkouts.entries())
+      checkout.head = before[index]!;
+    throw error;
+  }
 }
 
 function prefixedPaths(

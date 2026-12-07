@@ -115,8 +115,15 @@ async function nodeCommit(
   await symlink(NODE_FILE, join(work, LINK_FILE));
   await git(work, ["add", NODE_FILE, LINK_FILE]);
   await git(work, ["commit", "-q", "-m", "node"]);
-  await pushNodeBranch(work, NODE_BRANCH, background, DEADLINE_MS, ssh);
-  return { work, commit: await git(work, ["rev-parse", "HEAD"]) };
+  const commit = await git(work, ["rev-parse", "HEAD"]);
+  await pushNodeBranch(
+    work,
+    { branch: NODE_BRANCH, commit },
+    background,
+    DEADLINE_MS,
+    ssh,
+  );
+  return { work, commit };
 }
 
 test("the connector reads, clones, fetches and pushes a node branch through the SSH agent", async (t) => {
