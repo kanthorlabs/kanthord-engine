@@ -55,7 +55,7 @@ export const checkpointGateRestore: Step<
   reads: ["state", "stop", "sshAccess"],
   writes: [],
   stops: [],
-  note: "aborts the agent; removes each git lock file of each checkout; aborts every MERGE_HEAD; skipped after a turn violation; a violation restores; a failure keeps the last gated heads; fence; moves each node branch to its last gated head and restores the checkout; pushes each last gated head with a node commit not on the remote; each failed move or push logs checkpoint failed; throws the gate failure",
+  note: "aborts the agent; removes each git lock file of each checkout; aborts every MERGE_HEAD; skipped after a turn violation; a violation restores; a failure keeps the last gated heads; moves each node branch to its last gated head and restores the checkout; fence; pushes each moved last gated head with a node commit not on the remote; each failed move, restore or push logs checkpoint failed; throws the gate failure",
   async run({ state, stop, sshAccess }, scope, io) {
     await state.agent.abort();
     if (isTurnViolation(stop.code)) return next(scope);

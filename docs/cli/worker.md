@@ -388,13 +388,14 @@ HTTP `200` returns the summary fields plus:
   When the checkpoint of a stop fails, the execution pushes the last gated
   head of each checkout: the head after the last passed gate or worker base
   merge of the execution, else the start head. A failed gate in any mode
-  leaves the last gated head unchanged. Before the push, the execution moves
-  the node branch to the last gated head and discards the other work of the
-  checkout. When the branch move fails, the checkout gets no push. The push
-  holds no uncommitted work, no ungated commit and no commit of the failed
-  gate. A checkout gets no push when its last gated head holds no node commit
-  or is the pushed head already. Each failed step logs `checkpoint failed`.
-  The release keeps the `stop`.
+  leaves the last gated head unchanged. First, the execution moves the node
+  branch to the last gated head and discards the other work of the checkout,
+  also when the claim check then answers a revoke. When the branch move
+  fails, the checkout gets no push. The push holds no uncommitted work, no
+  ungated commit and no commit of the failed gate. A checkout gets no push
+  when its last gated head holds no node commit or is the pushed head
+  already. Each failed step logs `checkpoint failed`. The release keeps the
+  `stop`.
   At a budget end in a conflict turn, the worker checks the conflict markers
   once more. When each conflicted file held a marker at the merge, no marker
   is left and `MERGE_HEAD` holds the merged commit, the checkpoint commits the merge as `<commit_type>: merge <base branch>`.

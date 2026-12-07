@@ -48,34 +48,41 @@ function remainingOf(state: StepsState): () => number {
   return () => state.input.claim.expired_at - Date.now();
 }
 
-async function pushNodeBranches(ctx: PushCtx, push: PushRun): Promise<void> {
+async function pushCheckout(
+  ctx: PushCtx,
+  push: PushRun,
+  checkout: NodeCheckout,
+): Promise<void> {
   const { state } = ctx;
   const { host, context, headOf } = push;
   const { workspaces, transport } = host;
   assert.ok(workspaces && transport, "A push needs a worker host.");
-  const remaining = remainingOf(state);
-  await perCheckout(state.checkouts, async (checkout) => {
-    const key = {
-      nodeKey: workspaces.nodeKey(state.input.claim.node_id),
-      nodeBranch: state.nodeBranch,
-      bindingId: checkout.binding_id,
-    };
-    const record = readPushRecord(key);
-    const head = await headOf(checkout, record);
-    if (head === null) return;
-    writePushRecord(key, {
-      confirmed: record?.confirmed ?? null,
-      pending: head,
-    });
-    await transport.pushNodeBranch(
-      checkout.directory,
-      { branch: state.nodeBranch, commit: head },
-      context,
-      remaining(),
-      sshAccessOf(ctx.sshAccess, checkout.binding_id),
-    );
-    writePushRecord(key, { confirmed: head, pending: null });
+  const key = {
+    nodeKey: workspaces.nodeKey(state.input.claim.node_id),
+    nodeBranch: state.nodeBranch,
+    bindingId: checkout.binding_id,
+  };
+  const record = readPushRecord(key);
+  const head = await headOf(checkout, record);
+  if (head === null) return;
+  writePushRecord(key, {
+    confirmed: record?.confirmed ?? null,
+    pending: head,
   });
+  await transport.pushNodeBranch(
+    checkout.directory,
+    { branch: state.nodeBranch, commit: head },
+    context,
+    remainingOf(state)(),
+    sshAccessOf(ctx.sshAccess, checkout.binding_id),
+  );
+  writePushRecord(key, { confirmed: head, pending: null });
+}
+
+async function pushNodeBranches(ctx: PushCtx, push: PushRun): Promise<void> {
+  await perCheckout(ctx.state.checkouts, (checkout) =>
+    pushCheckout(ctx, push, checkout),
+  );
 }
 
 function checkoutHead(state: StepsState, context: Context): PushedHead {
@@ -136,14 +143,13 @@ async function movedToGatedHead(
   return true;
 }
 
-function gatedHead(state: StepsState, io: StepIo): PushedHead {
+function gatedHead(state: StepsState, context: Context): PushedHead {
   return async (checkout, record) => {
-    if (!(await movedToGatedHead(state, checkout, io))) return null;
     if (checkout.head === record?.confirmed) return null;
     const base = repositoryOf(state, checkout).strategy.base_branch;
     if (
       await refContains(
-        callOf(state, checkout, io.context),
+        callOf(state, checkout, context),
         `${ORIGIN_REFS}${base}`,
         checkout.head,
       )
@@ -154,16 +160,22 @@ function gatedHead(state: StepsState, io: StepIo): PushedHead {
 }
 
 export async function pushGatedHeads(ctx: PushCtx, io: StepIo): Promise<void> {
-  try {
-    if (!(await io.run.fence(io.context))) return;
-    await pushNodeBranches(ctx, {
-      host: io.host,
-      context: io.context,
-      headOf: gatedHead(ctx.state, io),
-    });
-  } catch (error) {
-    await logCheckpointFailed(io.run, error);
-  }
+  const { state } = ctx;
+  const moved = await perCheckout(state.checkouts, (checkout) =>
+    movedToGatedHead(state, checkout, io),
+  );
+  if (!(await io.run.fence(io.context))) return;
+  const push = {
+    host: io.host,
+    context: io.context,
+    headOf: gatedHead(state, io.context),
+  };
+  await perCheckout(state.checkouts, async (checkout, index) => {
+    if (!moved[index]) return;
+    await pushCheckout(ctx, push, checkout).catch((error: unknown) =>
+      logCheckpointFailed(io.run, error),
+    );
+  });
 }
 
 export const branchPush: Step<unknown, "state" | "sshAccess", never> = {

@@ -14,6 +14,7 @@ import { SUITE_CONCURRENCY } from "../../kernel/test-support.ts";
 import {
   appendFileSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
@@ -501,10 +502,11 @@ suite("steps implement release", { concurrency: SUITE_CONCURRENCY }, () => {
     );
   });
 
-  test("a failed stop checkpoint after an ungated commit pushes the last gated head and never the ungated commit", async (t) => {
+  test("a failed stop checkpoint after an ungated commit pushes the last gated head, never the ungated commit, and logs the failed restore", async (t) => {
     const gated = task("gated", "false");
     const h = await fixture(t, [gated, task("stopped", "false")], []);
     recordReleases(h);
+    const failures = loggedFailures(t, h);
     let head = "";
     const runner = gatedRunner(gated, async (state) => {
       const checkout = state.checkouts[0]!;
@@ -526,21 +528,58 @@ suite("steps implement release", { concurrency: SUITE_CONCURRENCY }, () => {
       { kind: "released", furtherWork: true, stop: OPERATION_STOP },
     );
     assert.equal(await remoteHead(h.bares[0]!, h.nodeBranch), head);
+    assert.equal(failures().length, TWO_CHECKPOINT_FAILURES);
   });
 
-  const ONE_PUSH_FAILURE = 1;
-  const ONE_HEAD = 1;
   const NO_BRANCH = "";
   const TWO_CHECKPOINT_FAILURES = 2;
+  const THREE_CHECKPOINT_FAILURES = 3;
+  const TWO_PUSH_FAILURES = 2;
   const PUSH_FAILURE = "push failed";
+  const UNGATED_HEADER = "feat: ungated";
+
+  function loggedFailures(
+    t: test.TestContext,
+    h: Awaited<ReturnType<typeof fixture>>,
+  ): () => string[] {
+    const events = t.mock.method(h.run, "log");
+    return () =>
+      events.mock.calls
+        .filter((call) => call.arguments[0] === CHECKPOINT_FAILED)
+        .map((call) => String(call.arguments[1].reason));
+  }
 
   function refusedRunner(gated: TaskContent, heads: string[]): TaskRunner {
     return gatedRunner(gated, async (state) => {
-      const checkout = state.checkouts[0]!;
-      heads.push(checkout.head);
-      writeFileSync(join(checkout.directory, PARTIAL_WORK), PARTIAL_WORK);
-      refuseCommits(checkout.directory);
+      for (const checkout of state.checkouts) {
+        heads.push(checkout.head);
+        writeFileSync(join(checkout.directory, PARTIAL_WORK), PARTIAL_WORK);
+        refuseCommits(checkout.directory);
+      }
     });
+  }
+
+  async function ungatedCommit(state: StepsState): Promise<string> {
+    const checkout = state.checkouts[0]!;
+    writeFileSync(join(checkout.directory, PARTIAL_WORK), PARTIAL_WORK);
+    const head = await commitWork(
+      state.input.env,
+      checkout.directory,
+      UNGATED_HEADER,
+      background,
+      COMMIT_DEADLINE_MS,
+    );
+    assert.ok(head);
+    return head;
+  }
+
+  function failingPushes(h: Awaited<ReturnType<typeof fixture>>): void {
+    h.input.transport = {
+      ...transport,
+      pushNodeBranch: async () => {
+        throw new Error(PUSH_FAILURE);
+      },
+    };
   }
 
   function countedPushes(h: Awaited<ReturnType<typeof fixture>>) {
@@ -642,17 +681,18 @@ suite("steps implement release", { concurrency: SUITE_CONCURRENCY }, () => {
     assert.deepEqual(pushes, []);
   });
 
-  test("a failed fallback push logs checkpoint failed next to the gate failure and releases with the stop", async (t) => {
+  test("each failed fallback push logs checkpoint failed next to the gate failure, and the release keeps the stop", async (t) => {
     const gated = task("gated", "false");
-    const h = await fixture(t, [gated, task("stopped", "false")], []);
+    const h = await fixture(
+      t,
+      [gated, task("stopped", "false")],
+      [],
+      undefined,
+      TWO_BINDINGS,
+    );
     const bodies = recordReleases(h);
-    h.input.transport = {
-      ...transport,
-      pushNodeBranch: async () => {
-        throw new Error(PUSH_FAILURE);
-      },
-    };
-    const events = t.mock.method(h.run, "log");
+    failingPushes(h);
+    const failures = loggedFailures(t, h);
     assert.deepEqual(
       await executionBoundary(h.run, () =>
         runStepsImplement(h, refusedRunner(gated, [])),
@@ -660,41 +700,142 @@ suite("steps implement release", { concurrency: SUITE_CONCURRENCY }, () => {
       { kind: "released", furtherWork: true, stop: OPERATION_STOP },
     );
     assert.deepEqual(bodies, [{ further_work: true, stop: OPERATION_STOP }]);
-    const reasons = events.mock.calls
-      .filter((call) => call.arguments[0] === CHECKPOINT_FAILED)
-      .map((call) => String(call.arguments[1].reason));
-    assert.equal(reasons.length, TWO_CHECKPOINT_FAILURES);
+    const reasons = failures();
+    assert.equal(reasons.length, THREE_CHECKPOINT_FAILURES);
     assert.equal(
       reasons.filter((reason) => reason.includes(PUSH_FAILURE)).length,
-      ONE_PUSH_FAILURE,
+      TWO_PUSH_FAILURES,
     );
   });
 
-  test("a failed stop checkpoint makes no push call for a last gated head that the push record confirms", async (t) => {
+  test("a failed branch move skips the push of its checkout and logs checkpoint failed", async (t) => {
     const gated = task("gated", "false");
     const h = await fixture(t, [gated, task("stopped", "false")], []);
     recordReleases(h);
     const pushes = countedPushes(h);
-    const heads: string[] = [];
-    const refused = refusedRunner(gated, heads);
-    const runner: TaskRunner = async (state, unit, instruction) => {
-      if (unit.id !== gated.id)
-        writePushRecord(
-          {
-            nodeKey: h.input.workspaces.nodeKey(h.input.claim.node_id),
-            nodeBranch: h.nodeBranch,
-            bindingId: state.checkouts[0]!.binding_id,
-          },
-          { confirmed: state.checkouts[0]!.head, pending: null },
-        );
-      return refused(state, unit, instruction);
-    };
+    const failures = loggedFailures(t, h);
+    const runner = gatedRunner(gated, async (state) => {
+      const checkout = state.checkouts[0]!;
+      writeFileSync(join(checkout.directory, PARTIAL_WORK), PARTIAL_WORK);
+      mkdirSync(
+        join(
+          checkout.directory,
+          ".git",
+          "refs",
+          "heads",
+          `${h.nodeBranch}.lock`,
+        ),
+        { recursive: true },
+      );
+    });
     assert.deepEqual(
       await executionBoundary(h.run, () => runStepsImplement(h, runner)),
       { kind: "released", furtherWork: true, stop: OPERATION_STOP },
     );
-    assert.equal(heads.length, ONE_HEAD);
     assert.deepEqual(pushes, []);
+    assert.equal(failures().length, TWO_CHECKPOINT_FAILURES);
+  });
+
+  test("a failed fallback push keeps the tree at the last gated head on the node branch with no ungated work", async (t) => {
+    const gated = task("gated", "false");
+    const h = await fixture(t, [gated, task("stopped", "false")], []);
+    recordReleases(h);
+    failingPushes(h);
+    let head = "";
+    const runner = gatedRunner(gated, async (state) => {
+      const checkout = state.checkouts[0]!;
+      head = checkout.head;
+      await ungatedCommit(state);
+      refuseCommits(checkout.directory);
+    });
+    assert.deepEqual(
+      await executionBoundary(h.run, () => runStepsImplement(h, runner)),
+      { kind: "released", furtherWork: true, stop: OPERATION_STOP },
+    );
+    const kept = simpleGit(releasedRoot(h));
+    assert.equal(
+      (await kept.raw(["symbolic-ref", "HEAD"])).trim(),
+      `refs/heads/${h.nodeBranch}`,
+    );
+    assert.equal((await kept.revparse(["HEAD"])).trim(), head);
+    assert.equal((await kept.status()).isClean(), true);
+    assert.equal(existsSync(join(releasedRoot(h), PARTIAL_WORK)), false);
+  });
+
+  test("regression: a revoke answer after a failed stop checkpoint still moves the node branch, so the next execution starts at the last gated head and never pushes the ungated commit", async (t) => {
+    const gated = task("gated", "false");
+    const h = await fixture(t, [gated, task("stopped", "false")], []);
+    recordReleases(h);
+    failingPushes(h);
+    let head = "";
+    await executionBoundary(h.run, () =>
+      runStepsImplement(
+        h,
+        gatedRunner(gated, async (state) => {
+          head = state.checkouts[0]!.head;
+        }),
+      ),
+    );
+    const state = dirname(h.input.workspaces.root);
+    const revoked = await nextExecution(t, h, [], state);
+    recordReleases(revoked);
+    t.mock.method(revoked.run, "fence", async () => false);
+    let ungated = "";
+    await executionBoundary(revoked.run, () =>
+      runStepsImplement(revoked, async (stepState) => {
+        const checkout = stepState.checkouts[0]!;
+        ungated = await ungatedCommit(stepState);
+        writeFileSync(join(checkout.directory, ".git", "index"), CORRUPT_INDEX);
+        throw new ExecutionStop(EndReason.OperationFailed, STOP_CODE);
+      }),
+    );
+    const last = await nextExecution(t, h, [], state);
+    recordReleases(last);
+    assert.equal(last.checkouts[0]!.head, head);
+    await executionBoundary(last.run, () =>
+      runStepsImplement(last, async () => {
+        throw new ExecutionStop(EndReason.OperationFailed, STOP_CODE);
+      }),
+    );
+    const remote = await remoteHead(h.bare, h.nodeBranch);
+    assert.equal(remote, head);
+    assert.notEqual(remote, ungated);
+  });
+
+  test("a failed stop checkpoint makes no push call for a last gated head that the push record confirms, and still moves the node branch off the ungated commit", async (t) => {
+    const gated = task("gated", "false");
+    const h = await fixture(t, [gated, task("stopped", "false")], []);
+    recordReleases(h);
+    const pushes = countedPushes(h);
+    let head = "";
+    const runner = gatedRunner(gated, async (state) => {
+      const checkout = state.checkouts[0]!;
+      head = checkout.head;
+      writePushRecord(
+        {
+          nodeKey: h.input.workspaces.nodeKey(h.input.claim.node_id),
+          nodeBranch: h.nodeBranch,
+          bindingId: checkout.binding_id,
+        },
+        { confirmed: head, pending: null },
+      );
+      await ungatedCommit(state);
+      writeFileSync(join(checkout.directory, ".git", "index"), CORRUPT_INDEX);
+    });
+    assert.deepEqual(
+      await executionBoundary(h.run, () => runStepsImplement(h, runner)),
+      { kind: "released", furtherWork: true, stop: OPERATION_STOP },
+    );
+    assert.deepEqual(pushes, []);
+    assert.equal(
+      (
+        await simpleGit(releasedRoot(h)).raw([
+          "rev-parse",
+          `refs/heads/${h.nodeBranch}`,
+        ])
+      ).trim(),
+      head,
+    );
   });
 
   test("a revoked stop writes no checkpoint, pushes nothing and releases nothing", async (t) => {
