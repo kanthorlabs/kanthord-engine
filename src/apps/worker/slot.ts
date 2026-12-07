@@ -4,6 +4,7 @@ import { performance } from "node:perf_hooks";
 import type { Readable, Writable } from "node:stream";
 import { MessageChannel, type Worker } from "node:worker_threads";
 import { Diagnostic, diagnostic, diagnosticRows } from "../../kernel/errors.ts";
+import { forceExit } from "../../kernel/exit.ts";
 import { LogDestination } from "../../kernel/log.ts";
 import { BindingEntryState } from "../../worker/contract.ts";
 import { isObject, isString } from "../../kernel/values.ts";
@@ -68,6 +69,13 @@ function presentPlaces(places: ToolSandbox): ToolSandbox {
     ),
     addedPlaces: places.addedPlaces.filter((place) => existsSync(place)),
   };
+}
+
+function flushTimeout(): Diagnostic {
+  return new Diagnostic(
+    "worker.slot.flush_timeout",
+    "slot: the frame output did not drain before the flush deadline.",
+  );
 }
 
 function initAbsent(): Diagnostic {
@@ -229,12 +237,12 @@ export class SlotSession {
   }
 }
 
-function flush(frames: Writable): Promise<void> {
+function flush(frames: Writable): Promise<boolean> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, FLUSH_DEADLINE_MS);
+    const timer = setTimeout(() => resolve(false), FLUSH_DEADLINE_MS);
     frames.end(() => {
       clearTimeout(timer);
-      resolve();
+      resolve(true);
     });
   });
 }
@@ -243,7 +251,7 @@ export async function runSlot(
   overrides: Partial<SlotOptions> = {},
 ): Promise<number> {
   const frames = createWriteStream("", { fd: FRAME_DESCRIPTOR });
-  const session = new SlotSession({
+  const options: SlotOptions = {
     input: process.stdin,
     frames,
     output: process.stderr,
@@ -253,9 +261,14 @@ export async function runSlot(
     frameDeadlineMs: FRAME_DEADLINE_MS,
     stopDeadlineMs: STOP_DEADLINE_MS,
     ...overrides,
-  });
+  };
+  const session = new SlotSession(options);
   for (const signal of STOP_SIGNALS) process.on(signal, () => session.stop());
   const code = await session.start();
-  await flush(frames);
+  if (!(await flush(frames))) {
+    const error = flushTimeout();
+    options.output.write(`${diagnostic(error)}\n${diagnosticRows(error)}`);
+    forceExit(code);
+  }
   return code;
 }
