@@ -158,6 +158,10 @@ const IDENTITY = [
 ];
 const RESTORE = ["checkout", "reset", "clean", STATUS];
 const INDEX_LOCK = "index.lock";
+const SLOW_FILTER = "slow";
+const SLOW_ATTRIBUTES = "slow-attributes";
+const SLOW_FILTER_SECONDS = 30;
+const TOOL_TIMEOUT_SECONDS = 1;
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
@@ -627,6 +631,27 @@ suite("turn gate", { concurrency: SUITE_CONCURRENCY }, () => {
     await assertAtBefore(h, before);
   });
 
+  test("regression: a wall time end in a conflict turn with markers left and an index lock aborts the merge in the checkpoint and pushes the head before the merge", async (t) => {
+    const h = await conflictFixture(t, [fauxAssistantMessage("unresolved")]);
+    await fetchBase(h);
+    const before = h.checkouts[0]!.head;
+    endWallTimeAfterTurn(h);
+    const instruct = h.agent.instruct.bind(h.agent);
+    h.agent.instruct = async (work, text, template) => {
+      await instruct(work, text, template);
+      writeFileSync(join(h.root, ".git", INDEX_LOCK), "");
+    };
+    const bodies = recordReleases(h);
+    assert.deepEqual(
+      await executionBoundary(h.run, () => runStepsImplement(h)),
+      { kind: "released", furtherWork: true, stop: BUDGET_END_STOP },
+    );
+    assert.deepEqual(bodies, [{ further_work: true, stop: BUDGET_END_STOP }]);
+    assert.equal(existsSync(gitPath(h, "MERGE_HEAD")), false);
+    assert.equal(existsSync(gitPath(h, INDEX_LOCK)), false);
+    await assertAtBefore(h, before);
+  });
+
   test("a wall time end after the agent aborts the merge commits nothing in the checkpoint", async (t) => {
     const h = await conflictFixture(t, [
       bash("git merge --abort"),
@@ -693,6 +718,40 @@ suite("turn gate", { concurrency: SUITE_CONCURRENCY }, () => {
     assert.equal(end.stop?.reason, EndReason.HumanPaused);
     assert.equal(
       await simpleGit(h.bare).show([`refs/heads/${h.nodeBranch}:${WORK_FILE}`]),
+      WORK_FILE,
+    );
+  });
+
+  test("regression: a bash tool timeout that kills an agent git and leaves its index lock still lets the write gate commit the turn", async (t) => {
+    const current = task("killed", `test -f ${WORK_FILE}`);
+    const h = await fixture(
+      t,
+      [current],
+      [
+        fauxAssistantMessage(
+          fauxToolCall("bash", {
+            command: `printf ${WORK_FILE} > ${WORK_FILE} && printf '* filter=${SLOW_FILTER}\\n' > .git/${SLOW_ATTRIBUTES} && git -c core.attributesFile=.git/${SLOW_ATTRIBUTES} -c filter.${SLOW_FILTER}.clean="sleep ${SLOW_FILTER_SECONDS}; cat" add ${WORK_FILE}`,
+            timeout: TOOL_TIMEOUT_SECONDS,
+          }),
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage("timed out"),
+      ],
+    );
+    let lockedAfterTurn = false;
+    const prompt = h.agent.prompt.bind(h.agent);
+    h.agent.prompt = async (work) => {
+      await prompt(work);
+      lockedAfterTurn = existsSync(join(h.root, ".git", INDEX_LOCK));
+    };
+    assert.deepEqual(await runTask(h, current), {
+      kind: TaskResultKind.Complete,
+      committed: true,
+    });
+    assert.equal(lockedAfterTurn, true);
+    assert.equal(existsSync(join(h.root, ".git", INDEX_LOCK)), false);
+    assert.equal(
+      await simpleGit(h.root).show([`HEAD:${WORK_FILE}`]),
       WORK_FILE,
     );
   });
@@ -874,6 +933,30 @@ suite("turn gate", { concurrency: SUITE_CONCURRENCY }, () => {
       .slice(1);
     assert.deepEqual(parents, [before, base]);
     assert.equal(h.checkouts[0]!.head, await headOf(h.root));
+  });
+
+  test("regression: a conflict turn that leaves an index lock still lets the conflict gate conclude the merge", async (t) => {
+    const h = await conflictFixture(t, [
+      write("file", RESOLVED),
+      fauxAssistantMessage(RESOLVED),
+    ]);
+    await fetchBase(h);
+    const before = h.checkouts[0]!.head;
+    const base = await headOf(h.root, "origin/main");
+    const instruct = h.agent.instruct.bind(h.agent);
+    h.agent.instruct = async (work, text, template) => {
+      await instruct(work, text, template);
+      writeFileSync(join(h.root, ".git", INDEX_LOCK), "");
+    };
+    assert.equal(await refreshAtClaim(h), RefreshResult.Merged);
+    const parents = (
+      await simpleGit(h.root).raw(["rev-list", "--parents", "-n", "1", "HEAD"])
+    )
+      .trim()
+      .split(" ")
+      .slice(1);
+    assert.deepEqual(parents, [before, base]);
+    assert.equal(existsSync(join(h.root, ".git", INDEX_LOCK)), false);
   });
 
   test("a conflict turn that also merges a third commit stops with foreign_merge and leaves the node ref at before", async (t) => {
@@ -1336,6 +1419,28 @@ suite("turn gate", { concurrency: SUITE_CONCURRENCY }, () => {
       ).trim(),
       h.nodeBranch,
     );
+  });
+
+  test("regression: an index lock in the second checkout still lets the write gate commit the turn in that checkout", async (t) => {
+    const h = await fixture(t, [], [], undefined, ["first", "second"]);
+    const [first, second] = h.checkouts;
+    assert.ok(first && second);
+    const before = [first.head, second.head];
+    t.mock.method(h.agent, "prompt", async () => {
+      writeFileSync(join(second.directory, WORK_FILE), WORK_FILE);
+      writeFileSync(join(second.directory, ".git", INDEX_LOCK), "");
+    });
+    const gated = gatedAgent(h, GATE_MESSAGE);
+    await gated.prompt(EMPTY_PROMPT);
+    assert.equal(gated.changed(), true);
+    assert.equal(await headOf(first.directory), before[0]);
+    assert.notEqual(second.head, before[1]);
+    assert.equal(await headOf(second.directory), second.head);
+    assert.equal(
+      await simpleGit(second.directory).show([`HEAD:${WORK_FILE}`]),
+      WORK_FILE,
+    );
+    assert.equal(existsSync(join(second.directory, ".git", INDEX_LOCK)), false);
   });
 
   test("a branch switch names the full refs in the branch_changed detail", async (t) => {
