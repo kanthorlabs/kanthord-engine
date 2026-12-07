@@ -12,6 +12,7 @@ import {
   cancelled,
   type Context,
   ContextCancelled,
+  DeadlineExceeded,
 } from "../../kernel/context.ts";
 import { createIdentity } from "../../kernel/identity.ts";
 import { stopAfter } from "../../kernel/test-support.ts";
@@ -1034,6 +1035,35 @@ test("a step that a budget end cancels writes the outcome budget_end with no err
   assert.equal(statusOf("cancelled"), SpanStatus.Ok);
   assert.equal(statusOf("stopped"), SpanStatus.Error);
 });
+
+const CLAIM_ENDS = [
+  ["at the claim expiry", true],
+  ["before the claim expiry timer fires", false],
+] as const;
+
+for (const [when, expired] of CLAIM_ENDS)
+  test(`regression: a step that throws DeadlineExceeded ${when} in an exhausted budget writes the outcome stop, as the operation_failed end`, async (t) => {
+    const h = harness(t);
+    const built = stoppable(
+      h,
+      contextStepOf(h, "work", {
+        call: async () => {
+          h.io.budget.wallDeadlineReached();
+          if (expired) h.io.run.operationContext.cancel(new DeadlineExceeded());
+          throw new DeadlineExceeded();
+        },
+      }),
+    ).build();
+    await executionBoundary(h.io.run, () =>
+      runChain(built, { seed: h.seed }, h.io),
+    );
+    const { stop } = h.releases[0] as { stop: { reason: string } };
+    assert.equal(stop.reason, EndReason.OperationFailed);
+    assert.deepEqual(stepSpanOutcomes(h.records).slice(0, 2), [
+      ["prepare", FrameOutcome.Next],
+      ["work", FrameOutcome.Stop],
+    ]);
+  });
 
 test("a build rejects two parallel branches that write one key", (t) => {
   const h = harness(t);

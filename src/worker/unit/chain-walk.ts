@@ -1,8 +1,4 @@
-import {
-  CancellationContext,
-  ContextCancelled,
-  DeadlineExceeded,
-} from "../../kernel/context.ts";
+import { CancellationContext, ContextCancelled } from "../../kernel/context.ts";
 import { SpanStatus } from "../../tracking/contract.ts";
 import {
   type ChainFrame,
@@ -68,17 +64,14 @@ export interface StepSpans {
   cancel: CancellationContext;
 }
 
-function cancelledBy(io: StepSpans, error: unknown): boolean {
-  if (error instanceof ContextCancelled || error instanceof DeadlineExceeded)
-    return true;
-  const { signal } = io.cancel;
-  return signal.aborted && !(signal.reason instanceof ExecutionStop);
+function cancelledByBranch(io: StepSpans): boolean {
+  return io.cancel.signal.reason instanceof ContextCancelled;
 }
 
 function failureOutcomeOf(io: StepSpans, error: unknown): StepOutcome {
   if (error instanceof ExecutionStop || !io.budget.exhausted())
     return FrameOutcome.Stop;
-  return cancelledBy(io, error) ? FrameOutcome.BudgetEnd : FrameOutcome.Stop;
+  return cancelledByBranch(io) ? FrameOutcome.BudgetEnd : FrameOutcome.Stop;
 }
 
 export function withinStep(

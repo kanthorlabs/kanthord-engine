@@ -216,7 +216,7 @@ async function runCommit(
       deadlineMs,
     );
   } catch (error) {
-    if (context.signal.aborted) throw error;
+    if (context.signal.aborted || deadlineEnded(error)) throw error;
     throw new CodedError(GIT_COMMIT_FAILED, "Git commit failed.", {
       cause: error,
     });
@@ -329,8 +329,8 @@ async function run(
   errorsOf: GitErrorsOf = () => failNonzeroExit,
 ): Promise<string> {
   assert.ok(directory);
-  if (deadlineMs <= EXPIRED) throw new DeadlineExceeded();
   context.signal.throwIfAborted();
+  if (deadlineMs <= EXPIRED) throw new DeadlineExceeded();
   const bounded = new CancellationContext(
     context,
     Date.now() + Math.ceil(deadlineMs),
@@ -349,10 +349,8 @@ async function run(
         .raw(args),
     );
   } catch (error) {
-    if (
-      !context.signal.aborted &&
-      bounded.signal.reason instanceof DeadlineExceeded
-    )
+    context.signal.throwIfAborted();
+    if (bounded.signal.reason instanceof DeadlineExceeded)
       throw new DeadlineExceeded();
     throw error;
   } finally {
