@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +27,9 @@ const MAIN_PATH = fileURLToPath(new URL("../../main.ts", import.meta.url));
 const SHORT_DEADLINE_MS = 300;
 const LONG_DEADLINE_MS = 60000;
 const DEADLINE_MARGIN_MS = 5000;
+const FLUSH_DEADLINE_MS = 2000;
+const BLOCKING_FRAME_BYTES = 4 * 1024 * 1024;
+const BLOCKING_KEY = "blocking_frame";
 const READY_LINE = "slot test ready at";
 const READY_PATTERN = new RegExp(`${READY_LINE} (\\d+)\\n`);
 const RETURNED_LINE = "slot test returned";
@@ -39,6 +43,7 @@ const CONSOLE_LINE = "stray console line";
 const DIRECT_LINE = "stray direct line";
 const CLIENT_ID = "client_identity_a";
 const SECOND_CLIENT_ID = "client_identity_b";
+const BLOCKING_CLIENT_ID = "client_identity_blocking";
 const PROBE = { call_id: "probe", cancel: true };
 const NO_PLACES = { credentialPlaces: [], addedPlaces: [] };
 const THREAD_SOURCE = `
@@ -49,6 +54,8 @@ writeSync(1, ${JSON.stringify(`${DIRECT_LINE}\n`)});
 const host = (entry) => {
   entry.port.on("message", (message) => entry.port.postMessage({ echo: message }));
   entry.port.postMessage(${JSON.stringify(PROBE)});
+  if (entry.client_id === ${JSON.stringify(BLOCKING_CLIENT_ID)})
+    entry.port.postMessage({ ${BLOCKING_KEY}: "x".repeat(${BLOCKING_FRAME_BYTES}) });
   if (workerData.server_places.credentialPlaces.length)
     entry.port.postMessage({ places: workerData.server_places });
 };
@@ -77,6 +84,10 @@ interface Exit {
   code: number | null;
   stdout: string;
   stderr: string;
+}
+
+interface BlockedExit extends Exit {
+  elapsed: number;
 }
 
 class SlotProcess {
@@ -114,6 +125,14 @@ class SlotProcess {
     while (!this.stdout.includes("\n")) {
       if (this.closed)
         assert.fail(`The slot exited before its first frame: ${this.stderr}`);
+      await new Promise<void>((resolve) => this.waiting.push(resolve));
+    }
+  }
+
+  async stdoutIncludes(text: string): Promise<void> {
+    while (!this.stdout.includes(text)) {
+      if (this.closed)
+        assert.fail(`The slot exited before ${text}: ${this.stderr}`);
       await new Promise<void>((resolve) => this.waiting.push(resolve));
     }
   }
@@ -214,6 +233,29 @@ function cliSlot(t: TestContext): SlotProcess {
   ])
     env[name] = join(root, name);
   return spawnSlot(t, [MAIN_PATH, "serve", "slot"], env);
+}
+
+async function blockedEnd(
+  t: TestContext,
+  end: (instance: SlotProcess) => void,
+): Promise<BlockedExit> {
+  const instance = slot(t, {});
+  instance.send({
+    kind: FrameKind.Init,
+    entries: [entryOf(BLOCKING_CLIENT_ID)],
+    server_places: NO_PLACES,
+  });
+  await instance.stdoutIncludes(BLOCKING_KEY);
+  instance.child.stdout.pause();
+  const exited = once(instance.child, "exit", {
+    signal: AbortSignal.timeout(FLUSH_DEADLINE_MS + DEADLINE_MARGIN_MS),
+  });
+  const ended = Date.now();
+  end(instance);
+  await exited;
+  const elapsed = Date.now() - ended;
+  instance.child.stdout.resume();
+  return { ...(await instance.exited), elapsed };
 }
 
 const EMPTY_INIT: ServerFrame = {
@@ -470,4 +512,30 @@ test("serve slot hands a stop_orders frame to the thread as a stop_orders messag
   const exit = await instance.exited;
   assert.equal(exit.code, THREAD_STOPPED);
   assert.deepEqual(portFrames(exit.stdout)[1]?.message, { orders });
+});
+
+test("regression: serve slot exits 1 at the flush deadline when stdin ends and nothing reads a full fd 3 (F18)", async (t) => {
+  const exit = await blockedEnd(t, (instance) => instance.child.stdin.end());
+  assert.equal(exit.code, SLOT_FAILURE);
+  assert.match(exit.stderr, /worker\.slot\.channel_closed/);
+  assert.match(exit.stderr, /worker\.slot\.flush_timeout/);
+  assert.ok(exit.elapsed >= FLUSH_DEADLINE_MS, String(exit.elapsed));
+});
+
+test("regression: serve slot exits with the thread code at the flush deadline after the stop control when nothing reads a full fd 3 (F18)", async (t) => {
+  const exit = await blockedEnd(t, (instance) =>
+    instance.send({ kind: FrameKind.Control, control: SlotControl.Stop }),
+  );
+  assert.equal(exit.code, THREAD_STOPPED);
+  assert.match(exit.stderr, /worker\.slot\.flush_timeout/);
+  assert.ok(exit.elapsed >= FLUSH_DEADLINE_MS, String(exit.elapsed));
+});
+
+test("regression: serve slot exits with the thread code at the flush deadline after SIGTERM when nothing reads a full fd 3 (F18)", async (t) => {
+  const exit = await blockedEnd(t, (instance) =>
+    instance.child.kill("SIGTERM"),
+  );
+  assert.equal(exit.code, THREAD_STOPPED);
+  assert.match(exit.stderr, /worker\.slot\.flush_timeout/);
+  assert.ok(exit.elapsed >= FLUSH_DEADLINE_MS, String(exit.elapsed));
 });

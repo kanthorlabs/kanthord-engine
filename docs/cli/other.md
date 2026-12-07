@@ -957,6 +957,9 @@ runs it, and help does not list it. It takes no option.
   terminated.
 - When the thread exits, it flushes file descriptor 3 and exits with the exit
   code of the thread.
+- When file descriptor 3 does not drain within 2 s, it writes
+  `worker.slot.flush_timeout` to standard error and ends the process with the
+  same exit code.
 
 It exits `1` with a diagnostic in these cases:
 
