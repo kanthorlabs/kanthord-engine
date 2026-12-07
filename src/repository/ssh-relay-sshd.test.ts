@@ -134,7 +134,10 @@ test("the connector clones, pushes a node branch, fetches and lists through the 
   await git(directory, ["commit", "-q", "-m", "node"]);
   await pushNodeBranch(
     directory,
-    NODE_BRANCH,
+    {
+      branch: NODE_BRANCH,
+      commit: await git(directory, ["rev-parse", "HEAD"]),
+    },
     background,
     DEADLINE_MS,
     h.access,

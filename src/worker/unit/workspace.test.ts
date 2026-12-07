@@ -159,7 +159,7 @@ test("workspace preparation refreshes implement branches and takes review trees 
   const pushed = await commit(first.directory, "pushed");
   await connector.pushNodeBranch(
     first.directory,
-    first.nodeBranch,
+    { branch: first.nodeBranch, commit: pushed },
     background,
     10000,
     LOCAL_GIT_SSH_ACCESS,
@@ -489,7 +489,7 @@ async function restartFixture(t: test.TestContext) {
     });
     await connector.pushNodeBranch(
       prepared.directory,
-      prepared.nodeBranch,
+      { branch: prepared.nodeBranch, commit: head },
       background,
       GIT_DEADLINE_MS,
       LOCAL_GIT_SSH_ACCESS,
@@ -684,7 +684,7 @@ test("a missing remote node branch in one checkout stops with repository.node_br
   for (const checkout of prepared.checkouts) {
     await connector.pushNodeBranch(
       checkout.directory,
-      h.nodeBranch,
+      { branch: h.nodeBranch, commit: checkout.head },
       background,
       10000,
       LOCAL_GIT_SSH_ACCESS,
@@ -1028,16 +1028,16 @@ async function coderFixture(t: test.TestContext) {
     nodeId: string,
     prepared: { directory: string; nodeBranch: string },
   ) => {
+    const head = (
+      await simpleGit(prepared.directory).revparse(["HEAD"])
+    ).trim();
     await connector.pushNodeBranch(
       prepared.directory,
-      prepared.nodeBranch,
+      { branch: prepared.nodeBranch, commit: head },
       background,
       GIT_DEADLINE_MS,
       LOCAL_GIT_SSH_ACCESS,
     );
-    const head = (
-      await simpleGit(prepared.directory).revparse(["HEAD"])
-    ).trim();
     writePushRecord(recordKey(nodeId, prepared.nodeBranch), {
       confirmed: head,
       pending: null,
@@ -1125,10 +1125,10 @@ test("a pool tree with a stale remote-tracking ref of the node branch starts fro
   const h = await coderFixture(t);
   const nodeId = createIdentity("node");
   const first = await h.prepare(nodeId);
-  await h.commit(first.directory, "work", "pushed");
+  const pushed = await h.commit(first.directory, "work", "pushed");
   await connector.pushNodeBranch(
     first.directory,
-    first.nodeBranch,
+    { branch: first.nodeBranch, commit: pushed },
     background,
     GIT_DEADLINE_MS,
     LOCAL_GIT_SSH_ACCESS,
@@ -1263,7 +1263,7 @@ test("a broken or linked push record refuses the preparation and is not followed
   const pushed = await h.commit(first.directory, "work", "pushed");
   await connector.pushNodeBranch(
     first.directory,
-    first.nodeBranch,
+    { branch: first.nodeBranch, commit: pushed },
     background,
     GIT_DEADLINE_MS,
     LOCAL_GIT_SSH_ACCESS,

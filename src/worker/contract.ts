@@ -39,6 +39,7 @@ import {
 } from "../kernel/operation.ts";
 import type {
   CheckoutResult,
+  NodeBranchPush,
   PushRecord,
   SnapshotRefresh,
   SshAccess,
@@ -1346,7 +1347,7 @@ export interface RepositoryTransport {
   ): Promise<string>;
   pushNodeBranch(
     directory: string,
-    branch: string,
+    push: NodeBranchPush,
     context: Context,
     deadlineMs: number,
     ssh: SshAccess,

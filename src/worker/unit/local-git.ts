@@ -500,6 +500,23 @@ export async function containsCommit(
   return matched;
 }
 
+export async function refContains(
+  call: GitCall,
+  ref: string,
+  commit: string,
+): Promise<boolean> {
+  assert.ok(ref && !ref.startsWith("-"));
+  assert.match(commit, /^[a-f0-9]{40,64}$/);
+  const { matched } = await runMatch(
+    call.env,
+    call.directory,
+    ["merge-base", "--is-ancestor", commit, ref],
+    call.context,
+    call.deadlineMs,
+  );
+  return matched;
+}
+
 export async function hasCommit(
   env: NodeJS.ProcessEnv,
   directory: string,

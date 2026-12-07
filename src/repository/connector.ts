@@ -28,6 +28,7 @@ import {
 import { killSpawnedAfterGrace } from "../kernel/kill-grace.ts";
 import {
   type CheckoutResult,
+  type NodeBranchPush,
   type PushRecord,
   RepositoryErrorCode,
   type RepositoryFile,
@@ -668,17 +669,18 @@ export async function fetchBase(
 
 export async function pushNodeBranch(
   directory: string,
-  branch: string,
+  push: NodeBranchPush,
   context: Context,
   deadlineMs: number,
   ssh: SshAccess,
 ): Promise<void> {
-  assert.match(branch, NODE_BRANCH_PATTERN);
+  assert.match(push.branch, NODE_BRANCH_PATTERN);
+  assert.match(push.commit, COMMIT_PATTERN);
   assert.ok(directory !== EMPTY_STRING);
   await withAccess(ssh, context, deadlineMs, (agent, remaining) =>
     runGit(
       directory,
-      ["push", "origin", `refs/heads/${branch}:refs/heads/${branch}`],
+      ["push", "origin", `${push.commit}:refs/heads/${push.branch}`],
       context,
       remaining,
       "push node branch",

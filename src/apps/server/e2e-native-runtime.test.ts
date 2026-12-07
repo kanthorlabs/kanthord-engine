@@ -598,7 +598,7 @@ test(
     await t.test("E07.7 node branch push leaves main unchanged", async () => {
       await transport.pushNodeBranch(
         prepared.directory,
-        x.execution.node_branch,
+        { branch: x.execution.node_branch, commit: head },
         background,
         10000,
         runtimeX.sshAccess.get(repository.binding_id)!,

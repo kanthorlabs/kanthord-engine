@@ -205,17 +205,24 @@ export async function checkpointGate(
 ): Promise<boolean> {
   assert.ok(isCommitMessage(turn.message));
   for (const checkout of state.checkouts) removeGitLocks(checkout.directory);
-  return runGate(
-    state,
-    {
-      mode: GateMode.Checkpoint,
-      message: turn.message,
-      merge: turn.merge,
-      violationEnd: turn.violationEnd,
-    },
-    state.checkouts.map((checkout) => checkout.head),
-    turn.context,
-  );
+  const gated = state.checkouts.map((checkout) => checkout.head);
+  try {
+    return await runGate(
+      state,
+      {
+        mode: GateMode.Checkpoint,
+        message: turn.message,
+        merge: turn.merge,
+        violationEnd: turn.violationEnd,
+      },
+      gated,
+      turn.context,
+    );
+  } catch (error) {
+    for (const [index, checkout] of state.checkouts.entries())
+      checkout.head = gated[index]!;
+    throw error;
+  }
 }
 
 function gateMerges(

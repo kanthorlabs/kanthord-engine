@@ -44,7 +44,7 @@ import type { CommonPorts } from "./foundry-ports.ts";
 import { phaseSpan } from "./method-telemetry.ts";
 import { EndPhase, Phase, type SpanEnd } from "./telemetry.ts";
 
-const CHECKPOINT_FAILED = "checkpoint failed";
+export const CHECKPOINT_FAILED = "checkpoint failed";
 const RELEASE_STOP_STEP = { id: "execution.release(stop)" } as const;
 const stopPhases = new WeakMap<ExecutionRun, string>();
 const FIRST_PHASE = 0;

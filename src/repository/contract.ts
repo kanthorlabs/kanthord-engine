@@ -87,6 +87,10 @@ export const pushRecordSchema = z.strictObject({
   pending: pushCommitSchema.nullable(),
 });
 export type PushRecord = z.infer<typeof pushRecordSchema>;
+export interface NodeBranchPush {
+  branch: string;
+  commit: string;
+}
 export interface CheckoutResult {
   head: string;
   record: PushRecord | null;

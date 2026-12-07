@@ -385,6 +385,11 @@ HTTP `200` returns the summary fields plus:
   `stop: { reason, code }`. A reviewer execution writes no commit and releases
   with the `stop`. A failed push still releases with the `stop`. A failed
   release ends the execution with no release.
+  When the checkpoint of a stop fails, the execution pushes the last gated
+  head of each checkout: the head that the last passed gate committed. The
+  push holds no uncommitted work and no commit of the failed checkpoint. A
+  checkout gets no push when its last gated head holds no node commit or is
+  the pushed head already. The release keeps the `stop`.
   At a budget end in a conflict turn, the worker checks the conflict markers
   once more. When each conflicted file held a marker at the merge, no marker
   is left and `MERGE_HEAD` holds the merged commit, the checkpoint commits the merge as `<commit_type>: merge <base branch>`.

@@ -42,7 +42,7 @@ chain implement
     step branch.push                        [cleanup] fence; per checkout; push record around each push; stop revoked, operation_failed/repository.connector.git_failed, operation_failed/repository.node_branch.taken
     step execution.release                  [cleanup] further_work true; stop budget_end/<limit> only when no unit completed
   onStop not revoked, after prepare
-    step checkpoint.gate(restore)           [cleanup] aborts the agent; removes each git lock file of each checkout; aborts every MERGE_HEAD; skipped after a turn violation; a violation restores
+    step checkpoint.gate(restore)           [cleanup] aborts the agent; removes each git lock file of each checkout; aborts every MERGE_HEAD; skipped after a turn violation; a violation restores; a failure keeps the last gated heads; fence; pushes each last gated head with a node commit not on the remote; a failed push logs checkpoint failed; throws the gate failure
     step branch.push(stop)                  [cleanup] fence; per checkout; no worker.git span; a failure logs checkpoint failed
   dispose resources                         on every end
   step execution.release(stop)              [cleanup] on each stop that is not revoked

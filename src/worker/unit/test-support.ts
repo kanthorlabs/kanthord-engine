@@ -217,10 +217,10 @@ export const transport: RepositoryTransport = {
       deadlineMs,
       LOCAL_GIT_SSH_ACCESS,
     ),
-  pushNodeBranch: (directory, branch, context, deadlineMs) =>
+  pushNodeBranch: (directory, push, context, deadlineMs) =>
     connector.pushNodeBranch(
       directory,
-      branch,
+      push,
       context,
       deadlineMs,
       LOCAL_GIT_SSH_ACCESS,

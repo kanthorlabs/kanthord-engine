@@ -23,7 +23,8 @@ import { fauxAssistantMessage, fauxToolCall } from "./test-support.ts";
 import { EndReason, ExecutionStop } from "./execution-stop.ts";
 import { executionBoundary } from "./native-method.ts";
 import type { MethodClients } from "./method-clients.ts";
-import type { TaskRunner } from "./steps-implement.ts";
+import type { StepsState, TaskRunner } from "./steps-implement.ts";
+import type { TaskContent } from "../../mission/contract.ts";
 import { runStepsImplement, runTask } from "./steps-implement-host.ts";
 import { nodeUnitOf, ReleaseGateKind } from "./release-gate.ts";
 import { releaseGate } from "./steps-implement-host.ts";
@@ -42,9 +43,11 @@ import {
   NO_PROVIDER_CALLS,
   ONE_FREE_TREE,
   recordReleases,
+  recordSpans,
   recordUnit,
   releasedRoot,
   STEPS_KEY,
+  stepSpanOutcomes,
   task,
   transport,
 } from "./test-support.ts";
@@ -375,10 +378,18 @@ suite("steps implement release", { concurrency: SUITE_CONCURRENCY }, () => {
     assert.fail("The commit must fail.");
   };
 
-  test("a failed commit releases the stop with its redacted cause and logs the dropped checkpoint error", async (t) => {
+  test("a failed commit releases the stop with its redacted cause, logs the dropped checkpoint error and pushes nothing", async (t) => {
     const h = await fixture(t, [task("refused", "false")], []);
     refuseCommits(h.checkouts[0]!.directory);
     const bodies = recordReleases(h);
+    let pushes = 0;
+    h.input.transport = {
+      ...transport,
+      pushNodeBranch: async (...args) => {
+        pushes++;
+        return transport.pushNodeBranch(...args);
+      },
+    };
     const events = t.mock.method(h.run, "log");
     const end = await executionBoundary(h.run, () =>
       runStepsImplement(h, committingRunner),
@@ -403,6 +414,115 @@ suite("steps implement release", { concurrency: SUITE_CONCURRENCY }, () => {
       .map((call) => String(call.arguments[1].reason));
     assert.equal(dropped.length, ONE_DROPPED_CHECKPOINT);
     assert.doesNotMatch(dropped.join(), SECRET_TEXT);
+    assert.equal(pushes, NO_PUSHES);
+  });
+
+  const GATED_WORK = "gated";
+  const GATED_HEADER = "feat: gated";
+  const CORRUPT_INDEX = "corrupt";
+  const CHECKPOINT_RESTORE_STEP = "checkpoint.gate(restore)";
+  const OPERATION_STOP = {
+    reason: EndReason.OperationFailed,
+    code: STOP_CODE,
+    cause: STOP_CAUSES[EndReason.OperationFailed],
+  };
+
+  async function remoteHead(bare: string, branch: string): Promise<string> {
+    return (
+      await simpleGit(bare).raw([
+        "for-each-ref",
+        "--format=%(objectname)",
+        `refs/heads/${branch}`,
+      ])
+    ).trim();
+  }
+
+  function gatedRunner(
+    gated: TaskContent,
+    stopped: (state: StepsState) => Promise<void>,
+  ): TaskRunner {
+    return async (state, unit) => {
+      if (unit.id !== gated.id) {
+        await stopped(state);
+        throw new ExecutionStop(EndReason.OperationFailed, STOP_CODE);
+      }
+      for (const checkout of state.checkouts) {
+        writeFileSync(join(checkout.directory, GATED_WORK), GATED_WORK);
+        const head = await commitWork(
+          state.input.env,
+          checkout.directory,
+          GATED_HEADER,
+          background,
+          COMMIT_DEADLINE_MS,
+        );
+        assert.ok(head);
+        checkout.head = head;
+      }
+      return { kind: "complete", committed: false };
+    };
+  }
+
+  test("regression: a failed stop checkpoint pushes the last gated head of each checkout, not the commit that the failed checkpoint made", async (t) => {
+    const gated = task("gated", "false");
+    const h = await fixture(
+      t,
+      [gated, task("stopped", "false")],
+      [],
+      undefined,
+      TWO_BINDINGS,
+    );
+    const bodies = recordReleases(h);
+    const records = recordSpans(h);
+    const heads: string[] = [];
+    const runner = gatedRunner(gated, async (state) => {
+      for (const checkout of state.checkouts) {
+        heads.push(checkout.head);
+        writeFileSync(join(checkout.directory, PARTIAL_WORK), PARTIAL_WORK);
+      }
+      refuseCommits(state.checkouts[1]!.directory);
+    });
+    assert.deepEqual(
+      await executionBoundary(h.run, () => runStepsImplement(h, runner)),
+      { kind: "released", furtherWork: true, stop: OPERATION_STOP },
+    );
+    assert.deepEqual(bodies, [{ further_work: true, stop: OPERATION_STOP }]);
+    assert.deepEqual(
+      stepSpanOutcomes(records).filter(
+        ([id]) => id === CHECKPOINT_RESTORE_STEP,
+      ),
+      [[CHECKPOINT_RESTORE_STEP, "stop"]],
+    );
+    assert.deepEqual(
+      await Promise.all(h.bares.map((bare) => remoteHead(bare, h.nodeBranch))),
+      heads,
+    );
+  });
+
+  test("a failed stop checkpoint after an ungated commit pushes the last gated head and never the ungated commit", async (t) => {
+    const gated = task("gated", "false");
+    const h = await fixture(t, [gated, task("stopped", "false")], []);
+    recordReleases(h);
+    let head = "";
+    const runner = gatedRunner(gated, async (state) => {
+      const checkout = state.checkouts[0]!;
+      head = checkout.head;
+      writeFileSync(join(checkout.directory, PARTIAL_WORK), PARTIAL_WORK);
+      assert.ok(
+        await commitWork(
+          state.input.env,
+          checkout.directory,
+          PARTIAL_HEADER,
+          background,
+          COMMIT_DEADLINE_MS,
+        ),
+      );
+      writeFileSync(join(checkout.directory, ".git", "index"), CORRUPT_INDEX);
+    });
+    assert.deepEqual(
+      await executionBoundary(h.run, () => runStepsImplement(h, runner)),
+      { kind: "released", furtherWork: true, stop: OPERATION_STOP },
+    );
+    assert.equal(await remoteHead(h.bares[0]!, h.nodeBranch), head);
   });
 
   test("a revoked stop writes no checkpoint, pushes nothing and releases nothing", async (t) => {

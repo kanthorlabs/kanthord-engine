@@ -576,14 +576,14 @@ test("a push land answers final_refusal for a real pre-receive hook that prints 
   await writeFile(join(work, "node.md"), "node\n");
   await git(["add", "node.md"]);
   await git(["commit", "-q", "-m", "node"]);
+  const commit = (await git(["rev-parse", "HEAD"])).stdout.trim();
   await pushNodeBranch(
     work,
-    REAL_NODE_BRANCH,
+    { branch: REAL_NODE_BRANCH, commit },
     background,
     REAL_GIT_DEADLINE_MS,
     ssh,
   );
-  const commit = (await git(["rev-parse", "HEAD"])).stdout.trim();
   const hook = join(bare, "hooks", "pre-receive");
   await writeFile(
     hook,
