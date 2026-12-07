@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { execFileSync } from "node:child_process";
+import { type ChildProcess, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import {
   appendFileSync,
   chmodSync,
@@ -16,11 +17,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { GitError, GitPluginError, simpleGit } from "simple-git";
+import { simpleGit } from "simple-git";
 import {
   background,
   CancellationContext,
   type Context,
+  ContextCancelled,
   DeadlineExceeded,
 } from "../../kernel/context.ts";
 import { CodedError } from "../../kernel/errors.ts";
@@ -39,9 +41,10 @@ import {
   changePatch,
   ChangeStatus,
   checkoutDetached,
+  commitStaged,
+  concludeMerge,
   conflictMarkerFiles,
   containsCommit,
-  deadlineEnded,
   discardChanges,
   excludeUntracked,
   fetchLocal,
@@ -83,6 +86,7 @@ const NO_UNTRACKED_FILES = "";
 const STREAMING_DEADLINE_MS = 2000;
 const PARENT_DEADLINE_MS = 500;
 const LONG_DEADLINE_MS = 30000;
+const CHILD_PROCESS_CHANNEL = "child_process";
 
 function writeRefusingHook(hooks: string, marker: string): void {
   mkdirSync(hooks, { recursive: true });
@@ -133,6 +137,45 @@ test("a cancelled work commit throws the cancellation and not the commit code", 
     },
   );
 });
+
+function commitHangingGit(bin: string): NodeJS.ProcessEnv {
+  const real = execFileSync("sh", ["-c", "command -v git"], { env })
+    .toString()
+    .trim();
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh\n[ "$1" = commit ] && exec sleep 30\nexec '${real}' "$@"\n`,
+  );
+  chmodSync(join(bin, "git"), EXECUTABLE_MODE);
+  return { ...env, PATH: `${bin}:${env.PATH}` };
+}
+
+const DEADLINE_COMMITS = [
+  ["commitStaged", commitStaged],
+  ["concludeMerge", concludeMerge],
+] as const;
+
+for (const [name, commit] of DEADLINE_COMMITS)
+  test(`regression: ${name} whose git commit reaches the deadline rejects with DeadlineExceeded, not the commit code`, async (t) => {
+    const directory = temporary(t);
+    await simpleGit(directory).init();
+    writeFileSync(join(directory, "tracked"), "original");
+    assert.ok(await commitWork(env, directory, "initial", background, 10000));
+    writeFileSync(join(directory, "tracked"), "changed");
+    await simpleGit(directory).add("tracked");
+    await assert.rejects(
+      commit(
+        {
+          env: commitHangingGit(temporary(t)),
+          directory,
+          context: background,
+          deadlineMs: STREAMING_DEADLINE_MS,
+        },
+        "work",
+      ),
+      DeadlineExceeded,
+    );
+  });
 
 test("verification cleanup discards tracked and untracked edits but keeps ignored files", async (t) => {
   const original = "original";
@@ -1233,7 +1276,7 @@ test("regression: a git call that writes output past its time left ends at the d
   assert.equal(existsSync(marker), false);
 });
 
-test("a git call that its parent context aborts keeps the abort error, not DeadlineExceeded", async (t) => {
+test("a git call that its parent context aborts rejects with the parent abort reason, not a DeadlineExceeded of its own", async (t) => {
   const bin = temporary(t);
   const marker = join(bin, "finished");
   const recorded = streamingGit(bin, marker);
@@ -1244,15 +1287,33 @@ test("a git call that its parent context aborts keeps the abort error, not Deadl
   );
   await assert.rejects(
     headCommit(recorded, directory, parent, LONG_DEADLINE_MS),
-    (error: unknown) =>
-      !(error instanceof DeadlineExceeded) && !deadlineEnded(error),
+    (error: unknown) => error === parent.signal.reason,
+  );
+  assert.equal(existsSync(marker), false);
+});
+
+test("regression: a git call whose context is aborted with no time left rejects with the abort reason, not DeadlineExceeded", async (t) => {
+  const bin = temporary(t);
+  const marker = join(bin, "ran");
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ntouch '${marker}'\n`);
+  chmodSync(join(bin, "git"), EXECUTABLE_MODE);
+  const stopped = new CancellationContext();
+  const reason = new ContextCancelled();
+  stopped.cancel(reason);
+  await assert.rejects(
+    headCommit(
+      { ...env, PATH: `${bin}:${env.PATH}` },
+      temporary(t),
+      stopped,
+      0,
+    ),
+    (error: unknown) => error === reason,
   );
   assert.equal(existsSync(marker), false);
 });
 
 const INTERRUPT_MARKER = "interrupted";
 const READY_MARKER = "ready";
-const ABORT_PLUGIN = "abort";
 const SILENT_INTERRUPT = "";
 const WARNING_INTERRUPT = "echo interrupted >&2; ";
 
@@ -1285,10 +1346,15 @@ async function assertDeadlineKill(
   assert.ok(existsSync(join(bin, INTERRUPT_MARKER)));
 }
 
+interface AbortKill {
+  error: unknown;
+  reason: unknown;
+}
+
 async function abortKillError(
   t: Parameters<typeof temporary>[0],
   notice: string,
-): Promise<unknown> {
+): Promise<AbortKill> {
   const bin = temporary(t);
   const parent = new CancellationContext();
   const check = refCommit(
@@ -1308,7 +1374,7 @@ async function abortKillError(
   parent.cancel();
   const error = await check;
   assert.ok(existsSync(join(bin, INTERRUPT_MARKER)));
-  return error;
+  return { error, reason: parent.signal.reason };
 }
 
 test("regression: an ancestor check whose git exits 1 after the deadline kill rejects with DeadlineExceeded, not no match", async (t) => {
@@ -1319,15 +1385,45 @@ test("regression: an ancestor check whose git writes a warning and exits 1 after
   await assertDeadlineKill(t, WARNING_INTERRUPT);
 });
 
-test("regression: a ref check whose git exits 1 after the parent abort kill rejects with the abort error, not no match", async (t) => {
-  const error = await abortKillError(t, SILENT_INTERRUPT);
-  assert.ok(error instanceof GitPluginError);
-  assert.equal(error.plugin, ABORT_PLUGIN);
+test("regression: a ref check whose git exits 1 after the parent abort kill rejects with the parent abort reason, not the simple-git abort error", async (t) => {
+  const killed = await abortKillError(t, SILENT_INTERRUPT);
+  assert.ok(killed.error instanceof ContextCancelled);
+  assert.equal(killed.error, killed.reason);
 });
 
-test("regression: a ref check whose git writes a warning and exits 1 after the parent abort kill rejects with the git error", async (t) => {
-  const error = await abortKillError(t, WARNING_INTERRUPT);
-  assert.ok(error instanceof GitError && !(error instanceof GitPluginError));
+test("regression: a ref check whose git writes a warning and exits 1 after the parent abort kill rejects with the parent abort reason, not the git error", async (t) => {
+  const killed = await abortKillError(t, WARNING_INTERRUPT);
+  assert.ok(killed.error instanceof ContextCancelled);
+  assert.equal(killed.error, killed.reason);
+});
+
+const SILENT_EXIT_ONE_GIT = "#!/bin/sh\nexit 1\n";
+
+test("regression: a ref check whose parent abort lands after the git close and before the call settles rejects with the parent abort reason, not the exit error", async (t) => {
+  const bin = temporary(t);
+  writeFileSync(join(bin, "git"), SILENT_EXIT_ONE_GIT);
+  chmodSync(join(bin, "git"), EXECUTABLE_MODE);
+  const parent = new CancellationContext();
+  const abortAfterClose = (message: unknown) => {
+    (message as { process: ChildProcess }).process.once("close", () =>
+      setImmediate(() => parent.cancel()),
+    );
+  };
+  subscribe(CHILD_PROCESS_CHANNEL, abortAfterClose);
+  t.after(() => unsubscribe(CHILD_PROCESS_CHANNEL, abortAfterClose));
+  await assert.rejects(
+    refCommit(
+      {
+        env: { ...env, PATH: `${bin}:${env.PATH}` },
+        directory: temporary(t),
+        context: parent,
+        deadlineMs: LONG_DEADLINE_MS,
+      },
+      "refs/heads/main",
+    ),
+    (error: unknown) =>
+      error instanceof ContextCancelled && error === parent.signal.reason,
+  );
 });
 
 test("regression: a git call whose git ignores the parent abort interrupt ends with SIGKILL after the grace and settles after the exit", async (t) => {

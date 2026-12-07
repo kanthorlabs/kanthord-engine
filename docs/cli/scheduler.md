@@ -512,7 +512,8 @@ No query fields are accepted. The required file supplies the following fields.
   the command.
 - A gate G commit that fails stops with `operation_failed` and the code
   `worker.git.commit_failed`. The stop detail holds the redacted git stderr,
-  cut to 300 characters.
+  cut to 300 characters. A gate G commit that reaches the claim expiry stops
+  with `operation_failed` and the code `system.context.deadline_exceeded`.
 - A git operation of the repository connector that fails in an execution
   stops with `operation_failed` and the code `repository.connector.git_failed`.
   The stop detail holds the redacted git cause, cut to 300 characters.
