@@ -517,6 +517,22 @@ export async function refContains(
   return matched;
 }
 
+export async function moveBranch(
+  call: GitCall,
+  branch: string,
+  commit: string,
+): Promise<void> {
+  assert.ok(branch && !branch.startsWith("-"));
+  assert.match(commit, /^[a-f0-9]{40,64}$/);
+  await run(
+    call.env,
+    call.directory,
+    ["update-ref", `refs/heads/${branch}`, commit],
+    call.context,
+    call.deadlineMs,
+  );
+}
+
 export async function hasCommit(
   env: NodeJS.ProcessEnv,
   directory: string,

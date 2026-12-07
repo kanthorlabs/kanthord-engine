@@ -20,6 +20,8 @@ import {
 } from "./foundry-ports.ts";
 import { deadlineEnded } from "./local-git.ts";
 
+export const CHECKPOINT_FAILED = "checkpoint failed";
+
 export function wallDeadlineOf(
   ctx: Pick<ExecutionCtx, "claim" | "setup">,
 ): number {

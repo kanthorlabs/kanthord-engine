@@ -3,14 +3,20 @@ import type { Context } from "../../kernel/context.ts";
 import type { PushRecord, SshAccess } from "../../repository/contract.ts";
 import { DeadlineKind, type StopCode } from "./chain.ts";
 import type { Step, StepHost, StepIo } from "./chain-host.ts";
-import { CHECKPOINT_FAILED } from "./chain-runner.ts";
-import { headCommit, refContains } from "./local-git.ts";
+import type { ExecutionRun } from "./execution-run.ts";
+import {
+  type GitCall,
+  headCommit,
+  moveBranch,
+  refContains,
+} from "./local-git.ts";
 import { GitStep, withinGit } from "./method-telemetry.ts";
 import { readPushRecord, writePushRecord } from "./push-record.ts";
 import { repositoryOf } from "./setup-repository.ts";
-import { next } from "./step-support.ts";
+import { CHECKPOINT_FAILED, next } from "./step-support.ts";
 import { EndReason } from "./execution-stop.ts";
 import type { StepsState } from "./steps-implement.ts";
+import { restoreCheckout } from "./turn-gate.ts";
 import { sshAccessOf } from "./workspace.ts";
 import type { NodeCheckout } from "./workspace-layout.ts";
 import { perCheckout } from "./per-checkout.ts";
@@ -82,17 +88,66 @@ function checkoutHead(state: StepsState, context: Context): PushedHead {
     );
 }
 
-function gatedHead(state: StepsState, context: Context): PushedHead {
+async function logCheckpointFailed(
+  run: ExecutionRun,
+  error: unknown,
+): Promise<void> {
+  const reason = await run.reasonOf(error);
+  run.log(CHECKPOINT_FAILED, reason === null ? {} : { reason });
+}
+
+function callOf(
+  state: StepsState,
+  checkout: NodeCheckout,
+  context: Context,
+): GitCall {
+  return {
+    env: state.input.env,
+    directory: checkout.directory,
+    context,
+    deadlineMs: remainingOf(state)(),
+  };
+}
+
+async function movedToGatedHead(
+  state: StepsState,
+  checkout: NodeCheckout,
+  io: StepIo,
+): Promise<boolean> {
+  const { run, context } = io;
+  try {
+    await moveBranch(
+      callOf(state, checkout, context),
+      state.nodeBranch,
+      checkout.head,
+    );
+  } catch (error) {
+    await logCheckpointFailed(run, error);
+    return false;
+  }
+  await restoreCheckout(
+    state.input.env,
+    checkout,
+    state.nodeBranch,
+    checkout.head,
+    context,
+    remainingOf(state),
+  ).catch((error: unknown) => logCheckpointFailed(run, error));
+  return true;
+}
+
+function gatedHead(state: StepsState, io: StepIo): PushedHead {
   return async (checkout, record) => {
+    if (!(await movedToGatedHead(state, checkout, io))) return null;
     if (checkout.head === record?.confirmed) return null;
     const base = repositoryOf(state, checkout).strategy.base_branch;
-    const call = {
-      env: state.input.env,
-      directory: checkout.directory,
-      context,
-      deadlineMs: remainingOf(state)(),
-    };
-    if (await refContains(call, `${ORIGIN_REFS}${base}`, checkout.head))
+    if (
+      await refContains(
+        callOf(state, checkout, io.context),
+        `${ORIGIN_REFS}${base}`,
+        checkout.head,
+      )
+    )
       return null;
     return checkout.head;
   };
@@ -104,11 +159,10 @@ export async function pushGatedHeads(ctx: PushCtx, io: StepIo): Promise<void> {
     await pushNodeBranches(ctx, {
       host: io.host,
       context: io.context,
-      headOf: gatedHead(ctx.state, io.context),
+      headOf: gatedHead(ctx.state, io),
     });
   } catch (error) {
-    const reason = await io.run.reasonOf(error);
-    io.run.log(CHECKPOINT_FAILED, reason === null ? {} : { reason });
+    await logCheckpointFailed(io.run, error);
   }
 }
 
